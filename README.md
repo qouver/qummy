@@ -2,46 +2,27 @@
 
 Multithreaded HTTP/1.1 and WebSocket server for Nim.
 
-Qummy handles every socket on one thread and dispatches requests and WebSocket
-events to a pool of worker threads, so your handlers stay ordinary blocking Nim
-code. HTTP keep-alive, gzip response compression and WebSockets are part of the
-server, not extra packages.
-
-## Why this fork exists
-
-Upstream [Mummy](https://github.com/guzba/mummy) has had no commits since
-2026-04-30. We run it in production and need fixes nobody upstream will make,
-so Qummy carries them. The fork is MIT, keeps upstream's copyright and
-attribution (see [NOTICE](NOTICE)), and stays close enough to upstream that a
-future sync remains possible.
-
-## Requirements
-
-- Nim 2.2.6 or newer.
-- `--threads:on` and `--mm:orc` (or `--mm:arc`). `config.nims` sets both for
-  compilers older than 2.0.
-- `zippy`, `webby` and `crunchy`, resolved by nimble.
-
-CI tests Nim 2.2.6 and 2.4.2 on glibc, and 2.2.6 on Alpine/musl, which is what
-production runs.
+Every socket lives on one thread and each request or WebSocket event is
+dispatched to a pool of worker threads, so handlers are ordinary blocking Nim
+code. HTTP keep-alive, gzip response compression and WebSockets ship with the
+server.
 
 ## Install
 
-From git, at the current release:
-
-```
+```sh
 nimble install "https://github.com/qouver/qummy@0.6.1"
 ```
 
-From the nim-lang registry, once published:
-
-```
-nimble install qummy
+```nim
+import qummy
 ```
 
-Then `import qummy`.
+Needs Nim 2.2.6 or newer, `--threads:on` and `--mm:orc` (or `--mm:arc`);
+`config.nims` sets the last two for compilers older than 2.0. Dependencies
+resolve through nimble. CI tests Nim 2.2.6 and 2.4.2 on glibc, and 2.2.6 on
+Alpine/musl, which is what production runs.
 
-## Quick start: HTTP
+## Hello, world
 
 ```nim
 import qummy, qummy/routers
@@ -59,11 +40,12 @@ echo "Serving on http://localhost:8080"
 server.serve(Port(8080))
 ```
 
-```
+```sh
 nim c --threads:on --mm:orc -r examples/basic_router.nim
+curl http://localhost:8080/
 ```
 
-## Quick start: WebSocket
+## WebSockets
 
 ```nim
 import qummy, qummy/routers
@@ -80,7 +62,11 @@ proc upgradeHandler(request: Request) =
   let websocket = request.upgradeToWebSocket()
   websocket.send("Hello world from WebSocket!")
 
-proc websocketHandler(websocket: WebSocket, event: WebSocketEvent, message: Message) =
+proc websocketHandler(
+  websocket: WebSocket,
+  event: WebSocketEvent,
+  message: Message
+) =
   case event:
   of MessageEvent: echo message.kind, ": ", message.data
   else: discard
@@ -94,66 +80,59 @@ echo "Serving on http://localhost:8080"
 server.serve(Port(8080))
 ```
 
-```
+```sh
 nim c --threads:on --mm:orc -r examples/basic_websockets.nim
 ```
 
-More sample code, including a chat server, is in `examples/`.
+`examples/` has the rest: a chat server, routers with path and query
+parameters, multipart uploads, custom 404 pages, file logging and a database
+handler.
 
 ## Why threads instead of async
 
-- No `{.async.}`, `Future[]`, `await` and no [coloured functions](https://journal.stuffwithstuff.com/2015/02/01/what-color-is-your-function/).
-- Multiplexed socket IO gives the same throughput as async without its cost.
-- One blocking or expensive call cannot stall the server, because it holds one
-  worker thread, not the event loop.
-- Handlers are plain inline Nim: blocking on a database query is fine, and
-  `try`/`except` works the way you already use it.
-- An uncaught exception in a handler does not bring the server down.
+- No `{.async.}`, no `Future[]`, no `await`, and no
+  [coloured functions](https://journal.stuffwithstuff.com/2015/02/01/what-color-is-your-function/).
+- Multiplexed socket IO gives the throughput of async without its cost.
+- A blocking or expensive call holds one worker thread instead of stalling the
+  event loop.
+- Handlers are plain inline Nim, so blocking on a query and `try`/`except` work
+  the way they do everywhere else.
+- An uncaught exception in a handler does not take the server down.
 
-## What Qummy is not great for
+## When Qummy is not the right fit
 
-Qummy is built for API servers (REST, JSON, RPC, WebSockets, HTML from
-templates), and those are all memory-light. It is a poor fit for serving or
-receiving very large files: requests are dispatched fully received and in
-memory, so a large file costs its size in RAM per request in flight. Put a
-reverse proxy or a streaming server in front of that traffic.
+It is built for API servers: REST, JSON, RPC, WebSockets, HTML from templates.
+Those are memory-light, and Qummy is too.
 
-## What we changed from upstream
-
-- **0.4.9**: four overlapping receive-buffer fixes, `copyMem` -> `moveMem`,
-  with `tests/test_overlappingrecv.nim` as the regression test. It fails on the
-  0.4.8 source under AddressSanitizer and passes here.
-- **0.5.0**: the module and package are `qummy`. The API is unchanged apart
-  from the import path and `MummyError` -> `QummyError`; see
-  [docs/MIGRATING-FROM-MUMMY.md](docs/MIGRATING-FROM-MUMMY.md).
-- **0.6.0**: Nim floor raised to 2.2.6, all nine tests plus the fuzzer run in
-  CI, and two gates keep the receive-buffer fix from regressing: ASan on
-  `test_overlappingrecv`, and a mutation job that puts `copyMem` back at every
-  fixed site and requires the abort.
-- **CI** also builds and tests on Alpine/musl, which is what production runs.
-
-Fork point, upstream commits, attribution: [NOTICE](NOTICE). Release notes:
-[CHANGELOG.md](CHANGELOG.md).
+It is a poor fit for moving very large files. A request is dispatched fully
+received and held in memory, so a large body costs its size in RAM per request
+in flight. Put a reverse proxy or a streaming server in front of that traffic.
 
 ## Performance
 
-`bench/run.sh` builds this repository and the comparable servers it can build
-on the machine it runs on, measures all of them with wrk, and writes
-`bench/results.md`. No number in this repository is typed by hand.
+`bench/run.sh` builds every server it can build on the machine it runs on,
+measures each one with wrk, and writes the table to `bench/results/<commit>.md`,
+named after the commit whose tree it measured. The file records the date, the
+machine, the toolchain, the wrk arguments and the raw output. Nothing in this
+repository is a typed number.
 
-How to reproduce it, the current table, and why upstream's 2019 figures are
-kept apart: [docs/benchmarks.md](docs/benchmarks.md).
+```
+brew install wrk
+./bench/run.sh
+```
+
+Method, workloads and how to read the rows: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Documentation
 
-| Document | What it covers |
+| Document | Contents |
 | --- | --- |
-| [docs/MIGRATING-FROM-MUMMY.md](docs/MIGRATING-FROM-MUMMY.md) | moving a project from mummy to qummy |
-| [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, current numbers, upstream history |
-| [NOTICE](NOTICE) | fork point, attribution, license |
+| [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, workloads, caveats |
+| [MIGRATING.md](MIGRATING.md) | moving a project from Mummy to Qummy |
 | [CHANGELOG.md](CHANGELOG.md) | release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, sending a change |
-| [SECURITY.md](SECURITY.md) | reporting a vulnerability |
+| [SECURITY.md](SECURITY.md) | reporting a vulnerability, privately |
+| [NOTICE](NOTICE) | fork point, attribution, license |
 
 API reference: <https://qouver.github.io/qummy/>. It was generated at 0.5.0 and
 `src/` has not changed since, so it describes the current release.
@@ -163,5 +142,6 @@ reports go through [SECURITY.md](SECURITY.md), never a public issue.
 
 ## License
 
-MIT. Upstream's copyright notice is kept byte-identical in [LICENSE](LICENSE);
-the fork's changes are under the same license. See [NOTICE](NOTICE).
+MIT. Qummy is a fork of [Mummy](https://github.com/guzba/mummy) by Ryan
+Oldenburg; [LICENSE](LICENSE) keeps his copyright byte-identical and
+[NOTICE](NOTICE) records the fork point and every change after it.
