@@ -31,16 +31,29 @@ jobs:
         uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         with:
           path: ~/.nimble
-          key: ${{ runner.os }}-nimble-${{ matrix.nim-version }}-${{ hashFiles('qummy.nimble') }}
+          # The workflow file is in the key because it holds the exact versions.
+          key: ${{ runner.os }}-nimble-${{ matrix.nim-version }}-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
           restore-keys: ${{ runner.os }}-nimble-${{ matrix.nim-version }}-
-      - run: nimble install -y --depsOnly
-      - run: nimble install -y whisky jsony
-      - run: nim c -r -d:useMalloc tests/test.nim
-      - run: nim c -r -d:useMalloc tests/test_http.nim
-      - run: nim c -r -d:useMalloc tests/test_http2.nim
-      - run: nim c -r -d:useMalloc tests/test_websockets.nim
-      - run: nim c -r -d:useMalloc tests/test_overlappingrecv.nim
-      - run: nim c -r -d:useMalloc -d:qummyNoWorkers tests/fuzz_recv.nim
+      - name: Install dependencies at the pinned versions
+        # Exact versions, not the qummy.nimble floors: a new release of any
+        # dependency must not change this build on its own. whisky and jsony are
+        # only used by the tests.
+        run: >
+          nimble install -y
+          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
+          "whisky@0.1.3" "jsony@1.1.6"
+      - name: Run every test in tests/
+        run: |
+          set -euo pipefail
+          for test in \
+            test test_http test_http2 test_websockets test_routers \
+            test_multipart test_requestsmuggling test_sleep test_overlappingrecv
+          do
+            echo "== tests/$test.nim"
+            nim c -r -d:useMalloc "tests/$test.nim"
+          done
+          echo "== tests/fuzz_recv.nim"
+          nim c -r -d:useMalloc -d:qummyNoWorkers tests/fuzz_recv.nim
 
   asan:
     name: asan (overlapping receive buffer)
@@ -56,9 +69,11 @@ jobs:
         uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         with:
           path: ~/.nimble
-          key: ${{ runner.os }}-nimble-2.4.2-asan-${{ hashFiles('qummy.nimble') }}
+          key: ${{ runner.os }}-nimble-2.4.2-asan-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
           restore-keys: ${{ runner.os }}-nimble-2.4.2-
-      - run: nimble install -y --depsOnly
+      - run: >
+          nimble install -y
+          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
       - name: Overlapping receive buffer test under AddressSanitizer
         env:
           ASAN_OPTIONS: detect_leaks=0
@@ -67,27 +82,53 @@ jobs:
             --passC:-fsanitize=address --passL:-fsanitize=address \
             -o:/tmp/test_overlappingrecv tests/test_overlappingrecv.nim
 
+  mutation:
+    # asan proves the tree is correct. This job proves the test would notice
+    # the regression: each of the four overlapping shifts is reverted to
+    # copyMem on its own and the build must abort under AddressSanitizer.
+    name: mutation (copyMem at every overlapping shift must abort)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
+        with:
+          nim-version: '2.4.2'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Nimble packages
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: ~/.nimble
+          key: ${{ runner.os }}-nimble-2.4.2-mutation-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
+          restore-keys: ${{ runner.os }}-nimble-2.4.2-
+      - run: >
+          nimble install -y
+          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
+      - name: Revert each moveMem to copyMem and require ASan to abort
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: bash tests/mutation_overlappingrecv.sh
+
   musl:
     # Production runs on Alpine/musl, where the receive-buffer bug first showed
     # up as a SIGILL. Build and run the same test against musl.
-    name: musl (Alpine, Nim ${{ matrix.nim-version }})
+    name: musl (Alpine, Nim 2.2.6)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        nim-version: ['2.2.6']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Cache Nimble packages
         uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         with:
           path: .nimble-musl
-          key: ${{ runner.os }}-nimble-musl-${{ matrix.nim-version }}-${{ hashFiles('qummy.nimble') }}
-          restore-keys: ${{ runner.os }}-nimble-musl-${{ matrix.nim-version }}-
+          key: ${{ runner.os }}-nimble-musl-2.2.6-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
+          restore-keys: ${{ runner.os }}-nimble-musl-2.2.6-
       - name: Test on musl
+        # The digest is the 2.2.6-alpine-regular image index (linux/amd64,
+        # arm64, armv7). A mutable tag would let the toolchain change under us
+        # between runs; 2.4.x has no Alpine image, so musl stays on 2.2.6.
         run: |
           docker run --rm \
             -v "$PWD:/src" -v "$PWD/.nimble-musl:/root/.nimble" -w /src \
-            "nimlang/nim:${{ matrix.nim-version }}-alpine-regular" \
-            sh -c 'git config --global --add safe.directory /src && nimble install -y --depsOnly && nim c -r -d:useMalloc tests/test_overlappingrecv.nim'
+            "nimlang/nim:2.2.6-alpine-regular@sha256:a08886c1076a40085c83fd682dcf8384facb73bd7fcba30c156272634e315806" \
+            sh -c 'git config --global --add safe.directory /src && nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" && nim c -r -d:useMalloc tests/test_overlappingrecv.nim'
