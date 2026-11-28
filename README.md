@@ -10,7 +10,7 @@ maintained by [qouver](https://github.com/qouver).
 `nimble install qummy` once the package is in the nim-lang/packages registry.
 Until then, install it straight from git:
 
-`nimble install "https://github.com/qouver/qummy@0.6.0"`
+`nimble install "https://github.com/qouver/qummy@0.6.1"`
 
 ```nim
 import qummy
@@ -52,7 +52,7 @@ Contact: 54365414+nferdazel@users.noreply.github.com.
 Generated from this repository at 0.5.0: <https://qouver.github.io/qummy/>
 (`qummy.html` for the server, `routers.html`, `multipart.html`,
 `fileloggers.html`). `src/` has not changed since 0.5.0, so the reference still
-describes 0.6.0.
+describes the latest release.
 
 Everything below is upstream's README, rebranded to Qummy; the prose and the
 benchmark numbers are Ryan Oldenburg's and refer to the upstream code.

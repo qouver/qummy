@@ -70,7 +70,7 @@ mutant survived.
 ## Release
 
 1. Set `version` in `qummy.nimble` and add the CHANGELOG entry.
-2. Merge to `master`, then tag that commit: `git tag -a 0.6.0 -m "..."`.
+2. Merge to `master`, then tag that commit: `git tag -a 0.6.1 -m "..."`.
 3. Push the tag. The Release workflow verifies the tag (the `qummy.nimble`
    version must match, ASan and the mutation gate must pass) and only then
    creates the GitHub release. A red verify job means the tag is not usable.
