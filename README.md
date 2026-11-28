@@ -29,9 +29,10 @@ Qummy 0.5.0 renamed the module. In every file that used Mummy:
 | `requires "mummy"` (or the vendored path) | `requires "qummy"` |
 
 Nothing else in the API changed. Qummy **replaces** Mummy; never install both.
-Both packages would put a module named by the same file on the Nimble path and
-the first one silently wins, so remove `mummy` from your dependencies in the
-same change.
+Qummy ships no `mummy` module, so a leftover `import mummy` either fails to
+compile (only Qummy installed) or silently resolves to upstream Mummy 0.4.8
+(both installed), bug included. Remove `mummy` from your dependencies in the
+same change and grep the tree for `mummy` before you ship.
 
 ## What changed from upstream
 
@@ -45,9 +46,9 @@ Contact: 54365414+nferdazel@users.noreply.github.com.
 
 ## API reference
 
-The generated docs for upstream 0.4.8 at
-<https://guzba.github.io/mummy/mummy.html> describe this API. The differences
-are the import path and `MummyError` -> `QummyError`.
+Generated from this repository at 0.5.0: <https://qouver.github.io/qummy/>
+(`qummy.html` for the server, `routers.html`, `multipart.html`,
+`fileloggers.html`).
 
 Everything below is upstream's README, rebranded to Qummy; the prose and the
 benchmark numbers are Ryan Oldenburg's and refer to the upstream code.
