@@ -58,10 +58,10 @@ upstream's harness rather than this machine's default of 10x cores.
 
 - **One machine, one moment.** The table describes the hardware named in
   `bench/results.md` at that date. It is not a statement about your machine.
-- **The `commit` field is the tree the binaries were built from.** Results are
-  generated before the file is committed, so in a commit that adds the table,
-  the recorded SHA is its parent. Compare it with
-  `git log --oneline -- bench/`, not with `git rev-parse HEAD`.
+- **The `commit` field is the tree the binaries were built from.** The script
+  records `HEAD` when it runs, so a table generated before its own commit
+  names an earlier commit. Compare it with `git log --oneline -- bench/` rather
+  than with `git rev-parse HEAD`.
 - **Not comparable to upstream's table below.** Different hardware, different
   year, different Nim version, different dependency versions.
 - **Not comparable to other published benchmarks.** Benchmark methodology
