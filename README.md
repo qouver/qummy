@@ -10,7 +10,7 @@ maintained by [qouver](https://github.com/qouver).
 `nimble install qummy` once the package is in the nim-lang/packages registry.
 Until then, install it straight from git:
 
-`nimble install "https://github.com/qouver/qummy#0.5.0"`
+`nimble install "https://github.com/qouver/qummy@0.5.1"`
 
 ```nim
 import qummy

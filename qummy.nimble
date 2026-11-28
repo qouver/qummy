@@ -1,4 +1,4 @@
-version     = "0.5.0"
+version     = "0.5.1"
 author      = "Ryan Oldenburg, Fredianto"
 description = "Multithreaded HTTP 1.1 + WebSocket server (maintained fork of Mummy)"
 license     = "MIT"
