@@ -40,13 +40,13 @@ asked not to.
 | Version | Support |
 | --- | --- |
 | 0.6.x | Security fixes |
-| 0.5.x and 0.4.9 | Upgrade to 0.6.0 |
+| 0.5.x and 0.4.9 | Upgrade to 0.6.1 |
 | Upstream Mummy 0.4.8 and earlier | Not maintained by us; upstream is unmaintained |
 
 Upgrade with:
 
 ```
-nimble install "https://github.com/qouver/qummy@0.6.0"
+nimble install "https://github.com/qouver/qummy@0.6.1"
 ```
 
 ## Scope

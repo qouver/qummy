@@ -4,6 +4,19 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.6.1 - 2026-11-28
+
+Documentation only. No source or test change from 0.6.0.
+
+### Added
+
+- `CHANGELOG.md`, `CONTRIBUTING.md` and `SECURITY.md`.
+- `README.md`: install line points at the current release, states the Nim 2.2.6
+  floor, and links the three documents.
+
+`0.6.0` was tagged before these landed, so its tree still says `0.5.1` in the
+install line. Use 0.6.1 or newer.
+
 ## 0.6.0 - 2026-11-28
 
 No source changes from 0.5.1. This release is the foundation pass: a newer
