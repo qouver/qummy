@@ -5,7 +5,7 @@
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>mummy/common</title>
+<title>src/qummy/common</title>
 
 <!-- Google fonts -->
 <link href='https://fonts.googleapis.com/css?family=Lato:400,600,900' rel='stylesheet' type='text/css'/>
@@ -16,10 +16,10 @@
 <link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAABmJLR0QA/wD/AP+gvaeTAAAACXBIWXMAAA3XAAAN1wFCKJt4AAAAB3RJTUUH4QQQEwksSS9ZWwAAAk1JREFUWMPtll2ITVEUx39nn/O7Y5qR8f05wtCUUr6ZIS++8pEnkZInPImneaCQ5METNdOkeFBKUhMPRIkHKfEuUZSUlGlKPN2TrgfncpvmnntnmlEyq1Z7t89/rf9a6+y99oZxGZf/XeIq61EdtgKXgdXA0xrYAvBjOIF1AI9zvjcC74BSpndrJPkBWDScTF8Aa4E3wDlgHbASaANmVqlcCnwHvgDvgVfAJ+AikAAvgfVZwLnSVZHZaOuKoQi3ZOMi4NkYkpe1p4J7A8BpYAD49hfIy/oqG0+hLomiKP2L5L+1ubn5115S+3OAn4EnwBlgMzCjyt6ZAnQCJ4A7wOs88iRJHvw50HoujuPBoCKwHWiosy8MdfZnAdcHk8dxXFJ3VQbQlCTJvRBCGdRbD4M6uc5glpY3eAihpN5S5w12diSEcCCEcKUO4ljdr15T76ur1FDDLIQQ3qv71EdDOe3Kxj3leRXyk+pxdWnFWod6Wt2bY3de3aSuUHcPBVimHs7mK9WrmeOF6lR1o9qnzskh2ar2qm1qizpfXaPeVGdlmGN5pb09qMxz1Xb1kLqgzn1RyH7JUXW52lr5e/Kqi9qpto7V1atuUzfnARrV7jEib1T76gG2qxdGmXyiekkt1GswPTtek0aBfJp6YySGBfWg2tPQ0FAYgf1stUfdmdcjarbYJEniKIq6gY/Aw+zWHAC+p2labGpqiorFYgGYCEzN7oQdQClN07O1/EfDyGgC0ALMBdYAi4FyK+4H3gLPsxfR1zRNi+NP7nH5J+QntnXe5B5mpfQAAAAASUVORK5CYII=">
 
 <!-- CSS -->
-<link rel="stylesheet" type="text/css" href="../nimdoc.out.css?v=2.2.10">
+<link rel="stylesheet" type="text/css" href="nimdoc.out.css?v=2.4.2">
 
 <!-- JS -->
-<script type="text/javascript" src="../dochack.js?v=2.2.10"></script>
+<script type="text/javascript" src="dochack.js?v=2.4.2"></script>
 </head>
 <body>
   <div class="document" id="documentId">
@@ -27,32 +27,38 @@
     <label for="nav-toggle" id="nav-burger">&#9776;</label>
     <label for="nav-toggle" id="nav-overlay"></label>
     <div class="container">
-      <h1 class="title">mummy/common</h1>
+      <h1 class="title">src/qummy/common</h1>
       <div class="row">
   <div class="three columns">
     <div class="theme-select-wrapper">
-      <label for="theme-select">Theme:&nbsp;</label>
-      <select id="theme-select" onchange="setTheme(this.value)">
-        <option value="auto">🌗 Match OS</option>
-        <option value="dark">🌑 Dark</option>
-        <option value="light">🌕 Light</option>
-      </select>
-    </div>
+  <label for="theme-select">Theme:&nbsp;</label>
+  <select id="theme-select" onchange="setTheme(this.value)">
+    <option value="auto">🌗 Match OS</option>
+    <option value="dark">🌑 Dark</option>
+    <option value="light">🌕 Light</option>
+  </select>
+</div>
+
     <div id="global-links">
-      <ul class="simple">
-        <li><a id="indexLink" href="../theindex.html">Index</a></li>
-      </ul>
-    </div>
-    <div id="searchInputDiv">
-      Search: <input type="search" id="searchInput" oninput="search()"/>
-    </div>
-    <div>
-      Group by:
-      <select onchange="groupBy(this.value)">
-        <option value="section">Section</option>
-        <option value="type">Type</option>
-      </select>
-    </div>
+  
+  <ul class="simple">
+  <li><a id="indexLink" href="theindex.html">Index</a></li>
+</ul>
+
+</div>
+
+      <div id="searchInputDiv">
+  Search: <input type="search" id="searchInput" oninput="search()"/>
+</div>
+
+    <div class="search-groupby">
+  Group by:
+  <select onchange="groupBy(this.value)">
+    <option value="section">Section</option>
+    <option value="type">Type</option>
+  </select>
+</div>
+
     <ul class="simple simple-toc" id="toc-list">
   <li>
   <details open>
@@ -63,8 +69,8 @@
 <li><a class="reference" href="#LogHandler" title="LogHandler = proc (level: LogLevel; args: varargs[string]) {.gcsafe.}">LogHandler</a></li>
 <li><a class="reference" href="#LogLevel" title="LogLevel = enum
   DebugLevel, InfoLevel, ErrorLevel">LogLevel</a></li>
-<li><a class="reference" href="#MummyError" title="MummyError = object of CatchableError">MummyError</a></li>
 <li><a class="reference" href="#PathParams" title="PathParams = distinct seq[(string, string)]">PathParams</a></li>
+<li><a class="reference" href="#QummyError" title="QummyError = object of CatchableError">QummyError</a></li>
 
     </ul>
   </details>
@@ -115,9 +121,7 @@
 
   </div>
   <div class="nine columns" id="content">
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L1" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L1" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
     <div id="tocRoot"></div>
     
     <p class="module-desc"></p>
@@ -130,9 +134,7 @@
   <dd>
     
     
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L6" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L6" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
   </dd>
 </div>
 <div id="LogHandler">
@@ -140,9 +142,7 @@
   <dd>
     
     
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L12" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L12" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
   </dd>
 </div>
 <div id="LogLevel">
@@ -151,19 +151,7 @@
   <dd>
     
     
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L9" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L9" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
-  </dd>
-</div>
-<div id="MummyError">
-  <dt><pre><a href="#MummyError"><span class="Identifier">MummyError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <span class="Identifier">CatchableError</span></pre></dt>
-  <dd>
     
-    
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L4" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L4" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
   </dd>
 </div>
 <div id="PathParams">
@@ -171,9 +159,15 @@
   <dd>
     
     
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L14" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L14" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
+  </dd>
+</div>
+<div id="QummyError">
+  <dt><pre><a href="#QummyError"><span class="Identifier">QummyError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <span class="Identifier">CatchableError</span></pre></dt>
+  <dd>
+    
+    
+    
   </dd>
 </div>
 
@@ -189,9 +183,7 @@
   <dd>
     
     Returns the value for key, or an empty string if the key is not present.
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L22" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L22" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
   </dd>
 </div>
 
@@ -203,9 +195,7 @@
   <dd>
     
     Sets the value for the key. If the key is not present, this appends a new key-value pair to the end.
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L28" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L28" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
   </dd>
 </div>
 
@@ -217,9 +207,7 @@
   <dd>
     
     
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L37" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L37" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
   </dd>
 </div>
 
@@ -231,9 +219,7 @@
   <dd>
     
     This is a simple echo logger.
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L45" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L45" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
   </dd>
 </div>
 
@@ -245,9 +231,7 @@
   <dd>
     
     
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L42" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L42" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
   </dd>
 </div>
 
@@ -265,9 +249,7 @@
   <dd>
     
     
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L19" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L19" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
   </dd>
 </div>
 <div id="toBase.c,PathParams">
@@ -276,9 +258,7 @@
   <dd>
     
     
-    <a href="https://github.com/guzba/mummy/tree/master/src/mummy/common.nim#L16" class="link-seesrc" target="_blank">Source</a>&nbsp;&nbsp;
-<a href="https://github.com/guzba/mummy/edit/devel/src/mummy/common.nim#L16" class="link-seesrc" target="_blank" >Edit</a>&nbsp;&nbsp;
-
+    
   </dd>
 </div>
 
@@ -293,7 +273,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-04-27 19:47:30 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-11-28 05:36:30 UTC</small>
       </div>
     </div>
   </div>
