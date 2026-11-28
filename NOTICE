@@ -1,0 +1,14 @@
+Qummy is a fork of Mummy.
+
+Upstream:   https://github.com/guzba/mummy
+Fork point: commit 01deb1ff69 in guzba/mummy, the tree released as 0.4.8
+            (2026-04-27). Upstream tags up to 0.4.8 are mirrored in this
+            repository unchanged and were not retagged.
+Maintained: https://github.com/qouver/qummy
+
+LICENSE in this repository is Mummy's MIT notice, byte-identical to upstream's
+LICENSE at the fork point. Copyright (c) 2022 Ryan Oldenburg.
+
+Changes after the fork point are recorded in this repository's git history.
+The first ones are the overlapping receive-buffer fixes (copyMem -> moveMem in
+src/mummy.nim), released as 0.4.9.

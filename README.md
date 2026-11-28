@@ -1,8 +1,36 @@
+# Qummy
+
+**Qummy is the maintained fork of [Mummy](https://github.com/guzba/mummy) by
+[qouver](https://github.com/qouver).** Upstream Mummy is no longer maintained:
+last commit 2026-04-30, and its author has said he is not programming anymore.
+Qummy carries the fixes we need in production and keeps the same API.
+
+`nimble install qummy`
+
+```nim
+import qummy   # new code
+import mummy   # also works: src/qummy.nim re-exports src/mummy.nim
+```
+
+Qummy **replaces** Mummy, it does not sit alongside it. The module files are
+still `src/mummy.nim` and `src/mummy/*.nim`, so installing both packages puts
+two `mummy.nim` on the Nimble path and the first one silently wins. Drop any
+`requires "mummy"` before adding `requires "qummy"`.
+
+What changed from upstream 0.4.8 is in [NOTICE](NOTICE) and the git history.
+Bugs and PRs: <https://github.com/qouver/qummy/issues>. Contact:
+54365414+nferdazel@users.noreply.github.com.
+
+The rest of this README is upstream's, kept as written. Replace `mummy` with
+`qummy` in the code snippets if you prefer the new name.
+
+---
+
 # Mummy
 
 `nimble install mummy`
 
-![Github Actions](https://github.com/guzba/mummy/workflows/Github%20Actions/badge.svg)
+![Github Actions](https://github.com/qouver/qummy/workflows/CI/badge.svg)
 
 [API reference](https://guzba.github.io/mummy/mummy.html)
 

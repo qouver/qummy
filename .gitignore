@@ -2,6 +2,7 @@
 *
 !*/
 !*.*
+!NOTICE
 
 # normal ignores:
 *.exe
@@ -9,5 +10,7 @@ nimcache
 *.pdb
 *.ilk
 .*
+!.github/
+!NOTICE
 *.out
 *.sqlite3

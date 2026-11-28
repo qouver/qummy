@@ -1,5 +1,5 @@
-version     = "0.4.8"
-author      = "Ryan Oldenburg"
+version     = "0.4.9"
+author      = "Ryan Oldenburg, Fredianto"
 description = "Multithreaded HTTP + WebSocket server"
 license     = "MIT"
 
