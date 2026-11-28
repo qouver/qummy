@@ -26,7 +26,7 @@ jobs:
         uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         with:
           path: ~/.nimble
-          key: ${{ runner.os }}-nimble-release-2.4.2-${{ hashFiles('qummy.nimble', '.github/workflows/release.yml') }}
+          key: ${{ runner.os }}-nimble-release-2.4.2-${{ hashFiles('qummy.nimble', 'nimble.lock', '.github/workflows/release.yml') }}
           restore-keys: ${{ runner.os }}-nimble-release-2.4.2-
       - name: Tag must match qummy.nimble version
         run: |

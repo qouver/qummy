@@ -31,8 +31,9 @@ jobs:
         uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         with:
           path: ~/.nimble
-          # The workflow file is in the key because it holds the exact versions.
-          key: ${{ runner.os }}-nimble-${{ matrix.nim-version }}-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
+          # The workflow file is in the key because it holds the exact versions;
+          # nimble.lock so a change to the resolved tree never reuses a stale cache.
+          key: ${{ runner.os }}-nimble-${{ matrix.nim-version }}-${{ hashFiles('qummy.nimble', 'nimble.lock', '.github/workflows/ci.yml') }}
           restore-keys: ${{ runner.os }}-nimble-${{ matrix.nim-version }}-
       - name: Install dependencies at the pinned versions
         # Exact versions, not the qummy.nimble floors: a new release of any
@@ -69,7 +70,7 @@ jobs:
         uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         with:
           path: ~/.nimble
-          key: ${{ runner.os }}-nimble-2.4.2-asan-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
+          key: ${{ runner.os }}-nimble-2.4.2-asan-${{ hashFiles('qummy.nimble', 'nimble.lock', '.github/workflows/ci.yml') }}
           restore-keys: ${{ runner.os }}-nimble-2.4.2-
       - run: >
           nimble install -y
@@ -99,7 +100,7 @@ jobs:
         uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         with:
           path: ~/.nimble
-          key: ${{ runner.os }}-nimble-2.4.2-mutation-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
+          key: ${{ runner.os }}-nimble-2.4.2-mutation-${{ hashFiles('qummy.nimble', 'nimble.lock', '.github/workflows/ci.yml') }}
           restore-keys: ${{ runner.os }}-nimble-2.4.2-
       - run: >
           nimble install -y
@@ -121,7 +122,7 @@ jobs:
         uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         with:
           path: .nimble-musl
-          key: ${{ runner.os }}-nimble-musl-2.2.6-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
+          key: ${{ runner.os }}-nimble-musl-2.2.6-${{ hashFiles('qummy.nimble', 'nimble.lock', '.github/workflows/ci.yml') }}
           restore-keys: ${{ runner.os }}-nimble-musl-2.2.6-
       - name: Test on musl
         # The digest is the 2.2.6-alpine-regular image index (linux/amd64,
