@@ -5,7 +5,10 @@
 last commit 2026-04-30, and its author has said he is not programming anymore.
 Qummy carries the fixes we need in production and keeps the same API.
 
-`nimble install qummy`
+`nimble install qummy` once the package is in the nim-lang/packages registry.
+Until then, install it straight from git:
+
+`nimble install "https://github.com/qouver/qummy#0.4.9"`
 
 ```nim
 import qummy   # new code
