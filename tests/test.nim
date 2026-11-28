@@ -1,4 +1,4 @@
-import mummy {.all.}, mummy/internal
+import qummy {.all.}, qummy/internal
 
 block:
   var headers: HttpHeaders

@@ -1,8 +1,8 @@
-import mummy, mummy/multipart
+import qummy, qummy/multipart
 
 block:
   let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  doAssertRaises MummyError:
+  doAssertRaises QummyError:
     discard request.decodeMultipart()
 
 block:
@@ -12,15 +12,15 @@ block:
   request.headers["Content-Type"] = "multipart/form-data; boundary=123"
   discard request.decodeMultipart()
 
-  doAssertRaises MummyError:
+  doAssertRaises QummyError:
     request.headers["Content-Type"] = "asdf; boundary=123"
     discard request.decodeMultipart()
 
-  doAssertRaises MummyError:
+  doAssertRaises QummyError:
     request.headers["Content-Type"] = "multipart/form-data; boundary="
     discard request.decodeMultipart()
 
-  doAssertRaises MummyError:
+  doAssertRaises QummyError:
     request.headers["Content-Type"] = "multipart/form-data; boundary=456"
     discard request.decodeMultipart()
 
@@ -64,27 +64,27 @@ block:
 
   block:
     request.body = "--123\r\nContent-Disposition: form-data; name=abc\r\n--123--"
-    doAssertRaises MummyError:
+    doAssertRaises QummyError:
       discard request.decodeMultipart()
 
   block:
     request.body = "--123\r\nContent-Disposition: name=\"abc\"\r\n\r\n\r\n--123--"
-    doAssertRaises MummyError:
+    doAssertRaises QummyError:
       discard request.decodeMultipart()
 
   block:
     request.body = "--123\r\n\r\n--123--"
-    doAssertRaises MummyError:
+    doAssertRaises QummyError:
       discard request.decodeMultipart()
 
   block:
     request.body = "--123\r\nContent-Disposition: form-data; name=abc\r\n\r\n--123--"
-    doAssertRaises MummyError:
+    doAssertRaises QummyError:
       echo request.decodeMultipart()
 
   block:
     request.body = "--123\r\nContent-Disposition: form-data; \r\n\r\n--123--"
-    doAssertRaises MummyError:
+    doAssertRaises QummyError:
       echo request.decodeMultipart()
 
   block:

@@ -1,14 +1,27 @@
 Qummy is a fork of Mummy.
 
-Upstream:   https://github.com/guzba/mummy
-Fork point: commit 01deb1ff69 in guzba/mummy, the tree released as 0.4.8
-            (2026-04-27). Upstream tags up to 0.4.8 are mirrored in this
-            repository unchanged and were not retagged.
-Maintained: https://github.com/qouver/qummy
+Upstream:    https://github.com/guzba/mummy
+Fork point:  commit 01deb1ff69 in guzba/mummy, the tree released as 0.4.8
+             (2026-04-27). Upstream tags up to 0.4.8 are mirrored in this
+             repository unchanged and were not retagged.
+Maintained:  https://github.com/qouver/qummy
 
 LICENSE in this repository is Mummy's MIT notice, byte-identical to upstream's
-LICENSE at the fork point. Copyright (c) 2022 Ryan Oldenburg.
+LICENSE at the fork point: Copyright (c) 2022 Ryan Oldenburg. It is not
+relicensed, does not carry our name, and the fork as a whole stays MIT.
 
-Changes after the fork point are recorded in this repository's git history.
-The first ones are the overlapping receive-buffer fixes (copyMem -> moveMem in
-src/mummy.nim), released as 0.4.9.
+Modifications after the fork point, the Qummy name and the packaging are
+Copyright (c) 2026 Fredianto, released under the same MIT license.
+
+Qummy is not affiliated with or endorsed by the original author.
+
+Changes after the fork point are recorded in the git history. The first ones:
+- 0.4.9: overlapping receive-buffer fix (copyMem -> moveMem) and a regression
+  test that fails on the 0.4.8 source under AddressSanitizer.
+- 0.5.0: the module was renamed from mummy to qummy (src/qummy.nim,
+  src/qummy/*), the nimble package is qummy, and every import was updated.
+  Nothing from the upstream API changed except the import path and the
+  MummyError -> QummyError name.
+
+docs/qummy.jpg is Mummy's documentation image from the fork point, used under
+the same MIT license.

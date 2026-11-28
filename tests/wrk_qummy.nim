@@ -1,4 +1,4 @@
-import mummy, os, wrk_shared
+import qummy, os, wrk_shared
 
 proc handler(request: Request) =
   case request.uri:

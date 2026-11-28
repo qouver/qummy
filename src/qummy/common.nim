@@ -1,7 +1,7 @@
 import std/typetraits
 
 type
-  MummyError* = object of CatchableError
+  QummyError* = object of CatchableError
 
   HttpVersion* = enum
     Http10, Http11

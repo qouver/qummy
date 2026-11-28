@@ -1,8 +1,8 @@
 import common, std/nativesockets, webby/httpheaders, std/endians, std/strutils
 
-template currentExceptionAsMummyError*(): untyped =
+template currentExceptionAsQummyError*(): untyped =
   let e = getCurrentException()
-  newException(MummyError, e.getStackTrace & e.msg, e)
+  newException(QummyError, e.getStackTrace & e.msg, e)
 
 proc encodeFrameHeader*(
   opcode: uint8,

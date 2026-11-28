@@ -1,4 +1,4 @@
-import mummy, mummy/routers, mummy/multipart
+import qummy, qummy/routers, qummy/multipart
 
 ## This example shows how to handle a multipart/form-data POST body.
 

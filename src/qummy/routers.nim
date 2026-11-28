@@ -1,4 +1,4 @@
-import ../mummy, std/strutils, webby/urls
+import ../qummy, std/strutils, webby/urls
 
 export queryparams
 
@@ -49,9 +49,9 @@ proc addRoute*(
       {.error: "Routes must begin with /".}
   else:
     if route == "":
-      raise newException(MummyError, "Invalid empty route")
+      raise newException(QummyError, "Invalid empty route")
     elif route[0] != '/':
-      raise newException(MummyError, "Routes must begin with /")
+      raise newException(QummyError, "Routes must begin with /")
 
   var parts = route.split('/')
   parts.delete(0)
@@ -66,7 +66,7 @@ proc addRoute*(
         (parts[j].len >= 2 and parts[j].startsWith('@'))
       ):
         raise newException(
-          MummyError,
+          QummyError,
           "Route ** followed by another *, ** or named param is not supported"
         )
     inc i

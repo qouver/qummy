@@ -1,4 +1,4 @@
-import mummy, std/nativesockets, std/os
+import qummy, std/nativesockets, std/os
 
 when defined(windows):
   import winlean

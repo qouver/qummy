@@ -1,4 +1,4 @@
-import mummy, mummy/routers
+import qummy, qummy/routers
 
 proc indexHandler(request: Request) =
   var headers: HttpHeaders

@@ -1,4 +1,4 @@
-import mummy
+import qummy
 
 proc handler(request: Request) =
   case request.uri:

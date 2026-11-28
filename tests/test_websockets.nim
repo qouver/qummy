@@ -1,4 +1,4 @@
-import mummy, std/asyncdispatch, whisky
+import qummy, std/asyncdispatch, whisky
 
 proc handler(request: Request) =
   case request.uri:
@@ -14,9 +14,9 @@ proc handler(request: Request) =
 var n: int
 
 proc websocketHandler(
-  websocket: mummy.WebSocket,
+  websocket: qummy.WebSocket,
   event: WebSocketEvent,
-  message: mummy.Message
+  message: qummy.Message
 ) =
   case event:
   of OpenEvent:
@@ -25,24 +25,24 @@ proc websocketHandler(
     websocket.send("Second")
   of MessageEvent:
     case message.kind:
-    of mummy.TextMessage:
+    of qummy.TextMessage:
       doAssert n == 1
       n += 1
       doAssert message.data == "Third"
-    of mummy.BinaryMessage:
+    of qummy.BinaryMessage:
       doAssert n == 2
       n += 1
       doAssert message.data == "Fourth"
-    of mummy.Ping:
+    of qummy.Ping:
       doAssert n == 3
       n += 1
       doAssert message.data == ""
-    of mummy.Pong:
+    of qummy.Pong:
       doAssert false
     var fifth: string
     for i in 0 ..< 0xffff + 1:
       fifth.add 'a'
-    websocket.send(fifth, mummy.BinaryMessage)
+    websocket.send(fifth, qummy.BinaryMessage)
   of ErrorEvent:
     discard
   of CloseEvent:

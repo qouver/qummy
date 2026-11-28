@@ -1,7 +1,7 @@
-when not defined(mummyNoWorkers):
-  {.error: "Requires -d:mummyNoWorkers".}
+when not defined(qummyNoWorkers):
+  {.error: "Requires -d:qummyNoWorkers".}
 
-include mummy
+include qummy
 
 import std/random
 randomize()

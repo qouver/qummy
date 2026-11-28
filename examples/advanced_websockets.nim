@@ -1,6 +1,6 @@
-import mummy, mummy/routers, std/locks, std/sets, std/tables, std/selectors, ready, std/hashes
+import qummy, qummy/routers, std/locks, std/sets, std/tables, std/selectors, ready, std/hashes
 
-## This is a more complex example of using Mummy as a websocket server.
+## This is a more complex example of using Qummy as a websocket server.
 ##
 ## WebSocket clients subscribe to a channel based on the url, eg /<channel_name>.
 ## Those clients will then receive any messages published to <channel_name>.
