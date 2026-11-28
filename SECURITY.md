@@ -37,11 +37,9 @@ asked not to.
 
 ## Supported versions
 
-| Version | Support |
-| --- | --- |
-| 0.6.x | Security fixes |
-| 0.5.x and 0.4.9 | Upgrade to 0.6.1 |
-| Upstream Mummy 0.4.8 and earlier | Not maintained by us; upstream is unmaintained |
+Only the latest minor release gets security fixes: at the time of writing,
+`0.6.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
+and earlier are not maintained by us, and upstream is unmaintained.
 
 Upgrade with:
 

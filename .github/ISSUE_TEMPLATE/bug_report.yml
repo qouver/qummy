@@ -1,0 +1,55 @@
+name: Bug report
+description: Something in Qummy misbehaves. For a vulnerability, use private reporting instead.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security bug does not go here. Report it through
+        [private vulnerability reporting](https://github.com/qouver/qummy/security/advisories/new)
+        as described in SECURITY.md.
+  - type: input
+    id: nim
+    attributes:
+      label: Nim version
+      description: Output of `nim --version`.
+      placeholder: "2.4.2"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS and libc
+      description: Distribution, architecture, and glibc or musl.
+      placeholder: "Alpine 3.20, linux/amd64, musl"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Qummy version or commit
+      description: The tag, or the output of `git rev-parse HEAD`.
+      placeholder: "0.6.1"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: The smallest script or captured request that shows the problem.
+      render: nim
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: The error, the crash, or the sanitizer report.
+    validations:
+      required: true
