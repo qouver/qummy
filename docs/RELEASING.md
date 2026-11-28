@@ -2,7 +2,8 @@
 
 ## Who cuts a tag
 
-A repository admin. Nobody else tags, and a pull request never carries a tag.
+An organization admin. The `0.*` ruleset blocks tag creation for everyone
+except `OrganizationAdmin`, and a pull request never carries a tag.
 
 ## Pre-flight
 
@@ -19,11 +20,14 @@ A tag ships a fix, not a pull request. Several merged pull requests may ride
 one tag; we do not tag per merge. Hold the tag until the next version is worth
 installing, then cut it once.
 
-## The tag is permanent
+## A tag is permanent
 
-A `0.*` tag cannot be deleted or force-moved, by anyone. A badly cut tag is
-published as the wrong version forever, so the pre-flight above is not
-optional. If a release is wrong, cut the next patch version; never reuse one.
+Ruleset `protect release tags` blocks deleting and force-moving `refs/tags/0.*`,
+but its bypass list is `OrganizationAdmin` with mode `always`: an org admin can
+still do both. Treat a cut tag as permanent anyway, because the admin path is
+not something the release process should rely on. A badly cut tag ships the
+wrong version forever, so the pre-flight above is not optional. If a release is
+wrong, cut the next patch version; never reuse one.
 
 ## What release.yml does
 
