@@ -21,8 +21,8 @@ What changed from upstream 0.4.8 is in [NOTICE](NOTICE) and the git history.
 Bugs and PRs: <https://github.com/qouver/qummy/issues>. Contact:
 54365414+nferdazel@users.noreply.github.com.
 
-The rest of this README is upstream's, kept as written. Replace `mummy` with
-`qummy` in the code snippets if you prefer the new name.
+The rest of this README is upstream's, kept as written. `import mummy` and the
+`mummy/*` submodules are unchanged; only the top-level `qummy` module is new.
 
 ---
 
