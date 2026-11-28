@@ -14,3 +14,6 @@ nimcache
 !NOTICE
 *.out
 *.sqlite3
+
+# internal plans and working notes, never published:
+docs/internal/
