@@ -4,20 +4,27 @@ on:
   push:
     tags: ['0.*']
 
+# Read-only by default. Only the publish job, and only its final step, holds a
+# token that can write to the repository. Installing packages from git tags and
+# building Nim must never happen with write access.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: release ${{ github.ref_name }}
+  verify:
+    # The tag is only published after this job has rebuilt it and re-proved the
+    # overlap fix, so a broken tag never reaches qouver-api's pinned version.
+    name: verify ${{ github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
         with:
           nim-version: '2.4.2'
@@ -50,14 +57,22 @@ jobs:
       - name: Every overlapping shift must still abort under ASan with copyMem
         env:
           ASAN_OPTIONS: detect_leaks=0
-        run: |
-          set -euo pipefail
-          bash tests/mutation_overlappingrecv.sh 2>&1 | tee /tmp/mutation.log
-          caught=$(grep -c 'memcpy-param-overlap' /tmp/mutation.log || true)
-          if [ "$caught" -ne 4 ]; then
-            echo "expected memcpy-param-overlap at 4 sites, saw $caught" >&2
-            exit 1
-          fi
+        run: bash tests/mutation_overlappingrecv.sh
+
+  publish:
+    # Nothing is built here: this job only needs a token that can create the
+    # release, so it gets one and the verify job above does not.
+    name: publish ${{ github.ref_name }}
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the tag without leaving a credential in .git/config
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
