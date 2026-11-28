@@ -90,4 +90,4 @@ jobs:
           docker run --rm \
             -v "$PWD:/src" -v "$PWD/.nimble-musl:/root/.nimble" -w /src \
             "nimlang/nim:${{ matrix.nim-version }}-alpine-regular" \
-            sh -c 'nimble install -y --depsOnly && nim c -r -d:useMalloc tests/test_overlappingrecv.nim'
+            sh -c 'git config --global --add safe.directory /src && nimble install -y --depsOnly && nim c -r -d:useMalloc tests/test_overlappingrecv.nim'
