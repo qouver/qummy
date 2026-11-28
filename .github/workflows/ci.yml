@@ -106,9 +106,18 @@ jobs:
           nimble install -y
           "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
       - name: Revert each moveMem to copyMem and require ASan to abort
+        # The script only proves a non-zero exit, which any crash would also
+        # give. Require the overlap report from the sanitizer at all four sites.
         env:
           ASAN_OPTIONS: detect_leaks=0
-        run: bash tests/mutation_overlappingrecv.sh
+        run: |
+          set -euo pipefail
+          bash tests/mutation_overlappingrecv.sh 2>&1 | tee /tmp/mutation.log
+          caught=$(grep -c 'memcpy-param-overlap' /tmp/mutation.log || true)
+          if [ "$caught" -ne 4 ]; then
+            echo "expected memcpy-param-overlap at 4 sites, saw $caught" >&2
+            exit 1
+          fi
 
   musl:
     # Production runs on Alpine/musl, where the receive-buffer bug first showed

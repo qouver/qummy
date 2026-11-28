@@ -50,7 +50,14 @@ jobs:
       - name: Every overlapping shift must still abort under ASan with copyMem
         env:
           ASAN_OPTIONS: detect_leaks=0
-        run: bash tests/mutation_overlappingrecv.sh
+        run: |
+          set -euo pipefail
+          bash tests/mutation_overlappingrecv.sh 2>&1 | tee /tmp/mutation.log
+          caught=$(grep -c 'memcpy-param-overlap' /tmp/mutation.log || true)
+          if [ "$caught" -ne 4 ]; then
+            echo "expected memcpy-param-overlap at 4 sites, saw $caught" >&2
+            exit 1
+          fi
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
