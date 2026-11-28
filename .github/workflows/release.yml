@@ -4,20 +4,29 @@ on:
   push:
     tags: ['0.*']
 
+# Read-only by default. Only the publish job holds a token that can write to
+# the repository, and that job never builds anything: installing packages from
+# git tags and compiling Nim must not happen with write access.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: release ${{ github.ref_name }}
+  verify:
+    # The release is only published after this job has rebuilt the tag and
+    # re-proved the overlap fix, so a broken tag never reaches consumers.
+    name: verify ${{ github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
         with:
           nim-version: '2.4.2'
@@ -51,6 +60,21 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=0
         run: bash tests/mutation_overlappingrecv.sh
+
+  publish:
+    # Nothing is built here: this job exists only to hold a token that can
+    # create the release, so the verify job above runs without one.
+    name: publish ${{ github.ref_name }}
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the tag without leaving a credential in .git/config
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
