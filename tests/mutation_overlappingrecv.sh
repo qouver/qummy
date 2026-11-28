@@ -20,7 +20,20 @@ sites=(703 962 1030 1069)
 src=src/qummy.nim
 test=tests/test_overlappingrecv.nim
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+
+# The loop mutates $src in place, so an interrupted run must put the original
+# back before the work directory goes away: Ctrl-C mid-build otherwise leaves a
+# copyMem in the tree.
+cleanup() {
+  if [ -f "$work/qummy.nim.orig" ]; then
+    cp "$work/qummy.nim.orig" "$src"
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 cp "$src" "$work/qummy.nim.orig"
 
