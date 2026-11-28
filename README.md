@@ -86,7 +86,17 @@ nim c --threads:on --mm:orc -r examples/basic_websockets.nim
 
 `examples/` has the rest: a chat server, routers with path and query
 parameters, multipart uploads, custom 404 pages, file logging and a database
-handler.
+handler. Most need only the packages above; two need one more each.
+`basic_database.nim` imports `waterpark`, and `advanced_websockets.nim` imports
+`ready`:
+
+```sh
+nimble install -y "waterpark@0.1.7" "ready@0.1.9"
+nim c --threads:on --mm:orc -r examples/basic_database.nim
+```
+
+`advanced_websockets.nim` also wants a Redis server running, since Ready is a
+Redis client.
 
 ## Why threads instead of async
 
