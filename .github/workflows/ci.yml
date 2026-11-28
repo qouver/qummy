@@ -4,6 +4,10 @@ on:
   push:
     branches: [master]
   pull_request:
+    # `edited` so a title fixed in the UI can clear the lint without a new
+    # commit; a failed job cannot be re-run with a corrected title, it replays
+    # the original event.
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -23,6 +27,26 @@ jobs:
         nim-version: ['2.2.6', '2.4.2']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Lint the PR title (conventional commits)
+        # Once per pull request, not on every matrix leg. The title arrives as
+        # an env var: an untrusted title must never reach the shell body. The
+        # title becomes the squash subject on master.
+        if: github.event_name == 'pull_request' && matrix.nim-version == '2.2.6'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -eu
+          pattern='^(feat|fix|perf|refactor|docs|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .{1,72}$'
+          fail() {
+            echo "PR title is not a Conventional Commit: $PR_TITLE" >&2
+            echo "expected: type(scope): imperative summary, at most 72 characters, no trailing period" >&2
+            exit 1
+          }
+          printf '%s\n' "$PR_TITLE" | grep -Eq "$pattern" || fail
+          # A subject ending in a period is the most common near miss, and
+          # CONTRIBUTING.md promises it is rejected.
+          case "$PR_TITLE" in *.) fail ;; esac
+          echo "ok: $PR_TITLE"
       - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
         with:
           nim-version: ${{ matrix.nim-version }}

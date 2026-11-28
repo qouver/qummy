@@ -1,76 +1,80 @@
 # Contributing to Qummy
 
-Qummy is the maintained fork of [Mummy](https://github.com/guzba/mummy). It is
-a small project: bug fixes, test coverage and compatibility work are welcome.
-Feature requests are considered against the upstream API, which Qummy keeps.
+Qummy is a multithreaded HTTP/1.1 and WebSocket server in Nim, and the
+maintained fork of [Mummy](https://github.com/guzba/mummy). Bug fixes, test
+coverage and compatibility work are welcome. Feature requests are judged
+against the upstream API, which Qummy keeps.
 
 Read [SECURITY.md](SECURITY.md) before reporting anything that looks like a
 vulnerability. Never open a public issue for one.
 
-## Toolchain
+## Local setup
 
-- Nim 2.2.6 or newer. CI tests 2.2.6 and 2.4.2.
-- Production runs on Alpine/musl. CI builds and tests the musl target on
-  `nimlang/nim:2.2.6-alpine-regular`, pinned by digest, because there is no
-  2.4.x Alpine image.
-- `qummy.nimble` holds version floors. CI and the release workflow install
-  exact versions on top of them: `zippy@0.10.20`, `webby@0.2.1`,
-  `crunchy@0.1.11`, plus `whisky@0.1.3` and `jsony@1.1.6` for the tests.
-- There is no committed `nimble.lock`. Nim's lock pins the compiler version,
-  which conflicts with the two-version matrix and the musl job, and it turns
-  off nimblePath. Do not add one without changing the workflows in the same
-  pull request.
-
-## Build and test
+Nim 2.2.6 or newer; CI tests 2.2.6 and 2.4.2. Production runs on Alpine/musl,
+so the musl build is a supported target. Install the same exact versions CI
+pins:
 
 ```
-nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" \
-                 "whisky@0.1.3" "jsony@1.1.6"
-nim c -r -d:useMalloc tests/test.nim
+git clone https://github.com/qouver/qummy && cd qummy
+nimble install -d "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" \
+                   "whisky@0.1.3" "jsony@1.1.6"
 ```
 
-Run each file in `tests/` that way: `test`, `test_http`, `test_http2`,
-`test_websockets`, `test_routers`, `test_multipart`, `test_requestsmuggling`,
-`test_sleep`, `test_overlappingrecv`. `tests/fuzz_recv.nim` runs with
-`-d:qummyNoWorkers`.
+There is no committed `nimble.lock`: Nim's lock pins the compiler version and
+turns off `nimblePath`, which conflicts with the two-version matrix. Do not add
+one without changing the workflows in the same pull request.
 
-The receive-buffer regression test needs AddressSanitizer:
+## Running the tests
+
+Compile and run each test file, the way CI does:
+
+```
+for t in test test_http test_http2 test_websockets test_routers test_multipart \
+         test_requestsmuggling test_sleep test_overlappingrecv; do
+  nim c -r -d:useMalloc "tests/$t.nim"
+done
+nim c -r -d:useMalloc -d:qummyNoWorkers tests/fuzz_recv.nim
+```
+
+`nimble test` builds the same files but adds `--noNimblePath`, which hides the
+test-only packages `whisky` and `jsony` (not declared in `qummy.nimble`), so
+those two builds fail. Use the loop.
+
+The receive-buffer regression needs AddressSanitizer, and the mutation gate
+reverts each of the four `moveMem` shifts to `copyMem` and requires the
+sanitizer to abort at every site:
 
 ```
 ASAN_OPTIONS=detect_leaks=0 nim c -r -d:useMalloc \
   --passC:-fsanitize=address --passL:-fsanitize=address \
   tests/test_overlappingrecv.nim
-```
-
-The mutation gate reverts each of the four `moveMem` shifts to `copyMem` on a
-copy of the tree and requires the sanitizer to abort at every site:
-
-```
 ASAN_OPTIONS=detect_leaks=0 bash tests/mutation_overlappingrecv.sh
 ```
 
-Run the sanitizer steps on Linux or in Docker. A crash is only counted when
-the log contains `memcpy-param-overlap`; any other non-zero exit means the
-mutant survived.
+Run both on Linux or in Docker. A crash counts only when the log contains
+`memcpy-param-overlap`; any other non-zero exit means the mutant survived.
+
+## Commit messages
+
+Conventional Commits, enforced by CI on the pull request title, which becomes
+the squash subject on `master`:
+
+- Type: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`,
+  `chore` or `revert`.
+- Optional scope in parentheses, then a colon and a space:
+  `fix(recv): move the overlapping tail instead of copying it`.
+- Imperative summary, 72 characters or fewer, no trailing period.
+- `!` before the colon marks a breaking change and needs a `BREAKING CHANGE:`
+  footer.
 
 ## Pull requests
 
 - One topic per pull request, from a branch into `master`.
-- `master` requires five checks: `test` on Nim 2.2.6 and 2.4.2, `asan`,
-  `musl`, and `mutation`. The branch must be up to date with `master`.
-- Do not force-push or delete `master`, and do not move or delete a `0.*` tag.
-  Both are enforced on the remote.
+- `master` requires five checks: `test` on Nim 2.2.6 and 2.4.2, `asan`, `musl`,
+  and `mutation`. The branch must be up to date with `master`.
 - No secrets, tokens, `.env` files or connection strings, ever. The repository
   is public, and secret scanning and push protection are on.
-- Do not change [LICENSE](LICENSE). It is Mummy's MIT notice under Ryan
-  Oldenburg's name. Modifications and the Qummy name are recorded in
-  [NOTICE](NOTICE), which is where new ones belong.
-- Keep upstream tags as they are. The fork never rewrites upstream history.
-
-## Release
-
-1. Set `version` in `qummy.nimble` and add the CHANGELOG entry.
-2. Merge to `master`, then tag that commit: `git tag -a 0.6.1 -m "..."`.
-3. Push the tag. The Release workflow verifies the tag (the `qummy.nimble`
-   version must match, ASan and the mutation gate must pass) and only then
-   creates the GitHub release. A red verify job means the tag is not usable.
+- Do not change [LICENSE](LICENSE), Mummy's MIT notice under Ryan Oldenburg's
+  name. Modifications and the Qummy name are recorded in [NOTICE](NOTICE).
+- Never cut a tag from a pull request; releases are in
+  [docs/RELEASING.md](docs/RELEASING.md).
