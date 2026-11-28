@@ -58,11 +58,17 @@ PY
   code=$?
   set -e
 
-  if [ "$code" -eq 0 ]; then
+  # A non-zero exit alone proves nothing: a port already in use or any other
+  # crash looks identical. The site is only caught when the sanitizer named the
+  # overlap and the process died from it.
+  if grep -q 'memcpy-param-overlap' "$work/run.log"; then
+    echo "caught (exit $code): memcpy-param-overlap"
+  elif [ "$code" -eq 0 ]; then
     echo "SURVIVED: copyMem at line $line passed the test" >&2
     survived+=("$line")
   else
-    echo "caught (exit $code): $(grep -m1 -o 'memcpy-param-overlap' "$work/run.log" || echo 'aborted without the overlap report')"
+    echo "SURVIVED: copyMem at line $line aborted (exit $code) without the overlap report" >&2
+    survived+=("$line")
   fi
 done
 
