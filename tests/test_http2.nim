@@ -1,4 +1,4 @@
-import httpclient, jsony, mummy, std/random
+import httpclient, jsony, qummy, std/random
 
 randomize()
 
@@ -11,7 +11,7 @@ proc handler(request: Request) =
   case request.path:
   of "/":
     if request.httpMethod == "POST":
-      var headers: mummy.HttpHeaders
+      var headers: qummy.HttpHeaders
       headers["Content-Type"] = "application/json"
       let
         jsonIn = fromJson(request.body, TestObject)

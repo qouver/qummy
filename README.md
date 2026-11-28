@@ -1,57 +1,76 @@
 # Qummy
 
-**Qummy is the maintained fork of [Mummy](https://github.com/guzba/mummy) by
-[qouver](https://github.com/qouver).** Upstream Mummy is no longer maintained:
-last commit 2026-04-30, and its author has said he is not programming anymore.
-Qummy carries the fixes we need in production and keeps the same API.
+**Qummy is the maintained fork of [Mummy](https://github.com/guzba/mummy), the
+multithreaded HTTP 1.1 and WebSocket server written in Nim by Ryan Oldenburg.**
+Upstream Mummy is no longer maintained: its last commit was 2026-04-30, three
+pull requests have sat unmerged since 2025, and its author has said he is not
+programming anymore. Qummy carries the fixes we need in production. It is
+maintained by [qouver](https://github.com/qouver).
 
 `nimble install qummy` once the package is in the nim-lang/packages registry.
 Until then, install it straight from git:
 
-`nimble install "https://github.com/qouver/qummy#0.4.9"`
+`nimble install "https://github.com/qouver/qummy#0.5.0"`
 
 ```nim
-import qummy   # new code
-import mummy   # also works: src/qummy.nim re-exports src/mummy.nim
+import qummy
 ```
 
-Qummy **replaces** Mummy, it does not sit alongside it. The module files are
-still `src/mummy.nim` and `src/mummy/*.nim`, so installing both packages puts
-two `mummy.nim` on the Nimble path and the first one silently wins. Drop any
-`requires "mummy"` before adding `requires "qummy"`.
+## Migrating from Mummy
 
-What changed from upstream 0.4.8 is in [NOTICE](NOTICE) and the git history.
-Bugs and PRs: <https://github.com/qouver/qummy/issues>. Contact:
-54365414+nferdazel@users.noreply.github.com.
+Qummy 0.5.0 renamed the module. In every file that used Mummy:
 
-The rest of this README is upstream's, kept as written. `import mummy` and the
-`mummy/*` submodules are unchanged; only the top-level `qummy` module is new.
+| Before | After |
+| --- | --- |
+| `import mummy` | `import qummy` |
+| `import mummy/routers` | `import qummy/routers` |
+| `import mummy/multipart` | `import qummy/multipart` |
+| `MummyError` | `QummyError` |
+| `requires "mummy"` (or the vendored path) | `requires "qummy"` |
+
+Nothing else in the API changed. Qummy **replaces** Mummy; never install both.
+Both packages would put a module named by the same file on the Nimble path and
+the first one silently wins, so remove `mummy` from your dependencies in the
+same change.
+
+## What changed from upstream
+
+The four overlapping receive-buffer fixes are `copyMem` -> `moveMem` in the HTTP
+receive path, with `tests/test_overlappingrecv.nim` as the regression test: it
+fails on the 0.4.8 source under AddressSanitizer and passes on Qummy. The module
+rename landed in 0.5.0. Details are in [NOTICE](NOTICE) and the git history.
+
+Bugs and pull requests: <https://github.com/qouver/qummy/issues>.
+Contact: 54365414+nferdazel@users.noreply.github.com.
+
+## API reference
+
+The generated docs for upstream 0.4.8 at
+<https://guzba.github.io/mummy/mummy.html> describe this API. The differences
+are the import path and `MummyError` -> `QummyError`.
+
+Everything below is upstream's README, rebranded to Qummy; the prose and the
+benchmark numbers are Ryan Oldenburg's and refer to the upstream code.
 
 ---
 
-# Mummy
-
-`nimble install mummy`
-
 ![Github Actions](https://github.com/qouver/qummy/workflows/CI/badge.svg)
 
-[API reference](https://guzba.github.io/mummy/mummy.html)
-
-Mummy is a multi-threaded HTTP 1.1 and WebSocket server written entirely in Nim.
+Qummy is a multi-threaded HTTP 1.1 and WebSocket server written entirely in Nim.
 
 *A return to the ancient ways of threads.*
 
-Mummy has been written specifically to maximize the performance of your server hardware without compromising on programmer happiness.
+Qummy has been written specifically to maximize the performance of your server hardware without compromising on programmer happiness.
 
 * Supports HTTP keep-alive and gzip response compression automatically.
 * Built-in first-class WebSocket support.
 * Multiplexed socket IO without the `{.async.}` price.
 
-Mummy requires `--threads:on` and `--mm:orc` or `--mm:arc`.
+Qummy requires `--threads:on` and `--mm:orc` or `--mm:arc`.
 
-The Mummy name refers to [historical Egypt stuff](docs/mummy.jpg).
+The Qummy name is a play on Mummy, which refers to [historical Egypt stuff](docs/qummy.jpg).
 
-## Sites using Mummy
+## Sites using Mummy (upstream reports)
 
 * [Mummy in Production #1](https://forum.nim-lang.org/t/9902) - 500+ HTTP requests per second on a small VM, very light use of CPU+RAM
 * [Mummy in Production #2](https://forum.nim-lang.org/t/10066) - 100k concurrent WebSocket connections, room for 1M+
@@ -61,13 +80,13 @@ The Mummy name refers to [historical Egypt stuff](docs/mummy.jpg).
 * [Curly](https://github.com/guzba/curly/) - Makes using libcurl efficiently easy, great for HTTP RPC.
 * [Ready](https://github.com/guzba/ready) - A Redis client for multi-threaded servers.
 
-## How is Mummy different?
+## How is Qummy different?
 
-Mummy operates with this basic model: handle all socket IO on one thread and dispatch incoming HTTP requests and WebSocket events to a pool of worker threads. Your HTTP handlers probably won't even need to think about threads at all.
+Qummy operates with this basic model: handle all socket IO on one thread and dispatch incoming HTTP requests and WebSocket events to a pool of worker threads. Your HTTP handlers probably won't even need to think about threads at all.
 
 This model has many great benefits and is ready to take advantage of continued server core count increases (AMD just announced a 96 core 192 thread server CPU!).
 
-## Why use Mummy instead of async?
+## Why use Qummy instead of async?
 
 * No more needing to use `{.async.}`, `Future[]`, `await` etc and deal with [functions having colors](https://journal.stuffwithstuff.com/2015/02/01/what-color-is-your-function/).
 
@@ -83,9 +102,9 @@ This model has many great benefits and is ready to take advantage of continued s
 
 * Much simpler debugging. Async stack traces are huge and confusing.
 
-* Easier error handling, just `try except` like you normally do. Uncaught exceptions in Mummy handlers also do not bring down your entire server.
+* Easier error handling, just `try except` like you normally do. Uncaught exceptions in Qummy handlers also do not bring down your entire server.
 
-* Mummy handles the threading and dispatch so your handlers may not need to think about threads at all.
+* Qummy handles the threading and dispatch so your handlers may not need to think about threads at all.
 
 * Takes advantage of multiple cores and the amazing work of the Nim team on ARC / ORC and Nim 2.0.
 
@@ -99,18 +118,18 @@ This means developers need to hack support in through additional dependencies, h
 
 I see no reason why Websockets should not work exceptionally well right out of the box, saving developers a lot of uncertainty and time researching which of the possible ways to wedge WebSocket support in to an HTTP server is "best".
 
-## What is Mummy not great for?
+## What is Qummy not great for?
 
-Everything comes with trade-offs. Mummy is focused on being an exceptional API server. Think REST, JSON, RPC, WebSockets, HTML from templates etc.
+Everything comes with trade-offs. Qummy is focused on being an exceptional API server. Think REST, JSON, RPC, WebSockets, HTML from templates etc.
 
-The property these share in common is they are all relatively memory-light. Most things are, which is great, but if you're specifically going to be serving a lot of very large files or expect large file uploads, Mummy is probably not the best choice unless your server has the RAM to handle the large files.
+The property these share in common is they are all relatively memory-light. Most things are, which is great, but if you're specifically going to be serving a lot of very large files or expect large file uploads, Qummy is probably not the best choice unless your server has the RAM to handle the large files.
 
-Why is Mummy not great for large files? This is because Mummy dispatches fully received in-memory requests to worker threads and sends in-memory responses. This is great for everything except very large files.
+Why is Qummy not great for large files? This is because Qummy dispatches fully received in-memory requests to worker threads and sends in-memory responses. This is great for everything except very large files.
 
 ## Example HTTP server
 
 ```nim
-import mummy, mummy/routers
+import qummy, qummy/routers
 
 proc indexHandler(request: Request) =
   var headers: HttpHeaders
@@ -130,7 +149,7 @@ server.serve(Port(8080))
 ## Example WebSocket server
 
 ```nim
-import mummy, mummy/routers
+import qummy, qummy/routers
 
 proc indexHandler(request: Request) =
   var headers: HttpHeaders
@@ -180,7 +199,7 @@ See the examples/ folder for more sample code, including an example WebSocket ch
 
 Benchmarking HTTP servers is a bit like benchmarking running shoes.
 
-Certainly, there are some terrible shoes to run in (heels, clogs, etc), but once you're in a reasonable pair of shoes it is the runner that's going to matter, not the shoes.
+Certainly, there are some terrible shoes to run in (heels, clogs, etc), but once you're in a reasonable pair of shoes it's the runner that's going to matter, not the shoes.
 
 In this analogy, the runner is what your handlers are actually doing and the shoes are the HTTP server choice.
 
@@ -192,13 +211,13 @@ With that in mind, I suggest three priorities:
 
 3) Prioritize what will enable you to write and maintain performant and reliable handlers.
 
-I believe Mummy clears all three priorities:
+I believe Qummy clears all three priorities:
 
-1) Mummy prioritizes efficiency in receiving and dispatching incoming requests and sending outgoing responses. This means things like avoiding unnecessary memory copying, ensuring the CPU spends all of its time in your handlers.
+1) Qummy prioritizes efficiency in receiving and dispatching incoming requests and sending outgoing responses. This means things like avoiding unnecessary memory copying, ensuring the CPU spends all of its time in your handlers.
 
-2) Because Mummy uses multiplexed IO just like async, Mummy is not vulnerable to attacks like low-and-slow which traditionally multi-threaded servers are vulnerable to. Additionally, while a single blocking or CPU heavy operation can stall an entire async server, this is not a problem for Mummy.
+2) Because Qummy uses multiplexed IO just like async, Qummy is not vulnerable to attacks like low-and-slow which traditionally multi-threaded servers are vulnerable to. Additionally, while a single blocking or CPU heavy operation can stall an entire async server, this is not a problem for Qummy.
 
-3) Request handlers with Mummy are just plain-old inline Nim code. They have a straightforward request-in-response-out API. Keeping things simple is great for maintenance, reliability and performance.
+3) Request handlers with Qummy are just plain-old inline Nim code. They have a straightforward request-in-response-out API. Keeping things simple is great for maintenance, reliability and performance.
 
 ## Benchmarks
 
@@ -212,9 +231,9 @@ All benchmarks were tested by:
 
 The exact commands for each server are:
 
-### Mummy
+### Qummy
 
-`nim c --mm:orc --threads:on -d:release -r tests/wrk_mummy.nim`
+`nim c --mm:orc --threads:on -d:release -r tests/wrk_qummy.nim`
 
 Requests/sec: 9,547.56
 

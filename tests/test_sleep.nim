@@ -1,4 +1,4 @@
-import std/os, mummy, std/atomics, std/httpclient
+import std/os, qummy, std/atomics, std/httpclient
 
 var
   requestCounter: Atomic[int]

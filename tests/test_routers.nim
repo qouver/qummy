@@ -1,4 +1,4 @@
-import mummy, mummy/routers, webby/urls
+import qummy, qummy/routers, webby/urls
 
 proc handler(request: Request) =
   discard
@@ -22,20 +22,20 @@ block:
   router.get("/*double*", handler)
   router.get("/質問/日本語のURLはどうする", handler)
 
-  doAssertRaises MummyError:
+  doAssertRaises QummyError:
     router.get("/**/*", handler)
 
-  doAssertRaises MummyError:
+  doAssertRaises QummyError:
     router.get("/**/**", handler)
 
-  doAssertRaises MummyError:
+  doAssertRaises QummyError:
     router.get("/**/bad/**/**", handler)
 
-  doAssertRaises MummyError:
+  doAssertRaises QummyError:
     let s = ""
     router.get(s, handler)
 
-  doAssertRaises MummyError:
+  doAssertRaises QummyError:
     let s = "abc"
     router.get(s, handler)
 

@@ -1,4 +1,4 @@
-import mummy, mummy/routers
+import qummy, qummy/routers
 
 proc firstHandler(request: Request) =
   # Responds with a 302 redirect

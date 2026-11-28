@@ -1,4 +1,4 @@
-import mummy, mummy/routers
+import qummy, qummy/routers
 
 ## http://localhost:8080/objects/abc
 

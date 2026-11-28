@@ -1,4 +1,4 @@
-import ../mummy, std/strutils, std/options
+import ../qummy, std/strutils, std/options
 
 export options
 
@@ -8,16 +8,16 @@ type MultipartEntry* = object
   data*: Option[(int, int)] ## The (start, last) of this entry's data in the request body.
   headers*: HttpHeaders
 
-proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [MummyError].} =
+proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyError].} =
 
   template raiseInvalidContentType() =
-    raise newException(MummyError, "Invalid Content-Type header for multipart")
+    raise newException(QummyError, "Invalid Content-Type header for multipart")
 
   template raiseInvalidBody(extra = "") =
     var msg = "Invalid multipart body"
     if extra != "":
       msg &= ", " & extra
-    raise newException(MummyError, move msg)
+    raise newException(QummyError, move msg)
 
   var contentType = request.headers["Content-Type"]
 
@@ -142,7 +142,7 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [MummyErr
     result.add(move entry)
 
   template raiseInvalidContentDisposition() =
-    raise newException(MummyError, "Invalid Content-Disposition header")
+    raise newException(QummyError, "Invalid Content-Disposition header")
 
   proc formDataValue(contentDisposition, name: string): Option[string] =
     var nameStart = contentDisposition.find(name & "=")

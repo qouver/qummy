@@ -1,4 +1,4 @@
-import mummy, mummy/routers
+import qummy, qummy/routers
 
 ## This example shows how to access client request headers.
 
