@@ -10,7 +10,7 @@ maintained by [qouver](https://github.com/qouver).
 `nimble install qummy` once the package is in the nim-lang/packages registry.
 Until then, install it straight from git:
 
-`nimble install "https://github.com/qouver/qummy@0.5.1"`
+`nimble install "https://github.com/qouver/qummy@0.6.0"`
 
 ```nim
 import qummy
@@ -41,14 +41,18 @@ receive path, with `tests/test_overlappingrecv.nim` as the regression test: it
 fails on the 0.4.8 source under AddressSanitizer and passes on Qummy. The module
 rename landed in 0.5.0. Details are in [NOTICE](NOTICE) and the git history.
 
-Bugs and pull requests: <https://github.com/qouver/qummy/issues>.
+Bugs and pull requests: <https://github.com/qouver/qummy/issues>. Security
+reports go through [SECURITY.md](SECURITY.md), never a public issue. Release
+notes are in [CHANGELOG.md](CHANGELOG.md); how to build, test and send a change
+is in [CONTRIBUTING.md](CONTRIBUTING.md).
 Contact: 54365414+nferdazel@users.noreply.github.com.
 
 ## API reference
 
 Generated from this repository at 0.5.0: <https://qouver.github.io/qummy/>
 (`qummy.html` for the server, `routers.html`, `multipart.html`,
-`fileloggers.html`).
+`fileloggers.html`). `src/` has not changed since 0.5.0, so the reference still
+describes 0.6.0.
 
 Everything below is upstream's README, rebranded to Qummy; the prose and the
 benchmark numbers are Ryan Oldenburg's and refer to the upstream code.
@@ -67,7 +71,9 @@ Qummy has been written specifically to maximize the performance of your server h
 * Built-in first-class WebSocket support.
 * Multiplexed socket IO without the `{.async.}` price.
 
-Qummy requires `--threads:on` and `--mm:orc` or `--mm:arc`.
+Qummy requires `--threads:on` and `--mm:orc` or `--mm:arc`, and Nim 2.2.6 or
+newer. CI tests Nim 2.2.6 and 2.4.2 on glibc, and 2.2.6 on Alpine/musl, which
+is what production runs.
 
 The Qummy name is a play on Mummy, which refers to [historical Egypt stuff](docs/qummy.jpg).
 

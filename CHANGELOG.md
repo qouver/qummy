@@ -1,0 +1,87 @@
+# Changelog
+
+Notable changes to Qummy, newest first. Qummy versions do not track upstream
+Mummy version numbers after the fork; the tag in this repository is the
+release.
+
+## 0.6.0 - 2026-11-28
+
+No source changes from 0.5.1. This release is the foundation pass: a newer
+toolchain floor, every test actually running in CI, and gates that stop the
+receive-buffer regression from coming back.
+
+### Changed
+
+- `qummy.nimble`: `nim >= 1.6.8` raised to `nim >= 2.2.6`. Nim 1.6.x can no
+  longer install this version.
+- `qummy.nimble`: `zippy >= 0.10.9` raised to `zippy >= 0.10.20`.
+- CI runs all nine tests plus `fuzz_recv` on Nim 2.2.6 and 2.4.2. Before this
+  release only five test files ran; `test_routers`, `test_multipart`,
+  `test_requestsmuggling` and `test_sleep` never ran in CI at all.
+- CI installs exact dependency versions (`zippy@0.10.20`, `webby@0.2.1`,
+  `crunchy@0.1.11`, `whisky@0.1.3`, `jsony@1.1.6`) instead of trusting the
+  floors in `qummy.nimble`.
+- The Alpine/musl job pins `nimlang/nim:2.2.6-alpine-regular` by digest. There
+  is no 2.4.x Alpine image, so musl stays on 2.2.6.
+
+### Added
+
+- `tests/mutation_overlappingrecv.sh` reverts each of the four `moveMem`
+  shifts to `copyMem` (`src/qummy.nim:703`, `962`, `1030`, `1069`) and requires
+  AddressSanitizer to abort with `memcpy-param-overlap` at every one. A
+  non-zero exit without that report counts as survived and fails the job.
+- `tests/test_overlappingrecv.nim` covers two pipelined POST requests in one
+  `send()` and two WebSocket frames in one `send()`, sized so the leftover tail
+  is larger than the removed chunk. Those shapes are what make the overlap
+  real; an equal-size second write does not.
+- `release.yml` splits into a read-only `verify` job (rebuilds the tag, reruns
+  ASan and the mutation gate) and a `publish` job that only creates the GitHub
+  release, so installing packages and building Nim never happen with a write
+  token.
+
+## 0.5.1 - 2026-11-28
+
+No code change from 0.5.0.
+
+### Fixed
+
+- README install command: the nimble CLI needs `@` between the URL and the
+  version; `#` fails with `Unable to identify url`. `requires` inside a
+  `.nimble` file still uses `#`.
+- NOTICE: the fork point is `01deb1f` (upstream master on 2026-04-29, seven
+  workflow-only commits after the 0.4.8 tag), not the 0.4.8 release itself.
+
+## 0.5.0 - 2026-11-28
+
+### Changed (breaking)
+
+- The module is renamed from `mummy` to `qummy`: `src/qummy.nim` and
+  `src/qummy/*`. Every import changes, `MummyError` becomes `QummyError`, and
+  the package name is `qummy`. Submodules keep their names, so
+  `import mummy/routers` becomes `import qummy/routers`.
+- The repository ships no `mummy` module. A leftover `import mummy` either
+  fails to compile or silently resolves to upstream Mummy 0.4.8 when that
+  package is installed too. Drop `mummy` from dependencies in the same change.
+- The public API is otherwise unchanged.
+
+## 0.4.9 - 2026-11-28
+
+First Qummy release, forked from Mummy 0.4.8 (upstream master `01deb1f`,
+2026-04-29).
+
+### Fixed
+
+- Four overlapping receive-buffer shifts used `copyMem` with overlapping
+  source and destination (`src/qummy.nim:703`, `962`, `1030`, `1069`). On
+  Alpine/musl this surfaced as a SIGILL in production. They now use `moveMem`.
+  These are the fixes qouver-api carried as a vendored patch before the fork.
+
+### Added
+
+- `tests/test_overlappingrecv.nim`, which fails on the 0.4.8 source under
+  AddressSanitizer.
+
+## 0.4.8 and earlier
+
+Tags up to 0.4.8 are upstream Mummy releases, mirrored unchanged. Upstream's
+last commit was 2026-04-30; see <https://github.com/guzba/mummy>.
