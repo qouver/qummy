@@ -88,6 +88,30 @@ release.
   too; both are counted by `server.websocketsDropped()` and logged at most once
   per interval. `tests/test_websocket_awaiting_dispatch_cap.nim` asserts the
   bound.
+- The incoming side of one WebSocket is bounded too. `maxQueuedBytes` counts
+  what the server sends; events a peer sends while no worker can take them are
+  queued as well, and that queue had no byte bound. With every worker blocked
+  and fifty open WebSockets sending, the server went from 5 MB to 160 MB and
+  still held 160 MB 120 s after every socket had closed: it was retained state,
+  not allocator high-water. `newServer` now takes `maxQueuedEventBytes` (1 MB by
+  default). Past it the queued events are dropped and the connection is closed
+  with code `1013`, counted by `server.eventBytesDropped()` and
+  `server.slowConsumersClosed()`. `server.retainedEventBytes()` reads what is
+  held right now; it returns to 0 once every connection's events are delivered
+  or dropped, and a process that keeps its memory after that is high-water.
+  Events left for a connection that is gone are released
+  `webSocketCloseDeadline` after teardown even when no worker ever runs, and the
+  select loop keeps waking while any such queue is held.
+  `tests/test_websocket_inbound_queue_bound.nim` asserts both halves: the bound
+  holds under fifty stalled peers, and the retained bytes reach 0 with every
+  socket closed and the only worker still blocked. A bound of 0 or less restores
+  the old behaviour.
+- A `send()` made from `onClose` is now a no-op. The connection is removed from
+  `activeWebSockets` before the teardown posts the terminal Error/Close, so a
+  handler that answers a Close by sending does not queue a frame for a socket
+  that is already being closed. Before the queue state was keyed by connection
+  identity the frame was queued and then dropped when it was drained, so the
+  observable behaviour is the same and the work is just skipped.
 - The deadline sweep no longer runs on every pass of the select loop. It is the
   only work in a pass where nothing happened, and once a socket is ready the
   loop can pass hundreds of thousands of times a second, so it scanned every

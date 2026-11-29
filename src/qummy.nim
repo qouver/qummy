@@ -68,6 +68,20 @@ const
   # socket that died without its Close being delivered has had longer than any
   # delivery could reasonably take.
   webSocketDispatchRetryDeadline = 30.0 # Seconds
+  # How long queued events survive a connection that is gone. They exist only
+  # so a worker can still deliver the terminal Error/Close; one close window is
+  # the same time the closing handshake itself gets, so a worker that was going
+  # to deliver them has had it. Without this the bytes stayed held with every
+  # worker blocked: 160 MB was still there 120 s after every socket closed.
+  webSocketGoneEventRetention = webSocketCloseDeadline # Seconds
+  # The default for `maxQueuedEventBytes`: how many bytes of incoming WebSocket
+  # events one connection may have waiting for a worker. Those bytes only pile
+  # up while no worker can take them, so the bound is about a stall, not normal
+  # traffic; a burst that fills a task queue is absorbed, a peer that keeps
+  # sending into a stalled server is not. 1 MB is sixteen messages at the
+  # default `maxMessageLen`, and fifty stalled peers then cost 50 MB instead of
+  # the 160 MB measured before this bound existed.
+  defaultMaxQueuedEventBytes = 1024 * 1024
 
 let
   http10 = "HTTP/1.0"
@@ -162,6 +176,25 @@ type
     # otherwise keep one entry per dead connection forever and scan all of them
     # every select pass.
     websocketsAwaitingDispatch: Table[WebSocket, float64]
+    # Bytes of incoming WebSocket event payloads queued for a connection and
+    # not yet handed to the handler, under `websocketQueuesLock`. A worker that
+    # cannot be posted keeps the events here so `onClose` is still delivered,
+    # but without a bound a peer that keeps sending into a stalled server grows
+    # its queue without limit. Past `maxQueuedEventBytes` the connection is
+    # closed with 1013 and its queued events are dropped.
+    queuedEventBytes: Table[WebSocket, int]
+    # Connections whose socket is gone and whose queued events have not been
+    # delivered yet, with the time the teardown saw them go. The events exist
+    # only for the terminal Error/Close the application still has to see; if no
+    # worker ever takes them, this is what lets the retry sweep release them
+    # instead of holding their bytes for the life of the server.
+    websocketGoneSince: Table[WebSocket, float64]
+    # How many connections in `websocketGoneSince` still hold queued events,
+    # as the select loop last saw it. While it is above 0 the loop must keep
+    # waking even with all three inactivity timeouts off, because the release
+    # is the only thing that will free those bytes when every worker is blocked.
+    # Written only by the select loop.
+    goneEventQueuesPending: int
     # WebSocket connections whose Close frame is queued and whose dance has not
     # finished. Touched only from the select loop. While any is pending the
     # loop must keep waking to enforce `webSocketCloseDeadline`, even when all
@@ -174,9 +207,15 @@ type
     rejectedConnections, rejectedTasks, acceptFailures: Atomic[int]
     slowConsumerCloses: Atomic[int]
     websocketsDropped: Atomic[int]
+    eventBytesDropped: Atomic[int]
     lastRejectedLogAt, lastAcceptFailureLogAt: int64 # Monotonic ticks
     maxAwaitingDispatch: int
-    lastDroppedLogAt: int64 # Monotonic ticks
+    maxQueuedEventBytes: int
+    lastDroppedLogAt, lastEventDropLogAt: int64 # Monotonic ticks
+    # Payload bytes of every queued WebSocket event, under
+    # `websocketQueuesLock`. The per-connection table above says where they
+    # are; this total is what an operator or a test reads without walking it.
+    retainedEventBytes: int
 
   Server* = ptr ServerObj
 
@@ -242,6 +281,10 @@ type
   WebSocketUpdate = object
     event: WebSocketEvent
     message: Message
+    # Payload bytes counted in the connection's `queuedEventBytes` and in the
+    # server total, so popping or dropping this event subtracts exactly what it
+    # added. 0 for the events the server posts itself (Open, Error, Close).
+    countedBytes: int
 
 proc `$`*(request: Request): string {.gcsafe.} =
   result = request.httpMethod & " " & request.uri & " "
@@ -719,6 +762,56 @@ proc upgradeToWebSocket*(
 
   request.respond(101, headers)
 
+proc dropQueuedEvents(
+  server: Server,
+  websocket: WebSocket
+) {.raises: [].} =
+  ## Deletes whatever is left of one connection's queued events and returns
+  ## their payload bytes to the total. `websocketQueuesLock` must be held.
+  let bytes = server.queuedEventBytes.getOrDefault(websocket)
+  if bytes > 0:
+    server.retainedEventBytes = max(server.retainedEventBytes - bytes, 0)
+  server.queuedEventBytes.del(websocket)
+  server.websocketQueues.del(websocket)
+  server.websocketClaimed.del(websocket)
+  server.websocketsAwaitingDispatch.del(websocket)
+  server.websocketGoneSince.del(websocket)
+
+proc subtractQueuedEventBytes(
+  server: Server,
+  websocket: WebSocket,
+  bytes: int
+) {.raises: [].} =
+  ## One event left the queue for a handler. `websocketQueuesLock` must be
+  ## held, and `bytes` is what was counted when it was queued.
+  if bytes <= 0:
+    return
+  let left = server.queuedEventBytes.getOrDefault(websocket) - bytes
+  if left > 0:
+    server.queuedEventBytes[websocket] = left
+  else:
+    server.queuedEventBytes.del(websocket)
+  server.retainedEventBytes = max(server.retainedEventBytes - bytes, 0)
+
+proc countDroppedEventBytes(
+  server: Server,
+  bytes: int,
+  reason: string
+) {.raises: [].} =
+  ## Counts event bytes dropped instead of delivered and logs at most one line
+  ## per interval, so a peer that keeps sending cannot fill the log.
+  if bytes <= 0:
+    return
+  let total = server.eventBytesDropped.fetchAdd(bytes, moRelaxed) + bytes
+  let now = getMonoTime().ticks
+  if float64(now - server.lastEventDropLogAt) / 1e9 >= rejectionLogInterval:
+    server.lastEventDropLogAt = now
+    server.log(
+      DebugLevel,
+      "Dropped WebSocket events, ", reason, " (", $total,
+      " bytes dropped so far)"
+    )
+
 proc workerProc(server: Server) {.raises: [].} =
   # The worker threads run the task queue here
   let server = server
@@ -751,10 +844,12 @@ proc workerProc(server: Server) {.raises: [].} =
           try:
             if server.websocketQueues[task.websocket].len > 0:
               update = some(server.websocketQueues[task.websocket].popFirst())
+              server.subtractQueuedEventBytes(
+                task.websocket,
+                update.get.countedBytes
+              )
               if update.get.event == CloseEvent:
-                server.websocketQueues.del(task.websocket)
-                server.websocketClaimed.del(task.websocket)
-                server.websocketsAwaitingDispatch.del(task.websocket)
+                server.dropQueuedEvents(task.websocket)
             else:
               server.websocketClaimed[task.websocket] = false
           except KeyError:
@@ -842,18 +937,54 @@ proc postWebSocketUpdate(
     websocket.server.log(DebugLevel, "WebSocket event but no WebSocket handler")
     return
 
-  var needsTask: bool
+  var
+    needsTask: bool
+    overCap: bool
+    overCapDroppedBytes: int
 
   withLock websocket.server.websocketQueuesLock:
     if websocket notin websocket.server.websocketQueues:
       return
 
-    try:
-      websocket.server.websocketQueues[websocket].addLast(move update)
-      if not websocket.server.websocketClaimed[websocket]:
-        needsTask = true
-    except KeyError:
-      discard # Not possible
+    let bytes = update.countedBytes
+    if bytes > 0 and websocket.server.maxQueuedEventBytes > 0 and
+      websocket.server.queuedEventBytes.getOrDefault(websocket) + bytes >
+        websocket.server.maxQueuedEventBytes:
+      # This connection does not get a worker, so its events are not going to
+      # leave the queue by themselves, and the peer keeps sending. Holding all
+      # of it is what grew the server to 160 MB and kept it there. The events
+      # are dropped and the connection is closed with a close frame instead;
+      # the terminal Error/Close then has nowhere to go, which is the same
+      # trade `maxAwaitingDispatch` already makes.
+      overCap = true
+      overCapDroppedBytes =
+        websocket.server.queuedEventBytes.getOrDefault(websocket) + bytes
+      websocket.server.dropQueuedEvents(websocket)
+      update = WebSocketUpdate()
+    else:
+      try:
+        websocket.server.websocketQueues[websocket].addLast(move update)
+        if bytes > 0:
+          websocket.server.queuedEventBytes[websocket] =
+            websocket.server.queuedEventBytes.getOrDefault(websocket) + bytes
+          websocket.server.retainedEventBytes += bytes
+        if not websocket.server.websocketClaimed[websocket]:
+          needsTask = true
+      except KeyError:
+        discard # Not possible
+
+  if overCap:
+    websocket.server.countDroppedEventBytes(
+      overCapDroppedBytes,
+      "inbound events past maxQueuedEventBytes " &
+        $websocket.server.maxQueuedEventBytes
+    )
+    # Counted like the send-queue close: the connection is dropped because its
+    # peer kept sending into a queue no worker can drain. The byte total above
+    # is the log line; one per connection here would be noise.
+    discard websocket.server.slowConsumerCloses.fetchAdd(1, moRelaxed)
+    discard websocket.enqueueClose(webSocketOverloadedCloseCode)
+    return
 
   if needsTask:
     if websocket.server.postTask(WorkerTask(websocket: websocket)):
@@ -870,7 +1001,9 @@ proc postWebSocketUpdate(
     # Past `maxAwaitingDispatch` the connection is forgotten instead, so a task
     # queue that stays full under churn cannot retain one entry per dead socket
     # forever: bounded memory wins over an onClose nobody will see.
-    var retained: bool
+    var
+      retained: bool
+      droppedBytes: int
     withLock websocket.server.websocketQueuesLock:
       if websocket in websocket.server.websocketsAwaitingDispatch or
         websocket.server.websocketsAwaitingDispatch.len <
@@ -879,8 +1012,8 @@ proc postWebSocketUpdate(
         if websocket notin websocket.server.websocketsAwaitingDispatch:
           websocket.server.websocketsAwaitingDispatch[websocket] = epochTime()
       else:
-        websocket.server.websocketQueues.del(websocket)
-        websocket.server.websocketClaimed.del(websocket)
+        droppedBytes = websocket.server.queuedEventBytes.getOrDefault(websocket)
+        websocket.server.dropQueuedEvents(websocket)
 
     if not retained:
       let count = websocket.server.websocketsDropped.fetchAdd(1, moRelaxed) + 1
@@ -893,6 +1026,10 @@ proc postWebSocketUpdate(
           "Dropped WebSocket events, too many awaiting dispatch (", $count,
           " dropped so far)"
         )
+      websocket.server.countDroppedEventBytes(
+        droppedBytes,
+        "too many awaiting dispatch"
+      )
 
     var firstClose: bool
     withLock websocket.server.sendQueueLock:
@@ -1094,6 +1231,7 @@ proc afterRecvWebSocket(
         return true # Invalid opcode, close the connection
 
       let
+        messageBytes = message.data.len
         websocket = WebSocket(
           server: server,
           clientSocket: clientSocket,
@@ -1101,7 +1239,8 @@ proc afterRecvWebSocket(
         )
         update = WebSocketUpdate(
           event: MessageEvent,
-          message: move message
+          message: move message,
+          countedBytes: messageBytes
         )
       websocket.postWebSocketUpdate(update)
 
@@ -1121,14 +1260,16 @@ proc forgetAwaitingDispatch(server: Server, websocket: WebSocket) {.raises: [].}
   ## socket is gone or its events have waited past the retry deadline, so no
   ## worker can deliver them: keeping them is memory nobody will read. Counted
   ## and logged because a vanished onClose is a behaviour change, not housework.
-  var dropped = false
+  var
+    dropped = false
+    droppedBytes: int
   withLock server.websocketQueuesLock:
     if websocket in server.websocketsAwaitingDispatch:
-      server.websocketsAwaitingDispatch.del(websocket)
       dropped = true
-    server.websocketQueues.del(websocket)
-    server.websocketClaimed.del(websocket)
+    droppedBytes = server.queuedEventBytes.getOrDefault(websocket)
+    server.dropQueuedEvents(websocket)
   if dropped:
+    server.countDroppedEventBytes(droppedBytes, "awaiting dispatch retry deadline")
     let count = server.websocketsDropped.fetchAdd(1, moRelaxed) + 1
     let now = getMonoTime().ticks
     if float64(now - server.lastDroppedLogAt) / 1e9 >= rejectionLogInterval:
@@ -1138,6 +1279,37 @@ proc forgetAwaitingDispatch(server: Server, websocket: WebSocket) {.raises: [].}
         "Dropped WebSocket events, too many awaiting dispatch (", $count,
         " dropped so far)"
       )
+
+proc releaseGoneWebSocketQueues(server: Server) {.raises: [].} =
+  ## Releases the queued events of a connection that is gone once no worker is
+  ## going to drain them, even when every worker stays blocked. Teardown keeps
+  ## the entry so a worker can still deliver the terminal Error/Close; past the
+  ## retry deadline nobody will, and the bytes are then memory nobody reads.
+  ## Without this the retained bytes stayed at 160 MB after every socket closed.
+  ## Runs in the select loop, after teardown has stamped the connection.
+  if server.goneEventQueuesPending == 0:
+    return
+  var pending = 0
+  var gone: seq[WebSocket]
+  let now = epochTime()
+  withLock server.websocketQueuesLock:
+    for websocket, goneSince in server.websocketGoneSince.mpairs:
+      if now - goneSince > webSocketGoneEventRetention:
+        gone.add websocket
+      else:
+        inc pending
+  for websocket in gone:
+    if server.liveWebSocket(websocket):
+      # The descriptor was reused by a new connection: this stamp is stale.
+      withLock server.websocketQueuesLock:
+        server.websocketGoneSince.del(websocket)
+      continue
+    var droppedBytes: int
+    withLock server.websocketQueuesLock:
+      droppedBytes = server.queuedEventBytes.getOrDefault(websocket)
+      server.dropQueuedEvents(websocket)
+    server.countDroppedEventBytes(droppedBytes, "connection gone")
+  server.goneEventQueuesPending = pending
 
 proc dispatchPendingWebSockets(server: Server) {.raises: [].} =
   ## Retries the WebSocket events whose worker task could not be posted because
@@ -1793,7 +1965,8 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
 
     let readyCount = server.selector.selectInto(
       if server.idleTimeout > 0 or server.headerTimeout > 0 or
-        server.bodyTimeout > 0 or server.closeDancesPending > 0:
+        server.bodyTimeout > 0 or server.closeDancesPending > 0 or
+        server.goneEventQueuesPending > 0:
         timeoutSweepIntervalMs
       else:
         -1,
@@ -2113,11 +2286,26 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           clientSocket: clientSocket,
           clientId: dataEntry.clientId
         )
+        # The entry is kept so a worker can still deliver the terminal
+        # Error/Close. Stamp when this connection went away: if no worker ever
+        # takes those events, `releaseGoneWebSocketQueues` frees their bytes,
+        # and the loop keeps waking until it has.
+        withLock server.websocketQueuesLock:
+          if websocket in server.websocketQueues and
+            websocket notin server.websocketGoneSince:
+            server.websocketGoneSince[websocket] = epochTime()
+            inc server.goneEventQueuesPending
         if not dataEntry.closeFrameSent:
           var error = WebSocketUpdate(event: ErrorEvent)
           websocket.postWebSocketUpdate(error)
         var close = WebSocketUpdate(event: CloseEvent)
         websocket.postWebSocketUpdate(close)
+
+    # Teardown above may have walked in the loop's 500 ms stride, but the events
+    # that follow it are posted here and must be held for at least one pass. The
+    # release is the only thing that frees them when every worker is blocked, so
+    # it runs after the stamps have been considered.
+    server.releaseGoneWebSocketQueues()
 
 proc close*(server: Server) {.raises: [], gcsafe.} =
   ## Cleanly stops and deallocates the server.
@@ -2197,6 +2385,7 @@ proc newServer*(
   maxConnections = 4096,
   maxQueuedTasks = 4096,
   maxQueuedBytes = 4 * 1024 * 1024, # 4 MB, WebSocket bytes queued per connection
+  maxQueuedEventBytes = defaultMaxQueuedEventBytes,
   maxAwaitingDispatch = defaultMaxAwaitingDispatch,
   tcpNoDelay = true,
   headerTimeout = 10.0, # Seconds
@@ -2254,6 +2443,21 @@ proc newServer*(
   ## `server.websocketsDropped()` and logged at most once per interval, and a
   ## retained entry whose socket is gone for longer than the retry deadline is
   ## dropped the same way.
+  ##
+  ## `maxQueuedEventBytes` bounds the incoming side of one WebSocket as well.
+  ## Events a peer sends while no worker can take them are still queued, so a
+  ## worker can deliver them and the `onClose` that follows; that queue is what
+  ## `maxQueuedBytes` does not cover, because it counts what the server sends.
+  ## Once those payload bytes would pass the bound, the connection is closed
+  ## with code 1013 and its queued events are dropped instead of held. The
+  ## default is 1 MB per connection: sixteen messages at the default
+  ## `maxMessageLen`, enough to absorb a burst that fills the task queue. Before
+  ## this bound, fifty such peers held 160 MB after every socket had closed.
+  ## `server.retainedEventBytes()` reads what is held right now and
+  ## `server.eventBytesDropped()` what was dropped; a bound of 0 or less
+  ## disables it. The per-connection queue total reaching 0 means the state is
+  ## gone: a process that still holds memory at that point is allocator
+  ## high-water, not a leak.
 
   if handler == nil:
     raise newException(QummyError, "The request handler must not be nil")
@@ -2272,6 +2476,7 @@ proc newServer*(
   result.maxConnections = maxConnections
   result.maxQueuedTasks = maxQueuedTasks
   result.maxQueuedBytes = maxQueuedBytes
+  result.maxQueuedEventBytes = maxQueuedEventBytes
   result.maxAwaitingDispatch = maxAwaitingDispatch
   result.tcpNoDelay = tcpNoDelay
   result.headerTimeout = headerTimeout
@@ -2329,8 +2534,10 @@ proc acceptFailureCount*(server: Server): int =
   server.acceptFailures.load(moRelaxed)
 
 proc slowConsumersClosed*(server: Server): int =
-  ## WebSocket connections closed because their peer left more than
-  ## `maxQueuedBytes` queued for it. Each one was sent close code 1013.
+  ## WebSocket connections closed because they stopped consuming: their peer
+  ## left more than `maxQueuedBytes` queued for it, or kept sending past
+  ## `maxQueuedEventBytes` while no worker could take the events. Each one was
+  ## sent close code 1013.
   server.slowConsumerCloses.load(moRelaxed)
 
 proc websocketsDropped*(server: Server): int =
@@ -2339,6 +2546,20 @@ proc websocketsDropped*(server: Server): int =
   ## events outlived the retry deadline. Bounded memory at the cost of an
   ## `onClose` that no worker could deliver.
   server.websocketsDropped.load(moRelaxed)
+
+proc retainedEventBytes*(server: Server): int =
+  ## Payload bytes of incoming WebSocket events that are queued and not yet
+  ## handed to the handler. Bounded by `maxQueuedEventBytes` per connection.
+  ## This reaches 0 once every connection's events have been delivered or
+  ## dropped; a high RSS after that is allocator high-water, not retained state.
+  withLock server.websocketQueuesLock:
+    result = server.retainedEventBytes
+
+proc eventBytesDropped*(server: Server): int =
+  ## Payload bytes of incoming WebSocket events dropped instead of delivered:
+  ## past `maxQueuedEventBytes`, past `maxAwaitingDispatch`, or for a connection
+  ## that was gone past the retry deadline.
+  server.eventBytesDropped.load(moRelaxed)
 
 proc responded*(request: Request): bool =
   ## Check if this request has been responded.
