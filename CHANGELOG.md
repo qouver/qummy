@@ -8,6 +8,19 @@ release.
 
 ### Added
 
+- Two bounds that fail visibly instead of growing silently. `newServer` takes
+  `maxConnections` (4096) and `maxQueuedTasks` (4096). A connection past the
+  connection cap is answered `503` with `Connection: close` and counted, never
+  read and never handed to a handler; a request past the task-queue bound is
+  answered `503` instead of being queued, and a WebSocket past it is closed
+  with a close frame instead of queueing events that cannot be dispatched.
+  Before this, 5,000 queued requests held 94MB and every later request waited
+  behind them. `server.connectionsRejected()`, `server.tasksRejected()` and
+  `server.acceptFailureCount()` read the counters, and each rejection logs at
+  most one line per five seconds.
+- When `accept` itself fails there is no socket to answer: that path now logs
+  one rate-limited line with the error and counts it. Before this it was a bare
+  `continue`, so an exhausted descriptor table produced no log line at all.
 - A connection that goes silent is now closed: `newServer` takes
   `headerTimeout` (10 s), `bodyTimeout` (60 s) and `idleTimeout` (10 s), and the
   select loop sweeps for connections past the deadline of the phase they are

@@ -16,6 +16,10 @@
 #                 close() is called.
 #   QSOAK_WORKERS overrides the worker thread count (the accept-cap probe runs
 #                 the server under a 48 fd limit, where 80 threads is wasteful).
+#   QSOAK_MAX_CONN, QSOAK_MAX_QUEUE
+#                 override maxConnections and maxQueuedTasks, so the accept-cap
+#                 and task-queue probes can reach the bound from a few hundred
+#                 clients instead of a few thousand.
 import qummy, std/os, std/strutils, std/atomics
 
 var
@@ -52,12 +56,26 @@ proc wsHandler(
       websocket.send(repeat('a', 64 * 1024))
 
 armRequested.store(false, moRelaxed)
-let workers = parseInt(getEnv("QSOAK_WORKERS", "0"))
+let
+  workers = parseInt(getEnv("QSOAK_WORKERS", "0"))
+  maxConnections = parseInt(getEnv("QSOAK_MAX_CONN", "4096"))
+  maxQueuedTasks = parseInt(getEnv("QSOAK_MAX_QUEUE", "4096"))
 server =
   if workers > 0:
-    newServer(handler, wsHandler, workerThreads = workers)
+    newServer(
+      handler,
+      wsHandler,
+      workerThreads = workers,
+      maxConnections = maxConnections,
+      maxQueuedTasks = maxQueuedTasks
+    )
   else:
-    newServer(handler, wsHandler)
+    newServer(
+      handler,
+      wsHandler,
+      maxConnections = maxConnections,
+      maxQueuedTasks = maxQueuedTasks
+    )
 if getEnv("QSOAK_ARM_MS") != "":
   createThread(watcher, watchForArm)
 server.serve(Port(parseInt(paramStr(1))), "127.0.0.1")
