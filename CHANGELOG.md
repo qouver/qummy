@@ -14,6 +14,11 @@ release.
 - Responses with a 2xx, 3xx or 4xx status carry a `Date` header, as RFC 9110
   6.6.1 requires from an origin server with a clock. A `Date` the caller set is
   kept, not duplicated. 1xx and 5xx responses still carry none.
+- A response to `HEAD` no longer carries a body, as RFC 9110 9.3.2 requires.
+  It keeps the `Content-Length` the equivalent `GET` would send, so a client
+  that stops after the headers no longer finds the next response on the
+  connection preceded by body bytes. A handler that relied on the body being
+  written for `HEAD` loses it.
 
 ### Changed
 

@@ -440,8 +440,14 @@ proc respond*(
     if shouldAddContentLengthHeader or body.len > 0:
       headers["Content-Length"] = $body.len
 
+  let isHeadRequest = request.httpMethod == "HEAD"
+
   encodedResponse.buffer1 = encodeHeaders(statusCode, headers)
-  if encodedResponse.buffer1.len + body.len < 32 * 1024:
+  if isHeadRequest:
+    # RFC 9110 9.3.2: the headers are the ones the GET would get, the body is
+    # not sent.
+    discard
+  elif encodedResponse.buffer1.len + body.len < 32 * 1024:
     # There seems to be a harsh penalty on multiple send() calls on Linux
     # so just use 1 buffer if the body is small enough
     encodedResponse.buffer1 &= body
