@@ -1,0 +1,62 @@
+## RFC 9112 5.5: a field value carries no control character; a bare CR or LF
+## inside one is a line break to whoever reads or writes it out next, which is
+## header injection (CWE-113) and the reason the parser rejects the line and the
+## encoder drops the field. The tab is the one control character a value may
+## carry as field content.
+
+import qummy, ./raw_tcp
+
+const port = Port(8103)
+
+proc handler(request: Request) =
+  request.respond(200, body = request.headers["X-T"])
+
+let server = newServer(handler)
+
+var requesterThread: Thread[void]
+
+proc requesterProc() =
+  server.waitUntilReady()
+
+  block:
+    # Bare LF: the rest of the line is a second line to anything that reads the
+    # value out again. This is the shape that reaches a log or a response header.
+    let response = exchange(port,
+      "GET /x HTTP/1.1\r\nHost: l\r\nX-T: a\nX-Injected: 1\r\nConnection: close\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    doAssert "X-Injected" notin response, repr(response)
+    echo "  bare LF in a field value: 400, injected field not echoed"
+
+  block:
+    # Bare CR: the same line break with no LF after it.
+    let response = exchange(port,
+      "GET /x HTTP/1.1\r\nHost: l\r\nX-T: a\rX-Injected: 1\r\nConnection: close\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    echo "  bare CR in a field value: 400"
+
+  for (name, byte) in [("NUL", '\0'), ("SOH", '\x01'), ("DEL", '\x7F')]:
+    block:
+      let response = exchange(port,
+        "GET /x HTTP/1.1\r\nHost: l\r\nX-T: a" & byte &
+        "b\r\nConnection: close\r\n\r\n"
+      )
+      doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+      echo "  ", name, " in a field value: 400"
+
+  block:
+    # Legal: a tab is field content, not a line break.
+    let response = exchange(port,
+      "GET /x HTTP/1.1\r\nHost: l\r\nX-T: a\tb\r\nConnection: close\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert bodyOf(response) == "a\tb", repr(response)
+    echo "  tab in a field value: 200, value intact"
+
+  echo "Done, shut down the server"
+  server.close()
+
+createThread(requesterThread, requesterProc)
+
+server.serve(port)

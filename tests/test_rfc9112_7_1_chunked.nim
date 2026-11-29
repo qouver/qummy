@@ -1,0 +1,117 @@
+## RFC 9112 7.1 and 7.1.1: chunk-size is 1*HEXDIG with leading zeros allowed, a
+## chunk-ext follows the size after ';', and the trailer-section after the
+## last-chunk belongs to the request. Reading any of them as the next request
+## is the desync half of CVE-2019-20372 and CVE-2025-22871.
+##
+## The last two cases are guards: an invalid chunk-size line is refused, and a
+## truncated chunk never becomes a request. The chosen answer for both is a
+## close with no response, which the plan states.
+
+import qummy, ./raw_tcp
+import std/nativesockets
+
+when defined(windows):
+  import winlean
+elif defined(posix):
+  import posix
+
+const port = Port(8105)
+
+proc handler(request: Request) =
+  request.respond(200, body = request.body)
+
+let server = newServer(handler)
+
+var requesterThread: Thread[void]
+
+proc requesterProc() =
+  server.waitUntilReady()
+
+  proc post(body: string): string =
+    exchange(port,
+      "POST /x HTTP/1.1\r\n" &
+      "Host: l\r\n" &
+      "Transfer-Encoding: chunked\r\n" &
+      "Connection: close\r\n" &
+      "\r\n" &
+      body
+    )
+
+  block:
+    let response = post("0A\r\n0123456789\r\n0\r\n\r\n")
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert bodyOf(response) == "0123456789", repr(response)
+    echo "  0A as a chunk size: 200, body intact"
+
+  block:
+    let response = post("0005\r\nhello\r\n0\r\n\r\n")
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert bodyOf(response) == "hello", repr(response)
+    echo "  0005 as a chunk size: 200, body intact"
+
+  block:
+    # A chunk-ext is padding an intermediary may add, not a malformed size.
+    let response = post("5;a=b\r\nhello\r\n0\r\n\r\n")
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert bodyOf(response) == "hello", repr(response)
+    echo "  chunk-ext on a data chunk: 200, body intact"
+
+  block:
+    let response = post("5\r\nhello\r\n0;last\r\n\r\n")
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert bodyOf(response) == "hello", repr(response)
+    echo "  chunk-ext on the last-chunk: 200, body intact"
+
+  block:
+    # The trailer is a field of this request. At 97a3643 the trailer line is
+    # parsed as the next request line and the response is dropped: a truncated
+    # read, not a slow answer.
+    let response = post("5\r\nhello\r\n0\r\nX-T: 1\r\n\r\n")
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert bodyOf(response) == "hello", repr(response)
+    doAssert responseCount(response) == 1, repr(response)
+    echo "  trailer field: 200, one response, trailer not a request"
+
+  block:
+    # Guard: a chunk size that does not fit in an int, 17 hex digits.
+    let response = post("FFFFFFFFFFFFFFFFF\r\n")
+    doAssert response.len == 0, repr(response)
+    echo "  17-digit chunk size: closed with no response (guard)"
+
+  block:
+    # Guard: 16 F's is 2^64-1, which fits the field but not an int.
+    let response = post("FFFFFFFFFFFFFFFF\r\n")
+    doAssert response.len == 0, repr(response)
+    echo "  2^64-1 chunk size: closed with no response (guard)"
+
+  block:
+    # Guard: a space inside the chunk-size line is not a size.
+    let response = post("5 \r\nhello\r\n0\r\n\r\n")
+    doAssert response.len == 0, repr(response)
+    echo "  space in the chunk-size line: closed with no response (guard)"
+
+  block:
+    # Guard: a truncated chunk is not a complete request. The server waits for
+    # the rest instead of answering, and nothing is served from the partial body.
+    let socket = openTcpSocket(port)
+    try:
+      socket.sendAll(
+        "POST /x HTTP/1.1\r\n" &
+        "Host: l\r\n" &
+        "Transfer-Encoding: chunked\r\n" &
+        "Connection: close\r\n" &
+        "\r\n" &
+        "5\r\nhel"
+      )
+      let response = socket.recvFor(500)
+      doAssert response.len == 0, repr(response)
+      echo "  truncated chunk: no response while it waits (guard)"
+    finally:
+      socket.close()
+
+  echo "Done, shut down the server"
+  server.close()
+
+createThread(requesterThread, requesterProc)
+
+server.serve(port)

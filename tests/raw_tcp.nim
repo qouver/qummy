@@ -54,6 +54,20 @@ proc recvUntilClose*(socket: SocketHandle): string =
       break
     result.add buffer[0 ..< bytesReceived]
 
+proc recvFor*(socket: SocketHandle, ms = readTimeoutMs): string =
+  ## Everything that arrives until `ms` pass with nothing more to read. Unlike
+  ## recvUntilClose this does not mind an empty answer: it is the assertion for
+  ## a case that expects the server to stay silent.
+  var buffer = newString(4096)
+  while true:
+    var readable = @[socket]
+    if selectRead(readable, ms) == 0:
+      return
+    let bytesReceived = socket.recv(buffer[0].addr, buffer.len.cint, 0)
+    if bytesReceived <= 0:
+      return
+    result.add buffer[0 ..< bytesReceived]
+
 proc exchange*(port: Port, request: string): string =
   ## Sends one request and returns everything read back until the server closes.
   let socket = openTcpSocket(port)
