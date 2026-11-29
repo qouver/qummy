@@ -87,9 +87,11 @@ proc requesterProc() =
       "GET /x HTTP/1.1\r\nHost: l\r\nX Test: 1\r\nConnection: close\r\n\r\n"
     )
     # RFC 9112 5.1: field-name = token; a space is not in tchar.
+    echo "  space inside a field name: ", response.splitLines()[0],
+      ", body ", repr(bodyOf(response))
     xfail("space inside a field name is accepted as a field",
-      "no row yet, reported 2026-11-29",
-      response.startsWith("HTTP/1.1 200") and "|1|" in response)
+      "correctness 7",
+      not response.startsWith("HTTP/1.1 400"))
 
   block:
     # RFC 9112 5.2: this line is a continuation of X-A, not a field of its own.
@@ -101,9 +103,11 @@ proc requesterProc() =
       "Connection: close\r\n" &
       "\r\n"
     )
+    echo "  obs-fold continuation: ", response.splitLines()[0],
+      ", body ", repr(bodyOf(response))
     xfail("an obs-fold line becomes a field of its own",
-      "no row yet, reported 2026-11-29",
-      response.startsWith("HTTP/1.1 200") and "|2|1" in response)
+      "correctness 7",
+      not response.startsWith("HTTP/1.1 400"))
 
   summarize()
   echo "Done, shut down the server"

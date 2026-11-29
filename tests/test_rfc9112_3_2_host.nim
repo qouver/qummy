@@ -39,18 +39,22 @@ proc requesterProc() =
     let response = exchange(port,
       "GET /x HTTP/1.1\r\nHost: \r\nConnection: close\r\n\r\n"
     )
+    echo "  empty Host: ", response.splitLines()[0],
+      ", body ", repr(bodyOf(response))
     xfail("an empty Host value is accepted",
-      "no row yet, reported 2026-11-29",
-      response.startsWith("HTTP/1.1 200"))
+      "correctness 7",
+      not response.startsWith("HTTP/1.1 400"))
 
   block:
     # Host is not a list-valued field (RFC 9112 3.2, not 5.3).
     let response = exchange(port,
       "GET /x HTTP/1.1\r\nHost: a, b\r\nConnection: close\r\n\r\n"
     )
+    echo "  comma-joined Host: ", response.splitLines()[0],
+      ", body ", repr(bodyOf(response))
     xfail("a comma-separated Host is accepted as one host",
-      "no row yet, reported 2026-11-29",
-      response.startsWith("HTTP/1.1 200"))
+      "correctness 7",
+      not response.startsWith("HTTP/1.1 400"))
 
   block:
     # HTTP/1.0 has no Host requirement and no virtual hosting.
