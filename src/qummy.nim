@@ -41,6 +41,10 @@ const
   # a wakeup, not a scan of its own: the sweep runs on the connections already
   # in `clientSockets`.
   timeoutSweepIntervalMs = 500
+  # A rejected transfer (past `maxConnections` or past the task queue bound) is
+  # counted every time and logged at most once per interval, so a client that
+  # retries in a loop cannot fill the log.
+  rejectionLogInterval = 5.0 # Seconds
 
 let
   http10 = "HTTP/1.0"
@@ -92,6 +96,7 @@ type
     websocketHandler: WebSocketHandler
     logHandler: LogHandler
     maxHeadersLen, maxBodyLen, maxMessageLen: int
+    maxConnections, maxQueuedTasks: int
     tcpNoDelay: bool
     headerTimeout, bodyTimeout, idleTimeout: float64 # Seconds
     rand: Rand
@@ -112,6 +117,12 @@ type
     websocketClaimed: Table[WebSocket, bool]
     websocketQueues: Table[WebSocket, Deque[WebSocketUpdate]]
     websocketQueuesLock: Lock
+    # Counters and their log rate limiters. The counters are atomics because
+    # an app or a test reads them from another thread; the stamps are only
+    # touched from the select loop, which is also the only place that accepts
+    # or rejects.
+    rejectedConnections, rejectedTasks, acceptFailures: Atomic[int]
+    lastRejectedLogAt, lastAcceptFailureLogAt: int64 # Monotonic ticks
 
   Server* = ptr ServerObj
 
@@ -483,14 +494,15 @@ proc rejectHttp(
   statusCode: int
 ): bool {.raises: [].} =
   ## Answers with statusCode and a `Connection: close`, for a request that is
-  ## rejected while parsing and so has no Request to respond() from. Further
+  ## rejected before or instead of reaching a handler: a request the parser
+  ## refuses (400) and a transfer the server has no room for (503). Further
   ## bytes on the connection are discarded. Returns false: the connection is
   ## closed by the select loop once the response has been sent.
   var headers: HttpHeaders
   headers["Content-Length"] = "0"
   headers["Connection"] = "close"
-  # RFC 9110 6.6.1: the 4xx written from the parser carries Date too. Every
-  # call site here passes 400.
+  # RFC 9110 6.6.1: the response carries Date too, so a rejected request is
+  # answered by a cacheable-looking message rather than a bare line.
   headers["Date"] = httpDate()
 
   var encodedResponse = OutgoingBuffer()
@@ -645,10 +657,37 @@ proc workerProc(server: Server) {.raises: [].} =
         echo "Detected leaked exception: ", getCurrentExceptionMsg()
         loggedExceptionLeak = true
 
-proc postTask(server: Server, task: WorkerTask) {.raises: [].} =
+proc postTask(server: Server, task: WorkerTask): bool {.raises: [].} =
+  ## Queues a task for a worker thread. Returns false, and queues nothing, when
+  ## the queue already holds `maxQueuedTasks`, so the caller can answer 503
+  ## instead of growing the queue: 5,000 queued requests held 94MB.
   withLock server.taskQueueLock:
-    server.taskQueue.addLast(task)
-  signal(server.taskQueueCond)
+    result = server.maxQueuedTasks <= 0 or
+      server.taskQueue.len < server.maxQueuedTasks
+    if result:
+      server.taskQueue.addLast(task)
+  if result:
+    signal(server.taskQueueCond)
+
+proc rejectForCapacity(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  counter: var Atomic[int],
+  reason: string
+) {.raises: [].} =
+  ## Answers 503 and counts the rejection. The log line is rate limited to one
+  ## per `rejectionLogInterval`, so a client that retries in a loop cannot fill
+  ## the log; the running total is in the line that does get written.
+  let count = counter.fetchAdd(1, moRelaxed) + 1
+  let now = getMonoTime().ticks
+  if float64(now - server.lastRejectedLogAt) / 1e9 >= rejectionLogInterval:
+    server.lastRejectedLogAt = now
+    server.log(
+      DebugLevel,
+      "Answered 503, ", reason, " (", $count, " rejected so far)"
+    )
+  discard server.rejectHttp(clientSocket, dataEntry, 503)
 
 proc postWebSocketUpdate(
   websocket: WebSocket,
@@ -672,7 +711,28 @@ proc postWebSocketUpdate(
       discard # Not possible
 
   if needsTask:
-    websocket.server.postTask(WorkerTask(websocket: websocket))
+    if websocket.server.postTask(WorkerTask(websocket: websocket)):
+      return
+    # The task queue is at its bound. A WebSocket has no HTTP response to
+    # answer, so it is closed with a close frame instead of holding events
+    # that cannot be dispatched; 503 is for HTTP.
+    withLock websocket.server.websocketQueuesLock:
+      try:
+        websocket.server.websocketQueues.del(websocket)
+        websocket.server.websocketClaimed.del(websocket)
+      except KeyError:
+        discard # Not possible
+    let count = websocket.server.rejectedTasks.fetchAdd(1, moRelaxed) + 1
+    let now = getMonoTime().ticks
+    if float64(now - websocket.server.lastRejectedLogAt) / 1e9 >=
+      rejectionLogInterval:
+      websocket.server.lastRejectedLogAt = now
+      websocket.server.log(
+        DebugLevel,
+        "Closed WebSocket, task queue full (", $count,
+        " tasks rejected so far)"
+      )
+    websocket.close()
 
 proc sendCloseFrame(
   server: Server,
@@ -876,6 +936,26 @@ proc popRequest(
   inc dataEntry.requestCounter
   if dataEntry.bytesReceived > 0:
     server.log(DebugLevel, "Receive buffer not empty after request")
+
+proc dispatch(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+) {.raises: [].} =
+  ## Hands a parsed request to a worker thread, or answers 503 and closes when
+  ## the task queue is full. The request is freed either way: a rejected one
+  ## never reaches a handler, so nothing else would free it.
+  let request = server.popRequest(clientSocket, dataEntry)
+  if server.postTask(WorkerTask(request: request)):
+    return
+  server.rejectForCapacity(
+    clientSocket,
+    dataEntry,
+    server.rejectedTasks,
+    "task queue full (maxQueuedTasks " & $server.maxQueuedTasks & ")"
+  )
+  `=destroy`(request[])
+  deallocShared(request)
 
 proc afterRecvHttp(
   server: Server,
@@ -1147,8 +1227,7 @@ proc afterRecvHttp(
         dataEntry.bytesReceived = bytesRemaining
 
         if trailerLineEnd == 0: # Empty line, the request is complete
-          let request = server.popRequest(clientSocket, dataEntry)
-          server.postTask(WorkerTask(request: request))
+          server.dispatch(clientSocket, dataEntry)
           return false
         continue
 
@@ -1266,8 +1345,7 @@ proc afterRecvHttp(
         )
         dataEntry.bytesReceived = bytesRemaining
 
-    let request = server.popRequest(clientSocket, dataEntry)
-    server.postTask(WorkerTask(request: request))
+    server.dispatch(clientSocket, dataEntry)
 
 proc afterRecv(
   server: Server,
@@ -1530,11 +1608,53 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
               server.socket.accept()
 
           if clientSocket == osInvalidSocket:
+            # accept() failed, usually EMFILE/ENFILE because the process is out
+            # of descriptors. There is no socket to answer, so the only honest
+            # signal is the counter plus one log line per interval: a loop that
+            # keeps failing must not fill the log.
+            let count = server.acceptFailures.fetchAdd(1, moRelaxed) + 1
+            let now = getMonoTime().ticks
+            if float64(now - server.lastAcceptFailureLogAt) / 1e9 >=
+              rejectionLogInterval:
+              server.lastAcceptFailureLogAt = now
+              server.log(
+                ErrorLevel,
+                "Error accepting client connection: ",
+                osErrorMsg(osLastError()), " (", $count,
+                " accept failures so far)"
+              )
             continue
 
           when not defined(linux):
             # Not needed on linux where we can use SOCK_NONBLOCK
             clientSocket.setBlocking(false)
+
+          if server.maxConnections > 0 and
+            server.clientSockets.len >= server.maxConnections:
+            # Past the cap: register the socket only far enough to write one
+            # response and close it. Nothing is read from this connection, and
+            # no handler sees it. A request that would have upgraded to a
+            # WebSocket gets the same 503, because no handshake has happened
+            # yet and a close frame would answer nothing.
+            let count =
+              server.rejectedConnections.fetchAdd(1, moRelaxed) + 1
+            let now = getMonoTime().ticks
+            if float64(now - server.lastRejectedLogAt) / 1e9 >=
+              rejectionLogInterval:
+              server.lastRejectedLogAt = now
+              server.log(
+                DebugLevel,
+                "Answered 503, at maxConnections ", $server.maxConnections,
+                " (", $count, " connections rejected so far)"
+              )
+            server.clientSockets.incl(clientSocket)
+            let dataEntry = DataEntry(kind: ClientSocketEntry)
+            dataEntry.clientId = server.rand.next()
+            dataEntry.recvBuf.setLen(initialRecvBufLen)
+            dataEntry.lastActivityAt = getMonoTime().ticks
+            server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
+            discard server.rejectHttp(clientSocket, dataEntry, 503)
+            continue
 
           if server.tcpNoDelay:
             server.setNoDelay(clientSocket)
@@ -1717,6 +1837,8 @@ proc newServer*(
   maxHeadersLen = 8 * 1024, # 8 KB
   maxBodyLen = 1024 * 1024, # 1 MB
   maxMessageLen = 64 * 1024, # 64 KB
+  maxConnections = 4096,
+  maxQueuedTasks = 4096,
   tcpNoDelay = true,
   headerTimeout = 10.0, # Seconds
   bodyTimeout = 60.0, # Seconds
@@ -1738,6 +1860,20 @@ proc newServer*(
   ## budget: any byte that arrives restarts the clock. A request being handled
   ## and a WebSocket connection are not swept. `bodyTimeout` is generous so a
   ## 1 MB body fits a slow link; a deadline of 0 disables it.
+  ##
+  ## Two bounds keep the server from outgrowing the machine. `maxConnections`
+  ## is how many client sockets are served at once; a connection past it is
+  ## answered 503 with `Connection: close` and counted, never read. Beyond
+  ## `maxQueuedTasks` waiting requests the next one is answered 503 rather than
+  ## queued: before this, 5,000 queued requests held 94MB and every later
+  ## request waited behind them. Both defaults are 4096: high enough that a
+  ## normal burst never reaches either, low enough to sit under the descriptor
+  ## ceiling of a small VPS, and the queue depth matches the connection cap so
+  ## one queued request per connection is still allowed. A bound of 0 or less
+  ## disables it, which is the behaviour before these options existed. Both bounds count their
+  ## rejections and log at most one line per interval. When `accept` itself
+  ## fails (the usual cause is the descriptor limit) there is no socket to
+  ## answer, so that path is one rate-limited log line plus a counter.
 
   if handler == nil:
     raise newException(QummyError, "The request handler must not be nil")
@@ -1753,6 +1889,8 @@ proc newServer*(
   result.maxHeadersLen = maxHeadersLen
   result.maxBodyLen = maxBodyLen
   result.maxMessageLen = maxMessageLen
+  result.maxConnections = maxConnections
+  result.maxQueuedTasks = maxQueuedTasks
   result.tcpNoDelay = tcpNoDelay
   result.headerTimeout = headerTimeout
   result.bodyTimeout = bodyTimeout
@@ -1792,6 +1930,21 @@ proc newServer*(
   except Exception as e:
     result.destroy(true)
     raise currentExceptionAsQummyError()
+
+proc connectionsRejected*(server: Server): int =
+  ## Connections answered 503 because `maxConnections` was already reached.
+  server.rejectedConnections.load(moRelaxed)
+
+proc tasksRejected*(server: Server): int =
+  ## Requests answered 503 and WebSockets closed because `maxQueuedTasks` was
+  ## already reached.
+  server.rejectedTasks.load(moRelaxed)
+
+proc acceptFailureCount*(server: Server): int =
+  ## Calls to `accept` that failed, usually because the process was out of file
+  ## descriptors. There is no socket to answer on this path, so the counter and
+  ## one rate-limited log line are the whole record of it.
+  server.acceptFailures.load(moRelaxed)
 
 proc responded*(request: Request): bool =
   ## Check if this request has been responded.

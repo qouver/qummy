@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Qummy stability soak: one phase per stability row, run by hand, never CI.
 
-    python3 tests/soak.py            # run all six
+    python3 tests/soak.py            # run all seven
     python3 tests/soak.py --strict   # same run; the mode the PR quotes
 
-Exit 0 only when all six phases were measured and passed. A phase that fails
+Exit 0 only when all seven phases were measured and passed. A phase that fails
 prints the number that failed it; a phase that could not be measured prints why
 and is not a pass. `--skip` exists to iterate on one phase, and exit 0 is
 impossible with any phase skipped, so a subset run can never be mistaken for a
@@ -17,16 +17,22 @@ Phases, in run order:
   2 idle-deadline  250 silent and half-sent connections plus 5 idle keep-alive
                  sockets; measures how many the server is still holding after
                  --idle-wait seconds (stability row 1: no idle/read timeout)
-  3 accept-cap   200 connections against a server started under a 48 fd limit;
-                 measures how many got 503, how many got no answer, and whether
-                 any accept-failure line reached the log (stability row 2)
-  4 ws-cap       5 WebSocket clients that never read; measures RSS growth and
+  3 accept-cap   two runs, because the two halves of row 2 are reached at
+                 different times: 200 keep-alive clients under a 48 fd limit,
+                 which measures whether an accept-failure line reached the log
+                 and that the server recovers; then clients past a live
+                 maxConnections of 20, which measures how many got 503 and
+                 whether the rejection reached the log (stability row 2)
+  4 queued-cap   5,000 concurrent /slow requests into a tight task-queue
+                 bound; measures how many were answered 503 and RSS growth
+                 (stability row 2)
+  5 ws-cap       5 WebSocket clients that never read; measures RSS growth and
                  whether a close frame arrives (stability row 3: unbounded send
                  queue)
-  5 close-drain  a slow request in flight when close() is called at +300ms;
+  6 close-drain  a slow request in flight when close() is called at +300ms;
                  measures bytes the client received and how long the process
                  took to exit (stability row 4: close() discards responses)
-  6 half-close   a complete request followed by shutdown(SHUT_WR), 20 times;
+  7 half-close   a complete request followed by shutdown(SHUT_WR), 20 times;
                  measures how many got a 200 (stability row 5: EOF is treated
                  as abort)
 
@@ -45,6 +51,7 @@ ports, sleeps by design, and its thresholds are a regression net, not a gate.
 import argparse
 import os
 import resource
+import select
 import socket
 import subprocess
 import sys
@@ -62,6 +69,19 @@ IDLE_CONNECTIONS = 250
 IDLE_KEEPALIVE = 5
 ACCEPT_CLIENTS = 200
 ACCEPT_FD_LIMIT = 48
+# The connection cap the accept-cap phase runs with. It has to be below what the
+# fd limit allows to be reached at all: at 48 fds the server accepts about 45
+# connections, so a cap of 4096 would never answer 503 in this phase.
+ACCEPT_MAX_CONN = 20
+# The queued-requests phase. 5,000 is the number stability row 2 measured at
+# 94MB. The queue bound is tight on purpose, far below the 4096 default, so one
+# burst of a few thousand reaches it; the connection cap is above the burst, so
+# the queue is what answers and not the cap.
+QUEUE_REQUESTS = 5000
+QUEUE_MAX_QUEUE = 256
+QUEUE_MAX_CONN = 6000
+QUEUE_READ_DEADLINE_S = 3.0
+QUEUE_RSS_LIMIT_MB = 64
 WS_CLIENTS = 5
 WS_RSS_LIMIT_MB = 128
 WS_DRAIN_LIMIT = 32 * 1024 * 1024  # per client, for close-frame detection
@@ -105,18 +125,23 @@ class Probe:
     """One server process from tests/soak_server.nim."""
 
     def __init__(self, binary, workdir, env=None, fd_limit=None, workers=0,
-                 arm_close_ms=None):
+                 arm_close_ms=None, max_conn=None, max_queue=None):
         self.binary = binary
         self.workdir = workdir
         self.env = dict(os.environ)
-        self.env.pop("QSOAK_ARM_MS", None)
-        self.env.pop("QSOAK_WORKERS", None)
+        for name in ("QSOAK_ARM_MS", "QSOAK_WORKERS", "QSOAK_MAX_CONN",
+                     "QSOAK_MAX_QUEUE"):
+            self.env.pop(name, None)
         if env:
             self.env.update(env)
         if workers:
             self.env["QSOAK_WORKERS"] = str(workers)
         if arm_close_ms is not None:
             self.env["QSOAK_ARM_MS"] = str(arm_close_ms)
+        if max_conn is not None:
+            self.env["QSOAK_MAX_CONN"] = str(max_conn)
+        if max_queue is not None:
+            self.env["QSOAK_MAX_QUEUE"] = str(max_queue)
         self.fd_limit = fd_limit
         self.port = free_port()
         self.log_path = os.path.join(workdir, f"probe-{self.port}.log")
@@ -347,49 +372,30 @@ def phase_idle_deadline(probe, wait):
     )
 
 
-def phase_accept_cap(binary, workdir):
-    try:
-        with Probe(binary, workdir, fd_limit=ACCEPT_FD_LIMIT, workers=4) as probe:
-            socks = []
-            answered_200 = answered_503 = no_answer = 0
-            try:
-                for _ in range(ACCEPT_CLIENTS):
-                    try:
-                        socks.append(connect(probe.port, timeout=2.0))
-                    except OSError:
-                        no_answer += 1
-                for s in socks:
-                    try:
-                        s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n\r\n")
-                    except OSError:
-                        no_answer += 1
-                        continue
-                    try:
-                        status, _, _ = read_response(s, timeout=2.0)
-                    except OSError:
-                        status = b""
-                    if status.startswith(b"HTTP/1.1 200"):
-                        answered_200 += 1
-                    elif status.startswith(b"HTTP/1.1 503"):
-                        answered_503 += 1
-                    else:
-                        no_answer += 1
-            finally:
-                for s in socks:
-                    s.close()
+def _accept_cap_fd_exhaustion(binary, workdir):
+    """200 clients under a 48 fd limit: accept() has to fail, out loud.
 
-            time.sleep(1.0)
-            recovered = False
-            try:
-                s = connect(probe.port, timeout=5.0)
-                s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n"
-                          b"Connection: close\r\n\r\n")
-                status, _, _ = read_response(s, timeout=5.0)
-                recovered = status.startswith(b"HTTP/1.1 200")
-                s.close()
-            except OSError:
-                recovered = False
+    Every client sends a keep-alive request and stays open, so the accepted
+    sockets hold the descriptors until the limit is reached. That is the state
+    the row is about: accept fails and there is no socket to answer, so the only
+    record is the counter and one rate-limited log line.
+    """
+    with Probe(binary, workdir, fd_limit=ACCEPT_FD_LIMIT, workers=4) as probe:
+        socks = []
+        try:
+            for _ in range(ACCEPT_CLIENTS):
+                try:
+                    s = connect(probe.port, timeout=2.0)
+                except OSError:
+                    continue
+                socks.append(s)
+                try:
+                    s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n\r\n")
+                    read_response(s, timeout=2.0)
+                except OSError:
+                    pass
 
+            time.sleep(0.5)
             log = probe.log_text().lower()
             # One log line when accept() fails, per stability row 2. A normal
             # request echo contains "GET /fast" and never these words, so both
@@ -399,17 +405,163 @@ def phase_accept_cap(binary, workdir):
                 if "accept" in line
                 and ("fail" in line or "error" in line or "exhaust" in line)
             )
+        finally:
+            for s in socks:
+                s.close()
+
+        time.sleep(1.0)
+        recovered = False
+        try:
+            s = connect(probe.port, timeout=5.0)
+            s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n"
+                      b"Connection: close\r\n\r\n")
+            status, _, _ = read_response(s, timeout=5.0)
+            recovered = status.startswith(b"HTTP/1.1 200")
+            s.close()
+        except OSError:
+            recovered = False
+    return accept_lines, recovered
+
+
+def _accept_cap_connection_bound(binary, workdir):
+    """Clients past maxConnections are answered 503, and no handler sees them.
+
+    Every client stays open until the cap has been measured, so what holds a
+    slot is the live cap and not a response: the first maxConnections are
+    served, the rest get 503. The rejection is logged too, once per interval,
+    which is the only record a client that never reads sees.
+    """
+    with Probe(binary, workdir, workers=4, max_conn=ACCEPT_MAX_CONN) as probe:
+        socks = []
+        answered_200 = answered_503 = no_answer = 0
+        try:
+            for _ in range(ACCEPT_CLIENTS):
+                try:
+                    socks.append(connect(probe.port, timeout=2.0))
+                except OSError:
+                    no_answer += 1
+            for s in socks:
+                try:
+                    s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n\r\n")
+                except OSError:
+                    no_answer += 1
+                    continue
+                try:
+                    status, _, _ = read_response(s, timeout=5.0)
+                except OSError:
+                    status = b""
+                if status.startswith(b"HTTP/1.1 200"):
+                    answered_200 += 1
+                elif status.startswith(b"HTTP/1.1 503"):
+                    answered_503 += 1
+                else:
+                    no_answer += 1
+            reject_lines = probe.log_text().count("at maxConnections ")
+        finally:
+            for s in socks:
+                s.close()
+    return answered_200, answered_503, no_answer, reject_lines
+
+
+def phase_accept_cap(binary, workdir):
+    try:
+        accept_lines, recovered = _accept_cap_fd_exhaustion(binary, workdir)
+        (answered_200, answered_503, no_answer,
+         reject_lines) = _accept_cap_connection_bound(binary, workdir)
     except RuntimeError as e:
         return record("accept-cap", False, f"could not measure: {e}",
                       skipped=True)
-    ok = answered_503 > 0 and accept_lines > 0 and recovered
+    # Two separate runs, because the two halves of the row cannot be reached at
+    # the same time: filling the descriptor table is what makes accept fail, and
+    # a cap below that table is what makes 503 reachable.
+    ok = (accept_lines > 0 and recovered and answered_503 > 0
+          and reject_lines > 0)
     return record(
         "accept-cap",
         ok,
-        f"{ACCEPT_CLIENTS} clients at {ACCEPT_FD_LIMIT} fds: "
-        f"{answered_200} got 200, {answered_503} got 503, "
-        f"{no_answer} got no answer or EOF, {accept_lines} accept-failure log "
-        f"lines, recovered after release: {'yes' if recovered else 'no'}",
+        f"{ACCEPT_CLIENTS} clients at {ACCEPT_FD_LIMIT} fds: {accept_lines} "
+        f"accept-failure log lines, recovered after release: "
+        f"{'yes' if recovered else 'no'}; at maxConnections "
+        f"{ACCEPT_MAX_CONN}: {answered_200} got 200, {answered_503} got 503, "
+        f"{no_answer} got no answer or EOF, {reject_lines} rejection log lines",
+    )
+
+
+def phase_queued_cap(binary, workdir):
+    """5,000 concurrent /slow requests into a bounded task queue.
+
+    Before row 2 the queue had no bound at all: the same burst held all 5,000
+    requests and 94MB. This phase runs the queue cap tight on purpose (a few
+    hundred, not the 4,096 default) so the bound is reachable in one short
+    burst, and measures that the excess is answered 503 and that RSS stays
+    inside a limit the unbounded queue blew through.
+    """
+    try:
+        with Probe(binary, workdir, max_queue=QUEUE_MAX_QUEUE,
+                   max_conn=QUEUE_MAX_CONN) as probe:
+            base_rss = server_rss_mb(probe.proc.pid)
+            socks = []
+            answered_200 = answered_503 = no_answer = 0
+            try:
+                for _ in range(QUEUE_REQUESTS):
+                    try:
+                        s = connect(probe.port, timeout=5.0)
+                    except OSError:
+                        no_answer += 1
+                        continue
+                    socks.append(s)
+                    try:
+                        s.sendall(b"GET /slow HTTP/1.1\r\nHost: soak\r\n"
+                                  b"Connection: close\r\n\r\n")
+                    except OSError:
+                        no_answer += 1
+                peak_rss = server_rss_mb(probe.proc.pid)
+
+                # Only the promptly answered requests are counted: the 503s and
+                # the few the pool picked up before the queue filled. The rest
+                # are still waiting and are closed below; they are not a pass.
+                # poll, not select: 5,000 descriptors is past FD_SETSIZE.
+                poller = select.poll()
+                for s in socks:
+                    poller.register(s, select.POLLIN)
+                by_fd = {s.fileno(): s for s in socks}
+                pending = len(socks)
+                deadline = time.time() + QUEUE_READ_DEADLINE_S
+                while pending and time.time() < deadline:
+                    for fd, _ in poller.poll(50):
+                        s = by_fd[fd]
+                        try:
+                            status, _, _ = read_response(s, timeout=0.5)
+                        except OSError:
+                            status = b""
+                        poller.unregister(fd)
+                        pending -= 1
+                        if status.startswith(b"HTTP/1.1 200"):
+                            answered_200 += 1
+                        elif status.startswith(b"HTTP/1.1 503"):
+                            answered_503 += 1
+                        else:
+                            no_answer += 1
+                    peak_rss = max(peak_rss, server_rss_mb(probe.proc.pid))
+                no_answer += pending
+            finally:
+                for s in socks:
+                    s.close()
+            growth = peak_rss - base_rss
+    except RuntimeError as e:
+        return record("queued-cap", False, f"could not measure: {e}",
+                      skipped=True)
+    # The excess has to be answered, and what stays queued has to fit in the
+    # limit. An unbounded queue fails both: no 503, and 94MB of growth.
+    ok = answered_503 > 0 and growth <= QUEUE_RSS_LIMIT_MB
+    return record(
+        "queued-cap",
+        ok,
+        f"{QUEUE_REQUESTS} concurrent /slow requests into a "
+        f"{QUEUE_MAX_QUEUE}-deep queue: {answered_200} got 200, "
+        f"{answered_503} got 503, {no_answer} unanswered inside "
+        f"{QUEUE_READ_DEADLINE_S:g}s, RSS +{growth}MB "
+        f"(limit {QUEUE_RSS_LIMIT_MB}MB)",
     )
 
 
@@ -537,7 +689,7 @@ def main():
         # phase left out is exactly the one that would have caught the
         # regression, so it is an error before the first measurement, not a
         # line in the report.
-        p.error("--strict does not take --skip; run all six phases")
+        p.error("--strict does not take --skip; run all seven phases")
 
     started = time.time()
     workdir = tempfile.mkdtemp(prefix="qummy-soak-")
@@ -554,6 +706,7 @@ def main():
         ("idle-deadline",
          in_probe(lambda probe: phase_idle_deadline(probe, args.idle_wait))),
         ("accept-cap", lambda: phase_accept_cap(binary, workdir)),
+        ("queued-cap", lambda: phase_queued_cap(binary, workdir)),
         ("ws-cap",
          in_probe(lambda probe: phase_ws_cap(probe, args.ws_wait))),
         ("close-drain", lambda: phase_close_drain(binary, workdir)),
@@ -575,7 +728,7 @@ def main():
     skipped = [name for name, verdict, _ in results if verdict == "SKIP"]
     print(f"\nran {len(results)} phases in {elapsed:.1f}s", flush=True)
     if skipped:
-        # Exit 0 needs all six measured and passing. A skipped phase is not a
+        # Exit 0 needs all seven measured and passing. A skipped phase is not a
         # pass: --strict changes only the wording, so no run can look green by
         # dropping the phase that would have caught the regression.
         print(f"not measured: {', '.join(skipped)}", flush=True)
