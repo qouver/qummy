@@ -78,7 +78,9 @@ release.
   code `1013`) now gets the same queue-time deadline as the send-queue one: it
   marks the connection when the frame is queued, so a peer that reads nothing no
   longer holds its slot until the close window expires unanswered on a frame that
-  never left. `close()` (code 0) keeps its drain-first semantics.
+  never left. `close()` (code 0) still drains the queue first; what changed is
+  that a Close frame it cannot write within `webSocketCloseDeadline` now closes
+  the connection instead of waiting for the peer forever.
 - The set of WebSockets waiting for a worker task because `maxQueuedTasks` was
   reached is bounded, `newServer` takes `maxAwaitingDispatch` (1024 by default).
   Without a bound, a task queue that stays full under connection churn added one
@@ -123,6 +125,35 @@ release.
   interval (500 ms) past its deadline. Thresholds: `tests/soak.py` phases
   `sweep-scale` (within 5% of baseline with 10,000 held) and `sweep-burst`
   (10,000 connections answered, none reset).
+- Three ways a WebSocket connection could still outlive the peer that asked for
+  it, and the per-pass cost of the retry that was added above. `activeWebSockets`
+  gains its entry on the handler thread and loses it only at teardown, so a
+  client that sends a valid upgrade and closes immediately could be torn down
+  before its handler reached the add: the key then had no owner, nothing swept
+  it, and a stale handle kept passing the guard in `send()`. The select loop's
+  deadline sweep now drops entries whose connection is gone, with their
+  `queuedBytes` and `closingWebSockets` state, and `server.activeWebSocketCount()`
+  reads the set. `tests/test_websocket_upgrade_race.nim` makes the ordering
+  deterministic with a delayed upgrade and asserts the entry appears and is then
+  healed. An application `close()` (code 0) on a peer that stopped reading was
+  never timed out at all: `closeFrameSentAt` stays 0 while the frame sits behind
+  unread bytes, and the sweep's queued-close branch only applied to protective
+  closes, so the slot was pinned for the life of the process. That branch no
+  longer looks at `closingWebSockets` and requires `closeFrameSentAt == 0`
+  instead, so any queued Close unwritten past the 10 s deadline closes the
+  connection, while a frame that went out keeps the existing sent-time clock.
+  `tests/test_websocket_app_close_never_reads.nim` asserts one `onClose` inside
+  the deadline and a fresh connection served after it. `dispatchPendingWebSockets`
+  ran on every select pass and copied the whole retry set with two lock
+  acquisitions per entry, the shape `c2817ad` removed from the deadline sweep;
+  it now runs on the same 500 ms interval, and the loop keeps waking for it via
+  an `Atomic` count of retained entries, because a worker deletes an entry when
+  it delivers a Close and an unlocked `.len` would race that.
+- `maxAwaitingDispatch` is the one bound a value of 0 does not disable. It reads
+  like the others in `newServer`, so this is now stated there and here: the set
+  exists only so that it is bounded, retaining every entry would be the
+  unbounded behaviour it was added to remove, and with `maxAwaitingDispatch <= 0`
+  a connection is forgotten at its first undeliverable update.
 - The status line keeps the space after the status code when the reason phrase
   is empty, as RFC 9112 4 requires. A Nim client reading `response.status` now
   sees `"200 "` rather than `"200"`.
