@@ -9,7 +9,7 @@ except `OrganizationAdmin`, and a pull request never carries a tag.
 
 All true before the tag exists:
 
-- `master` is green on all five checks.
+- `main` is green on all five checks.
 - `CHANGELOG.md` has a heading for the version being tagged.
 - `version` in `qummy.nimble` equals the tag, without the `0.` prefix stripped
   or added: tag `0.6.1` needs `version = "0.6.1"`.
@@ -32,7 +32,7 @@ wrong, cut the next patch version; never reuse one.
 ## What release.yml does
 
 Pushing a `0.*` tag runs two jobs. `verify` checks out the tag and fails closed
-unless the tagged commit is an ancestor of `master` (a tag on an orphaned
+unless the tagged commit is an ancestor of `main` (a tag on an orphaned
 commit is refused) and the version in `qummy.nimble` matches the tag name; it
 then rebuilds the tree and reruns the ASan and mutation gates. Only when
 `verify` passes does `publish` run, and it holds write permission on its own

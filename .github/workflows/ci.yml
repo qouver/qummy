@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
     # `edited` so a title fixed in the UI can clear the lint without a new
     # commit; a failed job cannot be re-run with a corrected title, it replays
@@ -48,7 +48,7 @@ jobs:
       - name: Lint the PR title (conventional commits)
         # Once per pull request, not on every matrix leg. The title arrives as
         # an env var: an untrusted title must never reach the shell body. The
-        # title becomes the squash subject on master.
+        # title becomes the squash subject on main.
         if: github.event_name == 'pull_request' && matrix.nim-version == '2.2.6'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}

@@ -26,7 +26,7 @@ A useful report tells us:
 
 ## What we do with a report
 
-We confirm the bug against `master`, write a regression test that fails before
+We confirm the bug against `main`, write a regression test that fails before
 the fix, and land the fix through a pull request that passes the full CI
 matrix. The fix is published in the GitHub security advisory for this
 repository, and a released version follows the process in
@@ -67,7 +67,7 @@ Mummy without Qummy installed.
   the `test` job runs gitleaks over the tree instead. A leak is public the
   moment it is pushed. `.gitleaksignore` carries fingerprints of known test
   fixtures, never a whole file.
-- `master` requires the full check set and rejects force-pushes and deletion.
+- `main` requires the full check set and rejects force-pushes and deletion.
   Protection is checks-only: zero required reviews, and there is no
   `CODEOWNERS` file, so a change under `.github/workflows/` merges on the five
   checks alone. That is the accurate description of a one-maintainer

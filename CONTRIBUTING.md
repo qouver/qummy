@@ -66,7 +66,7 @@ Run both on Linux or in Docker. A crash counts only when the log contains
 ## Commit messages
 
 Conventional Commits, enforced by CI on the pull request title, which becomes
-the squash subject on `master`:
+the squash subject on `main`:
 
 - Type: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`,
   `chore` or `revert`.
@@ -78,9 +78,9 @@ the squash subject on `master`:
 
 ## Pull requests
 
-- One topic per pull request, from a branch into `master`.
-- `master` requires five checks: `test` on Nim 2.2.6 and 2.4.2, `asan`, `musl`,
-  and `mutation`. The branch must be up to date with `master`.
+- One topic per pull request, from a branch into `main`.
+- `main` requires five checks: `test` on Nim 2.2.6 and 2.4.2, `asan`, `musl`,
+  and `mutation`. The branch must be up to date with `main`.
 - No secrets, tokens, `.env` files or connection strings, ever. The repository
   is public, and secret scanning and push protection are on.
 - Do not change [LICENSE](LICENSE), Mummy's MIT notice under Ryan Oldenburg's
