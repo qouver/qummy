@@ -55,6 +55,19 @@ const
   # anyway. A peer that ignores the Close frame sends nothing back, so the dance
   # cannot wait for a Read event that never comes.
   webSocketCloseDeadline = 10.0 # Seconds
+  # The default for `maxAwaitingDispatch`: how many WebSockets may wait for a
+  # worker task at once. One entry is one connection whose event could not be
+  # posted because the task queue was full; at most `maxConnections` connections
+  # can be live, so this only matters under churn while the queue stays full.
+  # Past it a new arrival is dropped instead of retained, counted and logged, so
+  # the set stays bounded and the select loop stops scanning entries that no
+  # worker will ever dispatch.
+  defaultMaxAwaitingDispatch = 1024
+  # How long a retained WebSocket whose connection has gone may keep its queued
+  # events. Past this the events are dropped: the close window is 10 s, so a
+  # socket that died without its Close being delivered has had longer than any
+  # delivery could reasonably take.
+  webSocketDispatchRetryDeadline = 30.0 # Seconds
 
 let
   http10 = "HTTP/1.0"
@@ -125,17 +138,30 @@ type
     sendQueue: Deque[OutgoingBuffer]
     sendQueueLock: Lock
     # WebSocket bytes queued for a connection and not yet written to its socket,
-    # keyed by client socket under `sendQueueLock`. A connection past
+    # keyed by `WebSocket` under `sendQueueLock`. A connection past
     # `maxQueuedBytes` is in `closingWebSockets`: its close frame is already
-    # queued and later sends are dropped.
-    queuedBytes: Table[SocketHandle, int]
-    closingWebSockets: HashSet[SocketHandle]
+    # queued and later sends are dropped. The key is the connection identity,
+    # not the descriptor: `WebSocket` already carries `clientId`, and frames are
+    # matched on `(clientSocket, clientId)` when they are drained. A handle an
+    # application kept past its connection therefore cannot charge, mute or
+    # close the connection that reuses its descriptor.
+    queuedBytes: Table[WebSocket, int]
+    closingWebSockets: HashSet[WebSocket]
+    # Connections upgraded to a WebSocket and not yet torn down, under
+    # `sendQueueLock`. `send()` checks this first: a handle an application kept
+    # past its connection must be inert, not queue bytes for, mute, or mark the
+    # connection that reuses its descriptor.
+    activeWebSockets: HashSet[WebSocket]
     websocketClaimed: Table[WebSocket, bool]
     websocketQueues: Table[WebSocket, Deque[WebSocketUpdate]]
     websocketQueuesLock: Lock
     # WebSockets whose queued events have no worker task yet: the task queue
-    # was full when the event arrived. The select loop retries them.
-    websocketsAwaitingDispatch: HashSet[WebSocket]
+    # was full when the event arrived. The select loop retries them. Each value
+    # is the epoch time it started waiting. Bounded by `maxAwaitingDispatch`:
+    # with a task queue that stays full under connection churn this would
+    # otherwise keep one entry per dead connection forever and scan all of them
+    # every select pass.
+    websocketsAwaitingDispatch: Table[WebSocket, float64]
     # WebSocket connections whose Close frame is queued and whose dance has not
     # finished. Touched only from the select loop. While any is pending the
     # loop must keep waking to enforce `webSocketCloseDeadline`, even when all
@@ -147,7 +173,10 @@ type
     # or rejects.
     rejectedConnections, rejectedTasks, acceptFailures: Atomic[int]
     slowConsumerCloses: Atomic[int]
+    websocketsDropped: Atomic[int]
     lastRejectedLogAt, lastAcceptFailureLogAt: int64 # Monotonic ticks
+    maxAwaitingDispatch: int
+    lastDroppedLogAt: int64 # Monotonic ticks
 
   Server* = ptr ServerObj
 
@@ -389,27 +418,32 @@ proc send*(
     refused: bool
 
   withLock websocket.server.sendQueueLock:
-    if websocket.clientSocket notin websocket.server.closingWebSockets:
+    # A handle kept past its connection (`WebSocket` is a copyable value) must
+    # be inert: it can neither queue bytes for, nor mute, nor mark the
+    # connection that reused its descriptor.
+    if websocket notin websocket.server.activeWebSockets:
+      return
+    if websocket notin websocket.server.closingWebSockets:
       let
-        queued = websocket.server.queuedBytes.getOrDefault(websocket.clientSocket)
+        queued = websocket.server.queuedBytes.getOrDefault(websocket)
         frameLen = encodedFrame.buffer1.len + encodedFrame.buffer2.len
       queueWasEmpty = websocket.server.sendQueue.len == 0
       if websocket.server.maxQueuedBytes > 0 and
         queued + frameLen > websocket.server.maxQueuedBytes:
         refused = true
-        websocket.server.closingWebSockets.incl(websocket.clientSocket)
+        websocket.server.closingWebSockets.incl(websocket)
         var close = closeFrame(
           websocket.clientSocket,
           websocket.clientId,
           webSocketOverloadedCloseCode
         )
         close.countedBytes = close.buffer1.len + close.buffer2.len
-        websocket.server.queuedBytes[websocket.clientSocket] =
+        websocket.server.queuedBytes[websocket] =
           queued + close.countedBytes
         websocket.server.sendQueue.addLast(move close)
       else:
         encodedFrame.countedBytes = frameLen
-        websocket.server.queuedBytes[websocket.clientSocket] = queued + frameLen
+        websocket.server.queuedBytes[websocket] = queued + frameLen
         websocket.server.sendQueue.addLast(move encodedFrame)
 
   if queueWasEmpty:
@@ -430,15 +464,25 @@ proc send*(
 proc enqueueClose(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.} =
   ## Queues one Close frame, with `code` when it is non-zero, unless this
   ## connection is already closing. Returns true when the frame was queued.
+  ##
+  ## A protective close (`code != 0`, the server dropping a connection it can no
+  ## longer serve) marks the connection here, so the sweep enforces
+  ## `webSocketCloseDeadline` from the moment the frame was queued. The caller
+  ## of `close()` (code 0) is the application: that one still waits for the
+  ## queue to drain and is timed from when the frame goes out.
   var queueWasEmpty: bool
   withLock websocket.server.sendQueueLock:
-    if websocket.clientSocket notin websocket.server.closingWebSockets:
+    if websocket notin websocket.server.activeWebSockets:
+      return
+    if websocket notin websocket.server.closingWebSockets:
       result = true
+      if code != 0:
+        websocket.server.closingWebSockets.incl(websocket)
       queueWasEmpty = websocket.server.sendQueue.len == 0
-      let queued = websocket.server.queuedBytes.getOrDefault(websocket.clientSocket)
+      let queued = websocket.server.queuedBytes.getOrDefault(websocket)
       var close = closeFrame(websocket.clientSocket, websocket.clientId, code)
       close.countedBytes = close.buffer1.len + close.buffer2.len
-      websocket.server.queuedBytes[websocket.clientSocket] =
+      websocket.server.queuedBytes[websocket] =
         queued + close.countedBytes
       websocket.server.sendQueue.addLast(move close)
 
@@ -660,6 +704,12 @@ proc upgradeToWebSocket*(
     clientId: request.clientId
   )
 
+  # Track the connection by identity from this moment: the handler may call
+  # `send()` before the 101 has even gone out, so the entry cannot wait for the
+  # select loop to process the upgrade response. Teardown removes it.
+  withLock request.server.sendQueueLock:
+    request.server.activeWebSockets.incl(result)
+
   let hash = sha1(websocketKey & "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
 
   var headers: HttpHeaders
@@ -704,7 +754,7 @@ proc workerProc(server: Server) {.raises: [].} =
               if update.get.event == CloseEvent:
                 server.websocketQueues.del(task.websocket)
                 server.websocketClaimed.del(task.websocket)
-                server.websocketsAwaitingDispatch.excl(task.websocket)
+                server.websocketsAwaitingDispatch.del(task.websocket)
             else:
               server.websocketClaimed[task.websocket] = false
           except KeyError:
@@ -817,12 +867,36 @@ proc postWebSocketUpdate(
     # entry here is why onClose never fired for a queue-full close (stability
     # row 8). The update stays in that connection's queue, and the select loop
     # retries the dispatch, so it is delivered as soon as a worker slot frees.
+    # Past `maxAwaitingDispatch` the connection is forgotten instead, so a task
+    # queue that stays full under churn cannot retain one entry per dead socket
+    # forever: bounded memory wins over an onClose nobody will see.
+    var retained: bool
     withLock websocket.server.websocketQueuesLock:
-      websocket.server.websocketsAwaitingDispatch.incl(websocket)
+      if websocket in websocket.server.websocketsAwaitingDispatch or
+        websocket.server.websocketsAwaitingDispatch.len <
+          websocket.server.maxAwaitingDispatch:
+        retained = true
+        if websocket notin websocket.server.websocketsAwaitingDispatch:
+          websocket.server.websocketsAwaitingDispatch[websocket] = epochTime()
+      else:
+        websocket.server.websocketQueues.del(websocket)
+        websocket.server.websocketClaimed.del(websocket)
+
+    if not retained:
+      let count = websocket.server.websocketsDropped.fetchAdd(1, moRelaxed) + 1
+      let now = getMonoTime().ticks
+      if float64(now - websocket.server.lastDroppedLogAt) / 1e9 >=
+        rejectionLogInterval:
+        websocket.server.lastDroppedLogAt = now
+        websocket.server.log(
+          DebugLevel,
+          "Dropped WebSocket events, too many awaiting dispatch (", $count,
+          " dropped so far)"
+        )
 
     var firstClose: bool
     withLock websocket.server.sendQueueLock:
-      firstClose = websocket.clientSocket notin websocket.server.closingWebSockets
+      firstClose = websocket notin websocket.server.closingWebSockets
 
     if firstClose:
       let count = websocket.server.rejectedTasks.fetchAdd(1, moRelaxed) + 1
@@ -1031,6 +1105,40 @@ proc afterRecvWebSocket(
         )
       websocket.postWebSocketUpdate(update)
 
+proc liveWebSocket(server: Server, websocket: WebSocket): bool {.raises: [].} =
+  ## True when this exact connection (descriptor and clientId) is still
+  ## registered. The select loop only, next to the `clientSockets` it owns.
+  if websocket.clientSocket notin server.clientSockets:
+    return false
+  try:
+    let dataEntry = server.selector.getData(websocket.clientSocket)
+    dataEntry.clientId == websocket.clientId
+  except IOSelectorsException:
+    false
+
+proc forgetAwaitingDispatch(server: Server, websocket: WebSocket) {.raises: [].} =
+  ## Drops a retained WebSocket and whatever is left of its event queue. Its
+  ## socket is gone or its events have waited past the retry deadline, so no
+  ## worker can deliver them: keeping them is memory nobody will read. Counted
+  ## and logged because a vanished onClose is a behaviour change, not housework.
+  var dropped = false
+  withLock server.websocketQueuesLock:
+    if websocket in server.websocketsAwaitingDispatch:
+      server.websocketsAwaitingDispatch.del(websocket)
+      dropped = true
+    server.websocketQueues.del(websocket)
+    server.websocketClaimed.del(websocket)
+  if dropped:
+    let count = server.websocketsDropped.fetchAdd(1, moRelaxed) + 1
+    let now = getMonoTime().ticks
+    if float64(now - server.lastDroppedLogAt) / 1e9 >= rejectionLogInterval:
+      server.lastDroppedLogAt = now
+      server.log(
+        DebugLevel,
+        "Dropped WebSocket events, too many awaiting dispatch (", $count,
+        " dropped so far)"
+      )
+
 proc dispatchPendingWebSockets(server: Server) {.raises: [].} =
   ## Retries the WebSocket events whose worker task could not be posted because
   ## the task queue was full. Delivering them is what makes onClose fire for a
@@ -1039,19 +1147,29 @@ proc dispatchPendingWebSockets(server: Server) {.raises: [].} =
     return
   var dispatchable: seq[WebSocket]
   withLock server.websocketQueuesLock:
-    for websocket in server.websocketsAwaitingDispatch:
+    for websocket in server.websocketsAwaitingDispatch.keys:
       dispatchable.add websocket
+  let now = epochTime()
   for websocket in dispatchable:
-    var stillQueued: bool
+    var
+      stillQueued: bool
+      waitingSince: float64
     withLock server.websocketQueuesLock:
       # The Close may already have been delivered, which removes the entry.
       stillQueued = websocket in server.websocketQueues
+      waitingSince = server.websocketsAwaitingDispatch.getOrDefault(websocket)
     if not stillQueued:
       withLock server.websocketQueuesLock:
-        server.websocketsAwaitingDispatch.excl(websocket)
+        server.websocketsAwaitingDispatch.del(websocket)
+    elif not server.liveWebSocket(websocket) and
+      now - waitingSince > webSocketDispatchRetryDeadline:
+      # The connection that these events belong to is gone and the retry window
+      # closed: nothing will ever dispatch them, and a task queue that stays
+      # full under churn would otherwise retain one dead entry per connection.
+      server.forgetAwaitingDispatch(websocket)
     elif server.postTask(WorkerTask(websocket: websocket)):
       withLock server.websocketQueuesLock:
-        server.websocketsAwaitingDispatch.excl(websocket)
+        server.websocketsAwaitingDispatch.del(websocket)
 
 proc popRequest(
   server: Server,
@@ -1513,12 +1631,18 @@ proc afterSend(
     dataEntry.outgoingBuffers.shrink(fromFirst = 1)
     if outgoingBuffer.countedBytes > 0:
       withLock server.sendQueueLock:
-        let left = server.queuedBytes.getOrDefault(clientSocket) -
-          outgoingBuffer.countedBytes
+        let
+          key = WebSocket(
+            server: server,
+            clientSocket: outgoingBuffer.clientSocket,
+            clientId: outgoingBuffer.clientId
+          )
+          left = server.queuedBytes.getOrDefault(key) -
+            outgoingBuffer.countedBytes
         if left > 0:
-          server.queuedBytes[clientSocket] = left
+          server.queuedBytes[key] = left
         else:
-          server.queuedBytes.del(clientSocket)
+          server.queuedBytes.del(key)
     if outgoingBuffer.isCloseFrame:
       # The dance is "we sent Close, the peer has to answer", timed from when
       # the frame went out: a peer whose kernel buffer was full is still being
@@ -1578,12 +1702,17 @@ proc forgetQueuedBytes(server: Server, frame: OutgoingBuffer) {.raises: [].} =
   if frame.countedBytes == 0:
     return
   withLock server.sendQueueLock:
-    let left = server.queuedBytes.getOrDefault(frame.clientSocket) -
-      frame.countedBytes
+    let
+      key = WebSocket(
+        server: server,
+        clientSocket: frame.clientSocket,
+        clientId: frame.clientId
+      )
+      left = server.queuedBytes.getOrDefault(key) - frame.countedBytes
     if left > 0:
-      server.queuedBytes[frame.clientSocket] = left
+      server.queuedBytes[key] = left
     else:
-      server.queuedBytes.del(frame.clientSocket)
+      server.queuedBytes.del(key)
 
 proc sweepTimeouts(
   server: Server,
@@ -1621,7 +1750,11 @@ proc sweepTimeouts(
         # `closingWebSockets` and still gets its queue drained first.
         var protectiveClose = false
         withLock server.sendQueueLock:
-          protectiveClose = clientSocket in server.closingWebSockets
+          protectiveClose = WebSocket(
+            server: server,
+            clientSocket: clientSocket,
+            clientId: dataEntry.clientId
+          ) in server.closingWebSockets
         if protectiveClose:
           server.log(DebugLevel, "Closed WebSocket, close deadline")
           needClosing.incl(clientSocket)
@@ -1863,11 +1996,10 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           dataEntry.remoteAddress = remoteAddress
           dataEntry.recvBuf.setLen(initialRecvBufLen)
           dataEntry.lastActivityAt = getMonoTime().ticks
-          withLock server.sendQueueLock:
-            # A fresh connection must not inherit the queue total of the socket
-            # this descriptor was reused from.
-            server.queuedBytes.del(clientSocket)
-            server.closingWebSockets.excl(clientSocket)
+          # No queue state is cleared here any more: it is keyed by connection
+          # identity (`clientSocket`, `clientId`), and `clientId` is freshly
+          # generated above, so this connection cannot inherit the totals or the
+          # closing mark of the connection that used the descriptor before it.
           server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
       else: # Client socket
         if Error in readyKey.events:
@@ -1965,8 +2097,14 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         clientSocket.close()
         server.clientSockets.excl(clientSocket)
       withLock server.sendQueueLock:
-        server.queuedBytes.del(clientSocket)
-        server.closingWebSockets.excl(clientSocket)
+        let key = WebSocket(
+          server: server,
+          clientSocket: clientSocket,
+          clientId: dataEntry.clientId
+        )
+        server.queuedBytes.del(key)
+        server.closingWebSockets.excl(key)
+        server.activeWebSockets.excl(key)
       if dataEntry.closeDanceCounted and server.closeDancesPending > 0:
         dec server.closeDancesPending
       if dataEntry.upgradedToWebSocket:
@@ -2059,6 +2197,7 @@ proc newServer*(
   maxConnections = 4096,
   maxQueuedTasks = 4096,
   maxQueuedBytes = 4 * 1024 * 1024, # 4 MB, WebSocket bytes queued per connection
+  maxAwaitingDispatch = defaultMaxAwaitingDispatch,
   tcpNoDelay = true,
   headerTimeout = 10.0, # Seconds
   bodyTimeout = 60.0, # Seconds
@@ -2105,6 +2244,16 @@ proc newServer*(
   ## soak at 5 such peers reads a peak of about 20 MB against a 128 MB limit. A
   ## bound of 0 or less disables it and restores the old unbounded behaviour.
   ## `server.slowConsumersClosed()` reads the counter.
+  ##
+  ## `maxAwaitingDispatch` bounds the WebSockets whose events are waiting for a
+  ## worker task because `maxQueuedTasks` was reached. Those events are retried
+  ## by the select loop, which is what lets `onClose` arrive for a queue-full
+  ## close; the bound keeps a task queue that stays full under connection churn
+  ## from retaining one dead entry per connection and scanning them every pass.
+  ## Past it the arriving connection's events are dropped, counted by
+  ## `server.websocketsDropped()` and logged at most once per interval, and a
+  ## retained entry whose socket is gone for longer than the retry deadline is
+  ## dropped the same way.
 
   if handler == nil:
     raise newException(QummyError, "The request handler must not be nil")
@@ -2123,6 +2272,7 @@ proc newServer*(
   result.maxConnections = maxConnections
   result.maxQueuedTasks = maxQueuedTasks
   result.maxQueuedBytes = maxQueuedBytes
+  result.maxAwaitingDispatch = maxAwaitingDispatch
   result.tcpNoDelay = tcpNoDelay
   result.headerTimeout = headerTimeout
   result.bodyTimeout = bodyTimeout
@@ -2182,6 +2332,13 @@ proc slowConsumersClosed*(server: Server): int =
   ## WebSocket connections closed because their peer left more than
   ## `maxQueuedBytes` queued for it. Each one was sent close code 1013.
   server.slowConsumerCloses.load(moRelaxed)
+
+proc websocketsDropped*(server: Server): int =
+  ## WebSocket connections whose queued events were dropped instead of being
+  ## delivered: the retry set was full, or the connection was gone and its
+  ## events outlived the retry deadline. Bounded memory at the cost of an
+  ## `onClose` that no worker could deliver.
+  server.websocketsDropped.load(moRelaxed)
 
 proc responded*(request: Request): bool =
   ## Check if this request has been responded.

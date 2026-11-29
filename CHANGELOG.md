@@ -66,6 +66,28 @@ release.
   `onClose` inside the deadline before a fresh connection is served. That close
   frame carries code `1013` too, so a queue-full close and a send-queue close
   look the same on the wire. The existing `close()` frame (code 0) is unchanged.
+- The per-connection WebSocket queue state is keyed by the connection identity
+  (`WebSocket`, which carries `clientId`), not by the socket descriptor. A
+  `WebSocket` is a copyable value a handler may keep past its connection; once
+  the descriptor was reused, a `send()` on that stale handle charged the new
+  connection's `maxQueuedBytes`, put it in `closingWebSockets`, and muted every
+  later `send()` on it, silently and with no timer. A handle whose connection is
+  gone is now inert: `send()` and `close()` do nothing on it.
+  `tests/test_websocket_stale_handle.nim` asserts it against a reused descriptor.
+- A protective close opened from the task-queue-full path (`postWebSocketUpdate`,
+  code `1013`) now gets the same queue-time deadline as the send-queue one: it
+  marks the connection when the frame is queued, so a peer that reads nothing no
+  longer holds its slot until the close window expires unanswered on a frame that
+  never left. `close()` (code 0) keeps its drain-first semantics.
+- The set of WebSockets waiting for a worker task because `maxQueuedTasks` was
+  reached is bounded, `newServer` takes `maxAwaitingDispatch` (1024 by default).
+  Without a bound, a task queue that stays full under connection churn added one
+  entry per dead connection, kept it forever and scanned all of them on every
+  select pass. Past the bound the arriving connection's events are dropped, and
+  an entry whose connection is gone for longer than the retry deadline is dropped
+  too; both are counted by `server.websocketsDropped()` and logged at most once
+  per interval. `tests/test_websocket_awaiting_dispatch_cap.nim` asserts the
+  bound.
 - The deadline sweep no longer runs on every pass of the select loop. It is the
   only work in a pass where nothing happened, and once a socket is ready the
   loop can pass hundreds of thousands of times a second, so it scanned every

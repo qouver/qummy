@@ -15,7 +15,7 @@ set -euo pipefail
 
 # src/qummy.nim lines holding the four overlapping shifts. A plain copyMem in
 # any of them is the 0.4.8 regression.
-sites=(983 1323 1446 1481)
+sites=(1057 1441 1564 1599)
 
 src=src/qummy.nim
 test=tests/test_overlappingrecv.nim
