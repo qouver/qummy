@@ -1007,9 +1007,13 @@ proc afterRecvHttp(
       lineStart = lineEnd + 2
       inc lineNum
 
-    var foundContentLength, foundTransferEncoding: bool
+    var
+      foundContentLength, foundTransferEncoding: bool
+      hostCount: int
     for (k, v) in dataEntry.requestState.headers:
-      if cmpIgnoreCase(k, "Content-Length") == 0:
+      if cmpIgnoreCase(k, "Host") == 0:
+        inc hostCount
+      elif cmpIgnoreCase(k, "Content-Length") == 0:
         if foundContentLength:
           # This is a second Content-Length header, not valid
           return true # Close the connection
@@ -1036,6 +1040,11 @@ proc afterRecvHttp(
     if foundContentLength and foundTransferEncoding:
       # Found both Transfer-Encoding and Content-Length headers
       return true # Close the connection
+
+    if dataEntry.requestState.httpVersion == Http11 and hostCount != 1:
+      # RFC 9112 3.2: an HTTP/1.1 request has exactly one Host
+      server.log(DebugLevel, "Dropped connection, Host count is ", $hostCount)
+      return server.rejectHttp(clientSocket, dataEntry, 400)
 
     if dataEntry.requestState.contentLength < 0:
       return true # Invalid Content-Length, close the connection
