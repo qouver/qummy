@@ -90,21 +90,26 @@ block:
       dataEntry.recvBuf.add(' ')
       dataEntry.recvBuf.add(uri)
       dataEntry.recvBuf.add(' ')
+      var isHttp11: bool
       case rand(0 .. 2):
       of 0:
         dataEntry.recvBuf.add(http10)
       of 1:
         dataEntry.recvBuf.add(http11)
+        isHttp11 = true
       else:
         dataEntry.recvBuf.add(randomAsciiString())
       dataEntry.recvBuf.add("\r\n")
 
       # Add headers
-      let numHeaders = rand(1 ..< 10)
       var headers: seq[string]
-      for i in 0 ..< numHeaders:
-        let header = randomHeader()
-        headers.add(header)
+      if isHttp11:
+        # RFC 9112 3.2: an HTTP/1.1 request carries exactly one Host
+        headers.add("Host")
+      for i in 0 ..< rand(1 ..< 10):
+        headers.add(randomHeader())
+      let numHeaders = headers.len
+      for header in headers:
         dataEntry.recvBuf.add(header)
         dataEntry.recvBuf.add(":")
         dataEntry.recvBuf.add(randomWhitespace())
@@ -122,7 +127,7 @@ block:
           clientSocket,
           dataEntry
         )
-      if not closingConnection:
+      if not closingConnection and not dataEntry.httpRejected:
         let request = server.taskQueue.popFirst().request
         doAssert request.httpMethod == httpMethod
         doAssert request.uri == uri
@@ -138,6 +143,7 @@ block:
       let dataEntry = DataEntry(kind: ClientSocketEntry)
 
       dataEntry.recvBuf.add("GET / HTTP/1.1\r\n")
+      dataEntry.recvBuf.add("Host: localhost\r\n")
       dataEntry.recvBuf.add("Transfer-Encoding: chunked\r\n")
       dataEntry.recvBuf.add("\r\n")
 
@@ -191,6 +197,7 @@ block:
         body &= randomAsciiString()
 
       dataEntry.recvBuf.add("GET / HTTP/1.1\r\n")
+      dataEntry.recvBuf.add("Host: localhost\r\n")
       dataEntry.recvBuf.add("Content-Length: " & $body.len & "\r\n")
       dataEntry.recvBuf.add("\r\n")
       dataEntry.recvBuf.add(body)
