@@ -6,8 +6,8 @@ when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
 import qummy/common, qummy/internal, std/atomics, std/base64,
-    std/cpuinfo, std/deques, std/hashes, std/nativesockets, std/os,
-    std/random, std/selectors, std/sets, crunchy,
+    std/cpuinfo, std/deques, std/hashes, std/monotimes, std/nativesockets,
+    std/os, std/random, std/selectors, std/sets, crunchy,
     std/tables, std/times, webby/httpheaders, webby/queryparams, webby/urls,
     zippy, std/options
 
@@ -37,6 +37,10 @@ const
   listenBacklogLen = 128
   maxEventsPerSelectLoop = 64
   initialRecvBufLen = (4 * 1024) - 9 # 8 byte cap field + null terminator
+  # How often the select loop wakes to close connections past a deadline. It is
+  # a wakeup, not a scan of its own: the sweep runs on the connections already
+  # in `clientSockets`.
+  timeoutSweepIntervalMs = 500
 
 let
   http10 = "HTTP/1.0"
@@ -89,6 +93,7 @@ type
     logHandler: LogHandler
     maxHeadersLen, maxBodyLen, maxMessageLen: int
     tcpNoDelay: bool
+    headerTimeout, bodyTimeout, idleTimeout: float64 # Seconds
     rand: Rand
     workerThreads: seq[Thread[Server]]
     serving: Atomic[bool]
@@ -136,6 +141,7 @@ type
       httpRejected: bool # A 400 is queued, discard further input
       sendsWaitingForUpgrade: seq[OutgoingBuffer]
       requestCounter: int # Incoming request incs, outgoing response decs
+      lastActivityAt: int64 # Monotonic ticks of the last recv or send
 
   IncomingRequestState = object
     headersParsed: bool
@@ -1334,6 +1340,39 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
     # The process is likely going to be exiting anyway
     discard
 
+proc sweepTimeouts(
+  server: Server,
+  needClosing: var HashSet[SocketHandle]
+) {.raises: [IOSelectorsException].} =
+  ## Closes HTTP connections that have been silent past the deadline for the
+  ## phase they are in: nothing sent yet or waiting for the next request on a
+  ## keep-alive socket uses `idleTimeout`, a request that stopped mid-header
+  ## uses `headerTimeout`, and a body that stopped mid-length uses
+  ## `bodyTimeout`. A connection with a request in flight belongs to its
+  ## handler, and a WebSocket has its own close dance, so both are left alone.
+  ## A timeout of 0 disables that deadline.
+  let now = getMonoTime().ticks
+  for clientSocket in server.clientSockets:
+    if clientSocket in needClosing:
+      continue
+    let dataEntry = server.selector.getData(clientSocket)
+    if dataEntry.upgradedToWebSocket or dataEntry.requestCounter > 0 or
+      dataEntry.outgoingBuffers.len > 0:
+      # A WebSocket has its own close dance, a request in flight belongs to its
+      # handler, and a response still going out is a slow reader, not silence.
+      continue
+    let (timeout, deadlineName) =
+      if dataEntry.requestState.headersParsed:
+        (server.bodyTimeout, "body")
+      elif dataEntry.bytesReceived > 0:
+        (server.headerTimeout, "header")
+      else:
+        (server.idleTimeout, "idle")
+    if timeout > 0 and
+      float64(now - dataEntry.lastActivityAt) / 1e9 > timeout:
+      server.log(DebugLevel, "Dropped connection, ", deadlineName, " deadline")
+      needClosing.incl(clientSocket)
+
 proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
   var
     readyKeys: array[maxEventsPerSelectLoop, ReadyKey]
@@ -1348,7 +1387,14 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
     encodedResponses.setLen(0)
     encodedFrames.setLen(0)
 
-    let readyCount = server.selector.selectInto(-1, readyKeys)
+    let readyCount = server.selector.selectInto(
+      if server.idleTimeout > 0 or server.headerTimeout > 0 or
+        server.bodyTimeout > 0:
+        timeoutSweepIntervalMs
+      else:
+        -1,
+      readyKeys
+    )
 
     # Collapse these events into simple flags
     var responseQueuedTriggered, sendQueuedTriggered, shutdownTriggered: bool
@@ -1499,6 +1545,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           dataEntry.clientId = server.rand.next()
           dataEntry.remoteAddress = remoteAddress
           dataEntry.recvBuf.setLen(initialRecvBufLen)
+          dataEntry.lastActivityAt = getMonoTime().ticks
           server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
       else: # Client socket
         if Error in readyKey.events:
@@ -1519,6 +1566,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           )
           if bytesReceived > 0:
             dataEntry.bytesReceived += bytesReceived
+            dataEntry.lastActivityAt = getMonoTime().ticks
             receivedFrom.add(readyKey.fd.SocketHandle)
           else:
             needClosing.incl(readyKey.fd.SocketHandle)
@@ -1544,6 +1592,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                 )
           if bytesSent > 0:
             outgoingBuffer.bytesSent += bytesSent
+            dataEntry.lastActivityAt = getMonoTime().ticks
             sentTo.add(readyKey.fd.SocketHandle)
           else:
             needClosing.incl(readyKey.fd.SocketHandle)
@@ -1566,6 +1615,10 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         needsClosing = server.afterSend(clientSocket, dataEntry)
       if needsClosing:
         needClosing.incl(clientSocket)
+
+    # Activity above has refreshed the stamps of sockets that did something, so
+    # this only closes the ones that stayed silent past their deadline.
+    server.sweepTimeouts(needClosing)
 
     for clientSocket in needClosing:
       let dataEntry = server.selector.getData(clientSocket)
@@ -1664,7 +1717,10 @@ proc newServer*(
   maxHeadersLen = 8 * 1024, # 8 KB
   maxBodyLen = 1024 * 1024, # 1 MB
   maxMessageLen = 64 * 1024, # 64 KB
-  tcpNoDelay = true
+  tcpNoDelay = true,
+  headerTimeout = 10.0, # Seconds
+  bodyTimeout = 60.0, # Seconds
+  idleTimeout = 10.0 # Seconds
 ): Server {.raises: [QummyError].} =
   ## Creates a new HTTP server. The request handler will be called for incoming
   ## HTTP requests. The WebSocket handler will be called for WebSocket events.
@@ -1672,6 +1728,16 @@ proc newServer*(
   ## WebSocket events are dispatched serially per connection. This means your
   ## WebSocket handler must return from a call before the next call will be
   ## dispatched for the same connection.
+  ##
+  ## Every connection has three inactivity deadlines, in seconds. A client that
+  ## sends nothing at all, or that is done with a request and sends no next one
+  ## on the same keep-alive connection, is closed after `idleTimeout`. A request
+  ## that stops partway through its headers is closed after `headerTimeout`, and
+  ## a body that stops partway through the length it declared after
+  ## `bodyTimeout`. All three are per-connection silence, not a total request
+  ## budget: any byte that arrives restarts the clock. A request being handled
+  ## and a WebSocket connection are not swept. `bodyTimeout` is generous so a
+  ## 1 MB body fits a slow link; a deadline of 0 disables it.
 
   if handler == nil:
     raise newException(QummyError, "The request handler must not be nil")
@@ -1688,6 +1754,9 @@ proc newServer*(
   result.maxBodyLen = maxBodyLen
   result.maxMessageLen = maxMessageLen
   result.tcpNoDelay = tcpNoDelay
+  result.headerTimeout = headerTimeout
+  result.bodyTimeout = bodyTimeout
+  result.idleTimeout = idleTimeout
   result.rand = initRand()
 
   result.workerThreads.setLen(workerThreads)
