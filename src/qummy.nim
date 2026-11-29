@@ -140,6 +140,7 @@ type
   IncomingRequestState = object
     headersParsed: bool
     chunked: bool
+    inTrailer: bool
     loggedUnexpectedData: bool
     contentLength: int
     httpVersion: HttpVersion
@@ -1080,25 +1081,70 @@ proc afterRecvHttp(
   if dataEntry.requestState.chunked: # Chunked request
     # Process as many chunks as we have
     while true:
+      if dataEntry.requestState.inTrailer:
+        # The trailer-section after the last-chunk is zero or more field lines
+        # ended by an empty line, which ends the request body (RFC 9112 7.1.1)
+        if dataEntry.bytesReceived < 2:
+          return false # Need to receive more bytes
+        let trailerLineEnd = dataEntry.recvBuf.find(
+          "\r\n",
+          0,
+          min(dataEntry.bytesReceived - 1, server.maxHeadersLen)
+        )
+        if trailerLineEnd < 0:
+          if dataEntry.bytesReceived > server.maxHeadersLen:
+            server.log(DebugLevel, "Dropped connection, trailer too long")
+            return true # Trailer-section too long, close the connection
+          return false # Try again after receiving more bytes
+
+        let
+          consumed = trailerLineEnd + 2
+          bytesRemaining = dataEntry.bytesReceived - consumed
+        moveMem(
+          dataEntry.recvBuf[0].addr,
+          dataEntry.recvBuf[consumed].addr,
+          bytesRemaining
+        )
+        dataEntry.bytesReceived = bytesRemaining
+
+        if trailerLineEnd == 0: # Empty line, the request is complete
+          let request = server.popRequest(clientSocket, dataEntry)
+          server.postTask(WorkerTask(request: request))
+          return false
+        continue
+
       if dataEntry.bytesReceived < 3:
         return false # Need to receive more bytes
 
-      # Look for the end of the chunk length
+      # Look for the end of the chunk-size line. A chunk extension may follow
+      # the size, separated by ';', and is skipped (RFC 9112 7.1.1)
       let chunkLenEnd = dataEntry.recvBuf.find(
         "\r\n",
         0,
-        min(dataEntry.bytesReceived - 1, 19) # Inclusive with a reasonable max
+        min(dataEntry.bytesReceived - 1, server.maxHeadersLen)
       )
       if chunkLenEnd < 0: # Chunk length end not found
-        if dataEntry.bytesReceived > 19:
+        if dataEntry.bytesReceived > server.maxHeadersLen:
+          server.log(DebugLevel, "Dropped connection, chunk size line too long")
           return true # We should have found it, close the connection
         return false # Try again after receiving more bytes
 
       # After we know we've seen the end of the chunk length, parse it
+      var sizeEnd = dataEntry.recvBuf.find(';', 0, chunkLenEnd - 1)
+      if sizeEnd < 0:
+        sizeEnd = chunkLenEnd
+      if sizeEnd == 0:
+        return true # No chunk size before the extension, close the connection
+
+      # Leading zeros are legal in chunk-size (RFC 9112 7.1: 1*HEXDIG)
+      var sizeStart = 0
+      while sizeStart < sizeEnd - 1 and dataEntry.recvBuf[sizeStart] == '0':
+        inc sizeStart
+
       var chunkLen: int
       try:
         chunkLen =
-          strictParseHex(dataEntry.recvBuf.toOpenArray(0, chunkLenEnd - 1))
+          strictParseHex(dataEntry.recvBuf.toOpenArray(sizeStart, sizeEnd - 1))
       except Exception as e:
         return true # Parsing chunk length failed, close the connection
 
@@ -1107,6 +1153,18 @@ proc afterRecvHttp(
         return true # Body is too large, close the connection
 
       let chunkStart = chunkLenEnd + 2
+      if chunkLen == 0: # A chunk of len 0 marks the end of the request body
+        # Only the chunk-size line is consumed: the trailer-section follows
+        let bytesRemaining = dataEntry.bytesReceived - chunkStart
+        moveMem(
+          dataEntry.recvBuf[0].addr,
+          dataEntry.recvBuf[chunkStart].addr,
+          bytesRemaining
+        )
+        dataEntry.bytesReceived = bytesRemaining
+        dataEntry.requestState.inTrailer = true
+        continue
+
       if dataEntry.bytesReceived < chunkStart + chunkLen + 2:
         return false # Need to receive more bytes
 
@@ -1116,13 +1174,12 @@ proc afterRecvHttp(
         let newLen = max(dataEntry.requestState.body.len * 2, newContentLength)
         dataEntry.requestState.body.setLen(newLen)
 
-      if chunkLen > 0:
-        copyMem(
-          dataEntry.requestState.body[dataEntry.requestState.contentLength].addr,
-          dataEntry.recvBuf[chunkStart].addr,
-          chunkLen
-        )
-        dataEntry.requestState.contentLength += chunkLen
+      copyMem(
+        dataEntry.requestState.body[dataEntry.requestState.contentLength].addr,
+        dataEntry.recvBuf[chunkStart].addr,
+        chunkLen
+      )
+      dataEntry.requestState.contentLength += chunkLen
 
       # Remove this chunk from the receive buffer
       let
@@ -1134,10 +1191,6 @@ proc afterRecvHttp(
         bytesRemaining
       )
       dataEntry.bytesReceived = bytesRemaining
-
-      if chunkLen == 0: # A chunk of len 0 marks the end of the request body
-        let request = server.popRequest(clientSocket, dataEntry)
-        server.postTask(WorkerTask(request: request))
   else:
     if dataEntry.requestState.contentLength > server.maxBodyLen:
       server.log(DebugLevel, "Dropped connection, body too long")
