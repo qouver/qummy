@@ -483,6 +483,9 @@ proc rejectHttp(
   var headers: HttpHeaders
   headers["Content-Length"] = "0"
   headers["Connection"] = "close"
+  # RFC 9110 6.6.1: the 4xx written from the parser carries Date too. Every
+  # call site here passes 400.
+  headers["Date"] = httpDate()
 
   var encodedResponse = OutgoingBuffer()
   encodedResponse.clientSocket = clientSocket
