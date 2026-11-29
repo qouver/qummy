@@ -20,6 +20,12 @@
 #                 override maxConnections and maxQueuedTasks, so the accept-cap
 #                 and task-queue probes can reach the bound from a few hundred
 #                 clients instead of a few thousand.
+#   QSOAK_NO_TIMEOUTS=1
+#                 sets headerTimeout, bodyTimeout and idleTimeout to 0, so a
+#                 connection that sends nothing is not swept. The sweep-scale
+#                 probe needs that: it holds thousands of idle sockets while it
+#                 measures throughput, and the sweep itself is still the code
+#                 under measurement.
 import qummy, std/os, std/strutils, std/atomics
 
 var
@@ -60,6 +66,9 @@ let
   workers = parseInt(getEnv("QSOAK_WORKERS", "0"))
   maxConnections = parseInt(getEnv("QSOAK_MAX_CONN", "4096"))
   maxQueuedTasks = parseInt(getEnv("QSOAK_MAX_QUEUE", "4096"))
+  # A held idle socket must not be swept, otherwise the population the sweep
+  # scale phase measures against disappears inside its own measurement window.
+  noTimeouts = parseInt(getEnv("QSOAK_NO_TIMEOUTS", "0"))
 server =
   if workers > 0:
     newServer(
@@ -67,14 +76,20 @@ server =
       wsHandler,
       workerThreads = workers,
       maxConnections = maxConnections,
-      maxQueuedTasks = maxQueuedTasks
+      maxQueuedTasks = maxQueuedTasks,
+      headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
+      bodyTimeout = (if noTimeouts > 0: 0.0 else: 60.0),
+      idleTimeout = (if noTimeouts > 0: 0.0 else: 10.0)
     )
   else:
     newServer(
       handler,
       wsHandler,
       maxConnections = maxConnections,
-      maxQueuedTasks = maxQueuedTasks
+      maxQueuedTasks = maxQueuedTasks,
+      headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
+      bodyTimeout = (if noTimeouts > 0: 0.0 else: 60.0),
+      idleTimeout = (if noTimeouts > 0: 0.0 else: 10.0)
     )
 if getEnv("QSOAK_ARM_MS") != "":
   createThread(watcher, watchForArm)
