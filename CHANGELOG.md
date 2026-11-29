@@ -6,6 +6,12 @@ release.
 
 ## Unreleased
 
+### Fixed
+
+- The status line keeps the space after the status code when the reason phrase
+  is empty, as RFC 9112 4 requires. A Nim client reading `response.status` now
+  sees `"200 "` rather than `"200"`.
+
 ### Changed
 
 - `Transfer-Encoding` is read as a coding list. A request whose only coding is

@@ -54,7 +54,7 @@ block:
   headers["Content-Length"] = "0"
   let encoded = encodeHeaders(200, headers)
   doAssert encoded ==
-    "HTTP/1.1 200\r\nX-Good: value\r\nContent-Length: 0\r\n\r\n",
+    "HTTP/1.1 200 \r\nX-Good: value\r\nContent-Length: 0\r\n\r\n",
     encoded
   echo "  response encoder drops any field carrying a control character"
 

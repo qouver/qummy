@@ -53,7 +53,9 @@ proc encodeHeaders*(
       of 101:
         $statusCode & " Switching Protocols"
       else:
-        $statusCode
+        # RFC 9112 4: the SP after the status code stays even when the reason
+        # phrase is empty.
+        $statusCode & " "
     statusLineLen = 9 + status.len + 2
 
   # Calculate the header buffer len in advance to just do one allocation

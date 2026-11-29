@@ -1,4 +1,4 @@
-import httpclient, qummy, zippy
+import httpclient, qummy, zippy, std/strutils
 
 proc handler(request: Request) =
   echo request
@@ -43,7 +43,7 @@ proc requesterProc() =
 
   block:
     let client = newHttpClient()
-    doAssert client.post("http://localhost:8081/", "").status == "405"
+    doAssert client.post("http://localhost:8081/", "").status.strip() == "405"
 
   block:
     let client = newHttpClient()
@@ -61,7 +61,7 @@ proc requesterProc() =
 
   block:
     let client = newHttpClient()
-    doAssert client.get("http://localhost:8081/raise").status == "500"
+    doAssert client.get("http://localhost:8081/raise").status.strip() == "500"
 
   echo "Done, shut down the server"
   server.close()
