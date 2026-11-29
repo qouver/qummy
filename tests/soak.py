@@ -1,0 +1,590 @@
+#!/usr/bin/env python3
+"""Qummy stability soak: one phase per stability row, run by hand, never CI.
+
+    python3 tests/soak.py            # run all six
+    python3 tests/soak.py --strict   # same run; the mode the PR quotes
+
+Exit 0 only when all six phases were measured and passed. A phase that fails
+prints the number that failed it; a phase that could not be measured prints why
+and is not a pass. `--skip` exists to iterate on one phase, and exit 0 is
+impossible with any phase skipped, so a subset run can never be mistaken for a
+green one. `--strict` refuses `--skip` outright.
+
+Phases, in run order:
+
+  1 churn        20k short connections, half completed, half aborted mid-header;
+                 measures RSS and TCP fd growth (verified clean, keeps it clean)
+  2 idle-deadline  250 silent and half-sent connections plus 5 idle keep-alive
+                 sockets; measures how many the server is still holding after
+                 --idle-wait seconds (stability row 1: no idle/read timeout)
+  3 accept-cap   200 connections against a server started under a 48 fd limit;
+                 measures how many got 503, how many got no answer, and whether
+                 any accept-failure line reached the log (stability row 2)
+  4 ws-cap       5 WebSocket clients that never read; measures RSS growth and
+                 whether a close frame arrives (stability row 3: unbounded send
+                 queue)
+  5 close-drain  a slow request in flight when close() is called at +300ms;
+                 measures bytes the client received and how long the process
+                 took to exit (stability row 4: close() discards responses)
+  6 half-close   a complete request followed by shutdown(SHUT_WR), 20 times;
+                 measures how many got a 200 (stability row 5: EOF is treated
+                 as abort)
+
+Every phase owns its own server process, started from tests/soak_server.nim,
+so one phase cannot leave state for the next. Build output goes to a temp
+directory; the repo is not written to.
+
+Environment: measured on macOS arm64 with Nim 2.4.2. Production runs Alpine
+musl, where the accept path is different code (accept4) and the allocator is
+musl's. A pass here is not a pass there. Budget: the whole run is a few
+minutes on this machine; the 20k churn phase dominates.
+
+Nothing here is a required check and it must not become one: it binds local
+ports, sleeps by design, and its thresholds are a regression net, not a gate.
+"""
+import argparse
+import os
+import resource
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+TESTS = os.path.dirname(os.path.abspath(__file__))
+PROBE_SRC = os.path.join(TESTS, "soak_server.nim")
+
+# Thresholds. A change here is a change to what the soak promises.
+CHURN_CONNECTIONS = 20_000
+CHURN_RSS_LIMIT_MB = 32  # measured clean growth is 1MB
+CHURN_FD_SLACK = 4  # measured clean is 0 net fds
+IDLE_CONNECTIONS = 250
+IDLE_KEEPALIVE = 5
+ACCEPT_CLIENTS = 200
+ACCEPT_FD_LIMIT = 48
+WS_CLIENTS = 5
+WS_RSS_LIMIT_MB = 128
+WS_DRAIN_LIMIT = 32 * 1024 * 1024  # per client, for close-frame detection
+CLOSE_DRAIN_MS = 300
+CLOSE_EXIT_DEADLINE_S = 11.0  # row 4 promises deadline + 1s
+HALF_CLOSE_RUNS = 20
+
+results = []  # (phase, verdict, detail), verdict in PASS / FAIL / SKIP
+
+
+def record(phase, ok, detail, skipped=False):
+    verdict = "SKIP" if skipped else ("PASS" if ok else "FAIL")
+    results.append((phase, verdict, detail))
+    print(f"  [{verdict}] {phase}: {detail}", flush=True)
+    return ok
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def server_rss_mb(pid):
+    out = subprocess.run(
+        ["ps", "-o", "rss=", "-p", str(pid)],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    return int(out) // 1024
+
+
+def server_tcp_fds(pid):
+    out = subprocess.run(
+        ["bash", "-c", f"lsof -p {pid} 2>/dev/null | grep -c TCP"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    return int(out)
+
+
+class Probe:
+    """One server process from tests/soak_server.nim."""
+
+    def __init__(self, binary, workdir, env=None, fd_limit=None, workers=0,
+                 arm_close_ms=None):
+        self.binary = binary
+        self.workdir = workdir
+        self.env = dict(os.environ)
+        self.env.pop("QSOAK_ARM_MS", None)
+        self.env.pop("QSOAK_WORKERS", None)
+        if env:
+            self.env.update(env)
+        if workers:
+            self.env["QSOAK_WORKERS"] = str(workers)
+        if arm_close_ms is not None:
+            self.env["QSOAK_ARM_MS"] = str(arm_close_ms)
+        self.fd_limit = fd_limit
+        self.port = free_port()
+        self.log_path = os.path.join(workdir, f"probe-{self.port}.log")
+        self.proc = None
+
+    def __enter__(self):
+        log = open(self.log_path, "wb")
+        preexec = None
+        if self.fd_limit is not None:
+            limit = self.fd_limit
+
+            def preexec():  # noqa: E306 - runs in the child after fork
+                resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))
+
+        self.proc = subprocess.Popen(
+            [self.binary, str(self.port)],
+            stdout=log, stderr=subprocess.STDOUT,
+            env=self.env, preexec_fn=preexec,
+        )
+        log.close()  # the child holds the descriptor
+        self._wait_ready()
+        return self
+
+    def _wait_ready(self, timeout=20.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(
+                    f"probe server exited {self.proc.returncode}: "
+                    + self.log_tail()
+                )
+            try:
+                with socket.create_connection(("127.0.0.1", self.port),
+                                              timeout=0.5):
+                    return
+            except OSError:
+                time.sleep(0.05)
+        raise RuntimeError(f"probe server never accepted on {self.port}")
+
+    def log_text(self):
+        try:
+            with open(self.log_path, "rb") as f:
+                return f.read().decode("utf-8", "replace")
+        except FileNotFoundError:
+            return ""
+
+    def log_tail(self, lines=5):
+        return "\n".join(self.log_text().strip().splitlines()[-lines:])
+
+    def __exit__(self, *exc):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=10)
+        return False
+
+
+def connect(port, timeout=5.0):
+    return socket.create_connection(("127.0.0.1", port), timeout=timeout)
+
+
+def read_response(sock, timeout=30.0):
+    """Return (status_line, body_length) or ("", 0) on EOF."""
+    sock.settimeout(timeout)
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        try:
+            chunk = sock.recv(65536)
+        except socket.timeout:
+            return b"", 0, buf
+        if not chunk:
+            return b"", 0, buf
+        buf += chunk
+    head, rest = buf.split(b"\r\n\r\n", 1)
+    length = 0
+    for line in head.split(b"\r\n")[1:]:
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":", 1)[1].strip())
+    while len(rest) < length:
+        try:
+            chunk = sock.recv(65536)
+        except socket.timeout:
+            break
+        if not chunk:
+            break
+        rest += chunk
+    return head.split(b"\r\n")[0], len(rest), rest
+
+
+def is_open(sock):
+    """A connection is still held by the server unless we see EOF."""
+    sock.settimeout(0.2)
+    try:
+        data = sock.recv(1)
+        return data != b""
+    except socket.timeout:
+        return True
+    except OSError:
+        return False
+
+
+def ws_upgrade(port, path="/ws", timeout=5.0):
+    import base64
+    key = base64.b64encode(os.urandom(16)).decode()
+    sock = connect(port, timeout=timeout)
+    sock.sendall(
+        f"GET {path} HTTP/1.1\r\nHost: soak\r\nUpgrade: websocket\r\n"
+        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+        f"Sec-WebSocket-Version: 13\r\n\r\n".encode()
+    )
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise RuntimeError(f"no upgrade response: {buf[:40]!r}")
+        buf += chunk
+    if not buf.startswith(b"HTTP/1.1 101"):
+        raise RuntimeError(f"upgrade rejected: {buf[:40]!r}")
+    return sock
+
+
+def scan_for_close_frame(sock, budget):
+    """Drain up to budget bytes of unmasked server frames, return True if one
+    had opcode 0x8. A server frame header is 2 bytes plus 0/2/8 extended."""
+    total = 0
+    buf = b""
+    sock.settimeout(2.0)
+    while total < budget:
+        try:
+            chunk = sock.recv(min(65536, budget - total))
+        except socket.timeout:
+            break
+        except OSError:
+            break
+        if not chunk:
+            break
+        total += len(chunk)
+        buf += chunk
+        while len(buf) >= 2:
+            opcode = buf[0] & 0x0F
+            length = buf[1] & 0x7F
+            offset = 2
+            if length == 126:
+                if len(buf) < 4:
+                    break
+                length = int.from_bytes(buf[2:4], "big")
+                offset = 4
+            elif length == 127:
+                if len(buf) < 10:
+                    break
+                length = int.from_bytes(buf[2:10], "big")
+                offset = 10
+            if len(buf) < offset + length:
+                break
+            if opcode == 0x8:
+                return True
+            buf = buf[offset + length:]
+    return False
+
+
+# --- phases ---------------------------------------------------------------
+
+
+def phase_churn(probe):
+    base_rss = server_rss_mb(probe.proc.pid)
+    base_fds = server_tcp_fds(probe.proc.pid)
+    t0 = time.time()
+    for i in range(CHURN_CONNECTIONS):
+        s = connect(probe.port)
+        try:
+            if i % 2 == 0:
+                s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n"
+                          b"Connection: close\r\n\r\n")
+                while s.recv(65536):
+                    pass
+            else:
+                s.sendall(b"GET /big HTTP/1.1\r\nHost: soak\r\n")
+        finally:
+            s.close()
+    time.sleep(2)
+    growth = server_rss_mb(probe.proc.pid) - base_rss
+    fd_growth = server_tcp_fds(probe.proc.pid) - base_fds
+    dt = time.time() - t0
+    ok = growth <= CHURN_RSS_LIMIT_MB and fd_growth <= CHURN_FD_SLACK
+    return record(
+        "churn",
+        ok,
+        f"{CHURN_CONNECTIONS} connections in {dt:.1f}s, "
+        f"RSS +{growth}MB (limit {CHURN_RSS_LIMIT_MB}MB), "
+        f"TCP fds +{fd_growth} (limit +{CHURN_FD_SLACK})",
+    )
+
+
+def phase_idle_deadline(probe, wait):
+    silent = []
+    half_sent = []
+    keepalive = []
+    try:
+        for _ in range(IDLE_CONNECTIONS - 50):
+            silent.append(connect(probe.port))
+        for _ in range(50):
+            s = connect(probe.port)
+            s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n")
+            half_sent.append(s)
+        for _ in range(IDLE_KEEPALIVE):
+            s = connect(probe.port)
+            s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n\r\n")
+            read_response(s, timeout=10)
+            keepalive.append(s)
+
+        time.sleep(wait)
+
+        held = sum(1 for s in silent + half_sent if is_open(s))
+        held_ka = sum(1 for s in keepalive if is_open(s))
+    finally:
+        for s in silent + half_sent + keepalive:
+            s.close()
+    ok = held == 0 and held_ka == 0
+    return record(
+        "idle-deadline",
+        ok,
+        f"{held}/{IDLE_CONNECTIONS} silent or half-sent connections and "
+        f"{held_ka}/{IDLE_KEEPALIVE} idle keep-alive sockets still held after "
+        f"{wait:g}s (want 0 and 0)",
+    )
+
+
+def phase_accept_cap(binary, workdir):
+    try:
+        with Probe(binary, workdir, fd_limit=ACCEPT_FD_LIMIT, workers=4) as probe:
+            socks = []
+            answered_200 = answered_503 = no_answer = 0
+            try:
+                for _ in range(ACCEPT_CLIENTS):
+                    try:
+                        socks.append(connect(probe.port, timeout=2.0))
+                    except OSError:
+                        no_answer += 1
+                for s in socks:
+                    try:
+                        s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n\r\n")
+                    except OSError:
+                        no_answer += 1
+                        continue
+                    try:
+                        status, _, _ = read_response(s, timeout=2.0)
+                    except OSError:
+                        status = b""
+                    if status.startswith(b"HTTP/1.1 200"):
+                        answered_200 += 1
+                    elif status.startswith(b"HTTP/1.1 503"):
+                        answered_503 += 1
+                    else:
+                        no_answer += 1
+            finally:
+                for s in socks:
+                    s.close()
+
+            time.sleep(1.0)
+            recovered = False
+            try:
+                s = connect(probe.port, timeout=5.0)
+                s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n"
+                          b"Connection: close\r\n\r\n")
+                status, _, _ = read_response(s, timeout=5.0)
+                recovered = status.startswith(b"HTTP/1.1 200")
+                s.close()
+            except OSError:
+                recovered = False
+
+            log = probe.log_text().lower()
+            # One log line when accept() fails, per stability row 2. A normal
+            # request echo contains "GET /fast" and never these words, so both
+            # halves are required before the line counts.
+            accept_lines = sum(
+                1 for line in log.splitlines()
+                if "accept" in line
+                and ("fail" in line or "error" in line or "exhaust" in line)
+            )
+    except RuntimeError as e:
+        return record("accept-cap", False, f"could not measure: {e}",
+                      skipped=True)
+    ok = answered_503 > 0 and accept_lines > 0 and recovered
+    return record(
+        "accept-cap",
+        ok,
+        f"{ACCEPT_CLIENTS} clients at {ACCEPT_FD_LIMIT} fds: "
+        f"{answered_200} got 200, {answered_503} got 503, "
+        f"{no_answer} got no answer or EOF, {accept_lines} accept-failure log "
+        f"lines, recovered after release: {'yes' if recovered else 'no'}",
+    )
+
+
+def phase_ws_cap(probe, wait):
+    base_rss = server_rss_mb(probe.proc.pid)
+    clients = []
+    try:
+        for _ in range(WS_CLIENTS):
+            clients.append(ws_upgrade(probe.port))
+        time.sleep(wait)
+        growth = server_rss_mb(probe.proc.pid) - base_rss
+        close_frames = 0
+        for s in clients:
+            try:
+                if scan_for_close_frame(s, WS_DRAIN_LIMIT):
+                    close_frames += 1
+            except OSError:
+                pass
+    finally:
+        for s in clients:
+            s.close()
+    ok = growth < WS_RSS_LIMIT_MB and close_frames == WS_CLIENTS
+    return record(
+        "ws-cap",
+        ok,
+        f"RSS +{growth}MB for {WS_CLIENTS} non-reading clients "
+        f"(limit {WS_RSS_LIMIT_MB}MB), {close_frames}/{WS_CLIENTS} got a close "
+        f"frame",
+    )
+
+
+def phase_close_drain(binary, workdir):
+    try:
+        with Probe(binary, workdir, arm_close_ms=CLOSE_DRAIN_MS) as probe:
+            s = connect(probe.port, timeout=5.0)
+            # The clock starts at the request that arms close(): /slow runs,
+            # the watcher closes 300ms later, the handler answers at 1s.
+            t0 = time.time()
+            s.sendall(b"GET /slow HTTP/1.1\r\nHost: soak\r\n"
+                      b"Connection: close\r\n\r\n")
+            status, body_len, partial = read_response(s, timeout=15.0)
+            s.close()
+            exit_at = None
+            while time.time() - t0 < CLOSE_EXIT_DEADLINE_S + 5:
+                if probe.proc.poll() is not None:
+                    exit_at = time.time() - t0
+                    break
+                time.sleep(0.02)
+    except RuntimeError as e:
+        return record("close-drain", False, f"could not measure: {e}",
+                      skipped=True)
+    got_200 = status.startswith(b"HTTP/1.1 200") and body_len == len(b"slow")
+    within = exit_at is not None and exit_at <= CLOSE_EXIT_DEADLINE_S
+    ok = got_200 and within
+    exit_note = f"exited at +{exit_at:.1f}s" if exit_at else "did not exit"
+    return record(
+        "close-drain",
+        ok,
+        f"client got {len(partial)} bytes, status "
+        f"{status.decode('latin-1') or 'none'}, {exit_note} after close() at "
+        f"+{CLOSE_DRAIN_MS}ms (want 200 'slow' and exit <= "
+        f"{CLOSE_EXIT_DEADLINE_S:g}s)",
+    )
+
+
+def phase_half_close(probe):
+    ok_runs = 0
+    for _ in range(HALF_CLOSE_RUNS):
+        try:
+            s = connect(probe.port, timeout=5.0)
+            s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n"
+                      b"Connection: close\r\n\r\n")
+            s.shutdown(socket.SHUT_WR)
+            status, _, _ = read_response(s, timeout=5.0)
+            if status.startswith(b"HTTP/1.1 200"):
+                ok_runs += 1
+            s.close()
+        except OSError:
+            pass
+    return record(
+        "half-close",
+        ok_runs == HALF_CLOSE_RUNS,
+        f"{ok_runs}/{HALF_CLOSE_RUNS} complete requests followed by "
+        f"shutdown(SHUT_WR) got 200 (want {HALF_CLOSE_RUNS})",
+    )
+
+
+# --- driver ---------------------------------------------------------------
+
+
+def build_probe(workdir):
+    binary = os.path.join(workdir, "soak_server")
+    # Own nimcache: two soak runs at once must not race on the shared default
+    # cache, which Nim keys by project name alone.
+    nimcache = os.path.join(workdir, "nimcache")
+    cmd = ["nim", "c", "-d:release", "--hints:off", "--warnings:off",
+           f"--nimcache:{nimcache}", f"-o:{binary}", PROBE_SRC]
+    started = time.time()
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout + proc.stderr)
+        raise SystemExit("soak: probe server failed to build")
+    print(f"built tests/soak_server.nim in {time.time() - started:.1f}s "
+          f"({binary})", flush=True)
+    return binary
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--strict", action="store_true",
+                   help="a phase that could not be measured is a failure")
+    p.add_argument("--idle-wait", type=float, default=15.0,
+                   help="seconds the idle phase holds its connections before "
+                        "checking (default 15; the landed deadline must be "
+                        "under this)")
+    p.add_argument("--ws-wait", type=float, default=15.0,
+                   help="seconds the ws phase holds its non-reading clients "
+                        "(default 15)")
+    p.add_argument("--skip", action="append", default=[], metavar="PHASE",
+                   help="skip a phase by name (repeatable); a skipped phase "
+                        "fails --strict")
+    args = p.parse_args()
+    if args.strict and args.skip:
+        # --strict is the mode the PR quotes. It refuses to run a subset: a
+        # phase left out is exactly the one that would have caught the
+        # regression, so it is an error before the first measurement, not a
+        # line in the report.
+        p.error("--strict does not take --skip; run all six phases")
+
+    started = time.time()
+    workdir = tempfile.mkdtemp(prefix="qummy-soak-")
+    binary = build_probe(workdir)
+
+    def in_probe(fn, **kwargs):
+        def run():
+            with Probe(binary, workdir, **kwargs) as probe:
+                return fn(probe)
+        return run
+
+    phases = [
+        ("churn", in_probe(phase_churn)),
+        ("idle-deadline",
+         in_probe(lambda probe: phase_idle_deadline(probe, args.idle_wait))),
+        ("accept-cap", lambda: phase_accept_cap(binary, workdir)),
+        ("ws-cap",
+         in_probe(lambda probe: phase_ws_cap(probe, args.ws_wait))),
+        ("close-drain", lambda: phase_close_drain(binary, workdir)),
+        ("half-close", in_probe(phase_half_close)),
+    ]
+    for name, run in phases:
+        print(f"phase {name}", flush=True)
+        if name in args.skip:
+            record(name, False, "skipped by --skip", skipped=True)
+            continue
+        try:
+            run()
+        except Exception as e:  # a phase that blows up is not a pass
+            record(name, False, f"could not measure: {type(e).__name__}: {e}",
+                   skipped=True)
+
+    elapsed = time.time() - started
+    failed = [name for name, verdict, _ in results if verdict == "FAIL"]
+    skipped = [name for name, verdict, _ in results if verdict == "SKIP"]
+    print(f"\nran {len(results)} phases in {elapsed:.1f}s", flush=True)
+    if skipped:
+        # Exit 0 needs all six measured and passing. A skipped phase is not a
+        # pass: --strict changes only the wording, so no run can look green by
+        # dropping the phase that would have caught the regression.
+        print(f"not measured: {', '.join(skipped)}", flush=True)
+    if failed or skipped:
+        print("RESULT:", "FAIL " + ", ".join(failed + skipped), flush=True)
+        return 1
+    print("RESULT: PASS", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

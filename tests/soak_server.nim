@@ -1,0 +1,63 @@
+# Probe server for tests/soak.py. Not a test: it has no pass/fail verdict, and
+# `nimble test` only discovers tests/test_*.nim, so this file is never compiled
+# by CI.
+#
+# Routes:
+#   /fast   200 "fast"
+#   /big    200 with a 200KB body
+#   /slow   sleeps 1s, then 200 "slow"
+#   /ws     WebSocket upgrade; on open the handler queues 1000 x 64KB frames,
+#           which is the payload a client that never reads has to absorb
+#
+# Env:
+#   QSOAK_ARM_MS  when set, the first /slow request arms close() that many
+#                 milliseconds later from the watcher thread. That is the
+#                 shutdown-drain probe: the response to /slow is in flight when
+#                 close() is called.
+#   QSOAK_WORKERS overrides the worker thread count (the accept-cap probe runs
+#                 the server under a 48 fd limit, where 80 threads is wasteful).
+import qummy, std/os, std/strutils, std/atomics
+
+var
+  server: Server
+  armRequested: Atomic[bool]
+  watcher: Thread[void]
+
+proc watchForArm() {.thread.} =
+  while not armRequested.load(moRelaxed):
+    sleep(10)
+  sleep(parseInt(getEnv("QSOAK_ARM_MS", "300")))
+  server.close()
+
+proc handler(request: Request) {.gcsafe.} =
+  if request.headers["Upgrade"].toLowerAscii().contains("websocket"):
+    discard request.upgradeToWebSocket()
+  elif request.path == "/big":
+    request.respond(200, body = repeat('x', 200_000))
+  elif request.path == "/slow":
+    if not armRequested.exchange(true):
+      discard # the watcher thread performs the close, never the handler
+    sleep(1000)
+    request.respond(200, body = "slow")
+  else:
+    request.respond(200, body = "fast")
+
+proc wsHandler(
+  websocket: WebSocket,
+  event: WebSocketEvent,
+  message: Message
+) {.gcsafe.} =
+  if event == OpenEvent:
+    for i in 0 ..< 1000:
+      websocket.send(repeat('a', 64 * 1024))
+
+armRequested.store(false, moRelaxed)
+let workers = parseInt(getEnv("QSOAK_WORKERS", "0"))
+server =
+  if workers > 0:
+    newServer(handler, wsHandler, workerThreads = workers)
+  else:
+    newServer(handler, wsHandler)
+if getEnv("QSOAK_ARM_MS") != "":
+  createThread(watcher, watchForArm)
+server.serve(Port(parseInt(paramStr(1))), "127.0.0.1")
