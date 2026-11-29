@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Qummy stability soak: one phase per stability row, run by hand, never CI.
 
-    python3 tests/soak.py            # run all seven
+    python3 tests/soak.py            # run all nine
     python3 tests/soak.py --strict   # same run; the mode the PR quotes
 
-Exit 0 only when all seven phases were measured and passed. A phase that fails
+Exit 0 only when all nine phases were measured and passed. A phase that fails
 prints the number that failed it; a phase that could not be measured prints why
 and is not a pass. `--skip` exists to iterate on one phase, and exit 0 is
 impossible with any phase skipped, so a subset run can never be mistaken for a
@@ -26,13 +26,19 @@ Phases, in run order:
   4 queued-cap   5,000 concurrent /slow requests into a tight task-queue
                  bound; measures how many were answered 503 and RSS growth
                  (stability row 2)
-  5 ws-cap       5 WebSocket clients that never read; measures RSS growth and
+  5 sweep-scale  thousands of idle held connections plus wrk on /fast; measures
+                 whether the deadline sweep per select pass costs throughput
+                 (stability row 7)
+  6 sweep-burst  one burst of 10,000 connections; measures how many the server
+                 accepts and how many get an answer instead of a reset, which
+                 is the same defect from the accept side (stability row 7)
+  7 ws-cap       5 WebSocket clients that never read; measures RSS growth and
                  whether a close frame arrives (stability row 3: unbounded send
                  queue)
-  6 close-drain  a slow request in flight when close() is called at +300ms;
+  8 close-drain  a slow request in flight when close() is called at +300ms;
                  measures bytes the client received and how long the process
                  took to exit (stability row 4: close() discards responses)
-  7 half-close   a complete request followed by shutdown(SHUT_WR), 20 times;
+  9 half-close   a complete request followed by shutdown(SHUT_WR), 20 times;
                  measures how many got a 200 (stability row 5: EOF is treated
                  as abort)
 
@@ -52,7 +58,9 @@ import argparse
 import os
 import resource
 import select
+import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -82,6 +90,27 @@ QUEUE_MAX_QUEUE = 256
 QUEUE_MAX_CONN = 6000
 QUEUE_READ_DEADLINE_S = 3.0
 QUEUE_RSS_LIMIT_MB = 64
+# The sweep-scale phase holds idle connections and measures /fast throughput.
+# Stability row 7 quotes 20,000; that is not reachable from one client host,
+# and measuring it proved it: the ephemeral port range here is 49152-65535, so
+# ~16.4k outbound connections exist at all, and at 16,333 held the wrk run could
+# not connect a single client (0 req/s, all socket errors). 10,000 is the
+# fallback the row allows, and it is enough to see the defect: the unfixed sweep
+# is 4x down at 10,000 on Putri's numbers and 0.56x here.
+# The floor keeps a phase that held almost nothing (port exhaustion left by an
+# earlier phase) from passing by accident. 6,000 is still enough to see the
+# defect: the unfixed sweep runs at 66% of baseline at that count here.
+SWEEP_HOLD_TARGET = 10_000
+SWEEP_HOLD_FLOOR = 6_000
+SWEEP_RATIO = 0.95  # held throughput must stay within 5% of the baseline
+SWEEP_WRK_SECONDS = 5
+SWEEP_WRK_ROUNDS = 2
+# The connect burst. 10,000 is the number the defect dropped to about half at
+# the accept stage (main: ~5,200 connected, the rest refused). One in ten is the
+# slack for the listen backlog on a busy host; the unfixed tree is far outside
+# it.
+SWEEP_BURST_CONNECTIONS = 10_000
+SWEEP_BURST_FLOOR = 9_000
 WS_CLIENTS = 5
 WS_RSS_LIMIT_MB = 128
 WS_DRAIN_LIMIT = 32 * 1024 * 1024  # per client, for close-frame detection
@@ -125,7 +154,8 @@ class Probe:
     """One server process from tests/soak_server.nim."""
 
     def __init__(self, binary, workdir, env=None, fd_limit=None, workers=0,
-                 arm_close_ms=None, max_conn=None, max_queue=None):
+                 arm_close_ms=None, max_conn=None, max_queue=None,
+                 no_timeouts=False):
         self.binary = binary
         self.workdir = workdir
         self.env = dict(os.environ)
@@ -142,6 +172,8 @@ class Probe:
             self.env["QSOAK_MAX_CONN"] = str(max_conn)
         if max_queue is not None:
             self.env["QSOAK_MAX_QUEUE"] = str(max_queue)
+        if no_timeouts:
+            self.env["QSOAK_NO_TIMEOUTS"] = "1"
         self.fd_limit = fd_limit
         self.port = free_port()
         self.log_path = os.path.join(workdir, f"probe-{self.port}.log")
@@ -565,6 +597,228 @@ def phase_queued_cap(binary, workdir):
     )
 
 
+def _wrk_requests_per_second(port, seconds):
+    """wrk against /fast on an already-running probe; None if wrk is missing."""
+    out = subprocess.run(
+        ["wrk", "-t2", "-c64", "-d", f"{seconds}s",
+         f"http://127.0.0.1:{port}/fast"],
+        capture_output=True, text=True,
+    )
+    for line in out.stdout.splitlines():
+        if line.strip().startswith("Requests/sec:"):
+            return float(line.split(":")[1])
+    return None
+
+
+def _wrk_best_of(port, seconds, rounds):
+    """The best of several identical wrk runs.
+
+    The defect this phase measures is a 4x drop, so the best run cannot hide it;
+    taking the best removes scheduler noise from a single 5s window, which on
+    this machine moves a run by up to 6% and would make a 5% threshold flaky.
+    """
+    best = None
+    for _ in range(rounds):
+        rps = _wrk_requests_per_second(port, seconds)
+        if rps is None:
+            return None
+        best = rps if best is None else max(best, rps)
+    return best
+
+
+def connect_for_hold(port):
+    """A held socket that leaves no TIME_WAIT when closed.
+
+    The hold population is closed by this script, and thousands of ordinary
+    closes would sit in TIME_WAIT long enough to exhaust the ephemeral port
+    range for the next phase. SO_LINGER 0 sends an RST instead, which frees the
+    port at close.
+    """
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                 struct.pack("ii", 1, 0))
+    s.settimeout(5.0)
+    s.connect(("127.0.0.1", port))
+    return s
+
+
+def phase_sweep_scale(binary, workdir):
+    """Idle held connections must not cost throughput (stability row 7).
+
+    The initial sweep closed every silent connection on every pass of the select
+    loop, so 20,000 idle sockets took a /fast wrk run from 74.9k to 10.4k req/s
+    (10,000: 18.7k). This phase measures the same build twice, once with nothing
+    held and once with thousands of idle sockets, and fails when the held number
+    is more than 5% below the baseline. Both deadlines and the connection cap are
+    disabled in the probe: the population has to survive the measurement, and
+    the sweep is still the code under measurement (it walks clientSockets either
+    way).
+    """
+    if shutil.which("wrk") is None:
+        return record("sweep-scale", False, "could not measure: wrk not found",
+                      skipped=True)
+    try:
+        # max_conn=0 disables row 2's cap, no_timeouts disables both sweeps that
+        # would otherwise empty the population inside the measurement window.
+        with Probe(binary, workdir, workers=0, max_conn=0,
+                   no_timeouts=True) as probe:
+            baseline = _wrk_best_of(
+                probe.port, SWEEP_WRK_SECONDS, SWEEP_WRK_ROUNDS)
+            if baseline is None:
+                raise RuntimeError("wrk printed no Requests/sec line")
+
+            held = []
+            consecutive_failures = 0
+            try:
+                for _ in range(SWEEP_HOLD_TARGET):
+                    try:
+                        held.append(connect_for_hold(probe.port))
+                        consecutive_failures = 0
+                    except OSError:
+                        # Port exhaustion is the real limit here, and retrying
+                        # 10,000 times against it just burns the budget: give
+                        # the wrk clients their ports back.
+                        consecutive_failures += 1
+                        if consecutive_failures >= 20:
+                            break
+                time.sleep(0.5)
+                held_rps = _wrk_best_of(
+                    probe.port, SWEEP_WRK_SECONDS, SWEEP_WRK_ROUNDS)
+                if held_rps is None:
+                    raise RuntimeError("wrk printed no Requests/sec line")
+            finally:
+                for s in held:
+                    s.close()
+    except RuntimeError as e:
+        return record("sweep-scale", False, f"could not measure: {e}",
+                      skipped=True)
+
+    enough = len(held) >= SWEEP_HOLD_FLOOR
+    ratio = held_rps / baseline if baseline else 0.0
+    ok = enough and ratio >= SWEEP_RATIO
+    hold_note = (
+        f"held {len(held)}" if enough else
+        f"held only {len(held)} (floor {SWEEP_HOLD_FLOOR})"
+    )
+    return record(
+        "sweep-scale",
+        ok,
+        f"wrk /fast {baseline:,.0f} req/s alone, {held_rps:,.0f} req/s with "
+        f"{hold_note} idle connections ({ratio:.0%} of baseline, want >= "
+        f"{SWEEP_RATIO:.0%})",
+    )
+
+
+def _burst_connect(port, count, batch=400):
+    """Open `count` sockets as fast as the kernel allows, return (socks, failed).
+
+    Non-blocking connect in batches of a few hundred, so the count reflects the
+    server's accept rate and backlog rather than this script's speed. Every
+    socket has SO_LINGER 0: closed at the end of the phase it sends an RST
+    instead of parking thousands of ports in TIME_WAIT for the next phase.
+    """
+    socks, failed, pending, queue = [], 0, [], count
+    deadline = time.time() + 120
+    while queue > 0 or pending:
+        while queue > 0 and len(pending) < batch and time.time() < deadline:
+            s = socket.socket()
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                         struct.pack("ii", 1, 0))
+            s.setblocking(False)
+            err = s.connect_ex(("127.0.0.1", port))
+            if err not in (0, 36, 115):  # EINPROGRESS on macOS and Linux
+                s.close()
+                failed += 1
+            else:
+                pending.append(s)
+            queue -= 1
+        if not pending:
+            continue
+        poller = select.poll()
+        for s in pending:
+            poller.register(s, select.POLLOUT)
+        for fd, _ in poller.poll(200):
+            s = next((x for x in pending if x.fileno() == fd), None)
+            if s is None:
+                continue
+            pending.remove(s)
+            if s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0:
+                socks.append(s)
+            else:
+                failed += 1
+                s.close()
+    return socks, failed
+
+
+def phase_sweep_burst(binary, workdir):
+    """A 10,000-connection burst: accepted and answered, not refused.
+
+    At the unfixed tree the sweep per select pass starved the accept loop, so a
+    10,000 burst got about 5,200 connections and the rest were refused at
+    connect (or reset right after). This is the same cost as sweep-scale seen
+    from the accept side. Every connection sends one /fast request and has to
+    get 200 back.
+    """
+    try:
+        with Probe(binary, workdir, max_conn=0, no_timeouts=True) as probe:
+            socks, refused = _burst_connect(
+                probe.port, SWEEP_BURST_CONNECTIONS)
+            request = (b"GET /fast HTTP/1.1\r\nHost: soak\r\n"
+                       b"Connection: close\r\n\r\n")
+            for s in socks:
+                s.setblocking(True)
+                s.settimeout(10.0)
+                try:
+                    s.sendall(request)
+                except OSError:
+                    pass
+            ok = reset = other = 0
+            poller = select.poll()
+            by_fd = {}
+            for s in socks:
+                try:
+                    poller.register(s, select.POLLIN)
+                    by_fd[s.fileno()] = s
+                except OSError:
+                    pass
+            done = set()
+            deadline = time.time() + 30
+            while len(done) < len(by_fd) and time.time() < deadline:
+                for fd, _ in poller.poll(200):
+                    if fd in done:
+                        continue
+                    s = by_fd[fd]
+                    try:
+                        data = s.recv(65536)
+                    except OSError:
+                        reset += 1
+                        done.add(fd)
+                        continue
+                    if not data:
+                        reset += 1
+                    elif data.startswith(b"HTTP/1.1 200"):
+                        ok += 1
+                    else:
+                        other += 1
+                    done.add(fd)
+            no_answer = len(by_fd) - len(done)
+            for s in socks:
+                s.close()
+    except RuntimeError as e:
+        return record("sweep-burst", False, f"could not measure: {e}",
+                      skipped=True)
+
+    ok_burst = (ok >= SWEEP_BURST_FLOOR and reset == 0 and other == 0
+                and no_answer == 0)
+    return record(
+        "sweep-burst",
+        ok_burst,
+        f"{SWEEP_BURST_CONNECTIONS} connections: {ok} got 200, {reset} reset "
+        f"or EOF, {other} other, {no_answer} no answer, {refused} refused at "
+        f"connect (want >= {SWEEP_BURST_FLOOR} answered and 0 reset)",
+    )
+
+
 def phase_ws_cap(probe, wait):
     base_rss = server_rss_mb(probe.proc.pid)
     clients = []
@@ -689,7 +943,7 @@ def main():
         # phase left out is exactly the one that would have caught the
         # regression, so it is an error before the first measurement, not a
         # line in the report.
-        p.error("--strict does not take --skip; run all seven phases")
+        p.error("--strict does not take --skip; run all nine phases")
 
     started = time.time()
     workdir = tempfile.mkdtemp(prefix="qummy-soak-")
@@ -707,6 +961,8 @@ def main():
          in_probe(lambda probe: phase_idle_deadline(probe, args.idle_wait))),
         ("accept-cap", lambda: phase_accept_cap(binary, workdir)),
         ("queued-cap", lambda: phase_queued_cap(binary, workdir)),
+        ("sweep-scale", lambda: phase_sweep_scale(binary, workdir)),
+        ("sweep-burst", lambda: phase_sweep_burst(binary, workdir)),
         ("ws-cap",
          in_probe(lambda probe: phase_ws_cap(probe, args.ws_wait))),
         ("close-drain", lambda: phase_close_drain(binary, workdir)),

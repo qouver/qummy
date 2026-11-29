@@ -29,6 +29,17 @@ release.
 
 ### Fixed
 
+- The deadline sweep no longer runs on every pass of the select loop. It is the
+  only work in a pass where nothing happened, and once a socket is ready the
+  loop can pass hundreds of thousands of times a second, so it scanned every
+  connection on each one. Measured at that commit: wrk on `/fast` fell from 72k
+  to 46k req/s with 5,833 idle connections held, and a 10,000-connection burst
+  accepted about 5,200 and was refused the rest. A monotonic
+  stamp on the loop now runs the scan at most once per 500 ms; the comparison
+  per connection is unchanged. A connection can therefore live up to one
+  interval (500 ms) past its deadline. Thresholds: `tests/soak.py` phases
+  `sweep-scale` (within 5% of baseline with 10,000 held) and `sweep-burst`
+  (10,000 connections answered, none reset).
 - The status line keeps the space after the status code when the reason phrase
   is empty, as RFC 9112 4 requires. A Nim client reading `response.status` now
   sees `"200 "` rather than `"200"`.

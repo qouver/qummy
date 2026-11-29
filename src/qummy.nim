@@ -37,9 +37,10 @@ const
   listenBacklogLen = 128
   maxEventsPerSelectLoop = 64
   initialRecvBufLen = (4 * 1024) - 9 # 8 byte cap field + null terminator
-  # How often the select loop wakes to close connections past a deadline. It is
-  # a wakeup, not a scan of its own: the sweep runs on the connections already
-  # in `clientSockets`.
+  # How often the select loop closes connections past a deadline. The select
+  # wait uses it as a timeout, and the deadline scan itself is gated on the same
+  # clock: once sockets are ready the loop passes far faster than 500 ms, and a
+  # full scan per pass cost most of the throughput at 20,000 idle connections.
   timeoutSweepIntervalMs = 500
   # A rejected transfer (past `maxConnections` or past the task queue bound) is
   # counted every time and logged at most once per interval, so a client that
@@ -1458,6 +1459,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
     needClosing: HashSet[SocketHandle]
     encodedResponses: seq[OutgoingBuffer]
     encodedFrames: seq[OutgoingBuffer]
+    lastTimeoutSweepAt = getMonoTime().ticks
   while true:
     receivedFrom.setLen(0)
     sentTo.setLen(0)
@@ -1737,8 +1739,15 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         needClosing.incl(clientSocket)
 
     # Activity above has refreshed the stamps of sockets that did something, so
-    # this only closes the ones that stayed silent past their deadline.
-    server.sweepTimeouts(needClosing)
+    # this only closes the ones that stayed silent past their deadline. The scan
+    # walks every connection, so it runs once per interval instead of on every
+    # pass: a ready socket can put the loop through hundreds of thousands of
+    # passes a second, and the scan is the only work in a pass with nothing to
+    # do. A connection can therefore live up to one interval past its deadline.
+    let now = getMonoTime().ticks
+    if now - lastTimeoutSweepAt >= timeoutSweepIntervalMs * 1_000_000:
+      lastTimeoutSweepAt = now
+      server.sweepTimeouts(needClosing)
 
     for clientSocket in needClosing:
       let dataEntry = server.selector.getData(clientSocket)
