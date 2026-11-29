@@ -64,6 +64,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -100,7 +101,7 @@ QUEUE_RSS_LIMIT_MB = 64
 # The floor keeps a phase that held almost nothing (port exhaustion left by an
 # earlier phase) from passing by accident. 6,000 is still enough to see the
 # defect: the unfixed sweep runs at 66% of baseline at that count here.
-SWEEP_HOLD_TARGET = 10_000
+SWEEP_HOLD_TARGET = 10_000  # this host runs out of ephemeral ports before 20,000
 SWEEP_HOLD_FLOOR = 6_000
 SWEEP_RATIO = 0.95  # held throughput must stay within 5% of the baseline
 SWEEP_WRK_SECONDS = 5
@@ -114,6 +115,15 @@ SWEEP_BURST_FLOOR = 9_000
 WS_CLIENTS = 5
 WS_RSS_LIMIT_MB = 128
 WS_DRAIN_LIMIT = 32 * 1024 * 1024  # per client, for close-frame detection
+WS_SAMPLE_INTERVAL_S = 0.2  # the queue peaked and drained inside one reading
+# Reading starts this far into the window. Earlier and the queue never builds;
+# later and the 10 s close deadline fires before the frame can be written, so
+# the phase measures the deadline instead of the cap.
+WS_DRAIN_AT_S = 3.0
+WS_DRAIN_TIMEOUT_S = 12.0
+# The Close frame a server sends when it stops reading to protect itself:
+# opcode 0x8, length 2, code 1013 (Try Again Later) big-endian.
+WS_CLOSE_1013 = b"\x88\x02\x03\xf5"
 CLOSE_DRAIN_MS = 300
 CLOSE_EXIT_DEADLINE_S = 11.0  # row 4 promises deadline + 1s
 HALF_CLOSE_RUNS = 20
@@ -822,28 +832,93 @@ def phase_sweep_burst(binary, workdir):
 def phase_ws_cap(probe, wait):
     base_rss = server_rss_mb(probe.proc.pid)
     clients = []
+    threads = []
+    seen_close = []
+    detail = []
     try:
         for _ in range(WS_CLIENTS):
             clients.append(ws_upgrade(probe.port))
-        time.sleep(wait)
-        growth = server_rss_mb(probe.proc.pid) - base_rss
-        close_frames = 0
-        for s in clients:
-            try:
-                if scan_for_close_frame(s, WS_DRAIN_LIMIT):
-                    close_frames += 1
-            except OSError:
-                pass
+        seen_close = [False] * len(clients)
+        detail = [""] * len(clients)
+
+        def drain(sock, index):
+            """Read this peer until it closes or stops sending, and report
+            whether the Close frame with code 1013 (Try Again Later) arrived.
+
+            The frame is matched by its four bytes on the wire instead of by
+            walking frame headers: a peer that is cut at the close deadline
+            ends in the middle of a data frame, and a header walk then cannot
+            reach the Close frame behind it even though it arrived.
+            """
+            buf = b""
+            total = 0
+            # Long enough to cover the server's 10 s close deadline. A peer the
+            # server cuts at the deadline ends with EOF, and that is a pass as
+            # long as the Close frame was in the capture.
+            sock.settimeout(WS_DRAIN_TIMEOUT_S)
+            while total < WS_DRAIN_LIMIT:
+                try:
+                    chunk = sock.recv(min(65536, WS_DRAIN_LIMIT - total))
+                except (socket.timeout, OSError) as e:
+                    detail[index] = f"{type(e).__name__} at {total}"
+                    break
+                if not chunk:
+                    detail[index] = f"EOF at {total}"
+                    break
+                total += len(chunk)
+                buf += chunk
+                if WS_CLOSE_1013 in buf:
+                    seen_close[index] = True
+                    detail[index] = f"close at {total}"
+                    return
+            else:
+                detail[index] = f"budget at {total}"
+            if WS_CLOSE_1013 in buf:
+                seen_close[index] = True
+                detail[index] = f"close at {total}"
+
+        # One reading after the sleep missed the queue entirely: the bytes are
+        # written out and the heap released within a second or two, so the
+        # window end only shows a few MB even when the peak was hundreds. The
+        # whole window is sampled and the peak is what the threshold judges.
+        peak = end = base_rss
+        started = time.time()
+        drained = False
+        while time.time() - started < wait:
+            time.sleep(WS_SAMPLE_INTERVAL_S)
+            rss = server_rss_mb(probe.proc.pid)
+            peak = max(peak, rss)
+            end = rss
+            if not drained and time.time() - started >= WS_DRAIN_AT_S:
+                drained = True
+                for index, sock in enumerate(clients):
+                    thread = threading.Thread(
+                        target=drain, args=(sock, index), daemon=True
+                    )
+                    thread.start()
+                    threads.append(thread)
+        if not drained:
+            for index, sock in enumerate(clients):
+                thread = threading.Thread(
+                    target=drain, args=(sock, index), daemon=True
+                )
+                thread.start()
+                threads.append(thread)
+        for thread in threads:
+            thread.join(timeout=WS_DRAIN_TIMEOUT_S + 5)
+        peak_growth = peak - base_rss
+        end_growth = end - base_rss
+        close_frames = sum(1 for seen in seen_close if seen)
     finally:
         for s in clients:
             s.close()
-    ok = growth < WS_RSS_LIMIT_MB and close_frames == WS_CLIENTS
+    ok = peak_growth < WS_RSS_LIMIT_MB and close_frames == WS_CLIENTS
     return record(
         "ws-cap",
         ok,
-        f"RSS +{growth}MB for {WS_CLIENTS} non-reading clients "
-        f"(limit {WS_RSS_LIMIT_MB}MB), {close_frames}/{WS_CLIENTS} got a close "
-        f"frame",
+        f"RSS peak +{peak_growth}MB, end +{end_growth}MB for {WS_CLIENTS} "
+        f"non-reading clients (limit {WS_RSS_LIMIT_MB}MB), {close_frames}/"
+        f"{WS_CLIENTS} got a close frame (" + ", ".join(detail) + ")",
     )
 
 
@@ -984,7 +1059,7 @@ def main():
     skipped = [name for name, verdict, _ in results if verdict == "SKIP"]
     print(f"\nran {len(results)} phases in {elapsed:.1f}s", flush=True)
     if skipped:
-        # Exit 0 needs all seven measured and passing. A skipped phase is not a
+        # Exit 0 needs all nine measured and passing. A skipped phase is not a
         # pass: --strict changes only the wording, so no run can look green by
         # dropping the phase that would have caught the regression.
         print(f"not measured: {', '.join(skipped)}", flush=True)

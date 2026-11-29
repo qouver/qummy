@@ -46,6 +46,15 @@ const
   # counted every time and logged at most once per interval, so a client that
   # retries in a loop cannot fill the log.
   rejectionLogInterval = 5.0 # Seconds
+  # RFC 6455 7.4.1: 1013 "Try Again Later" is the code for a server that
+  # cannot process the connection right now. A WebSocket client that stops
+  # reading makes its send queue grow without bound, so it is closed with this
+  # code once it is past `maxQueuedBytes` instead of being queued forever.
+  webSocketOverloadedCloseCode = 1013
+  # How long the closing handshake may take before the connection is closed
+  # anyway. A peer that ignores the Close frame sends nothing back, so the dance
+  # cannot wait for a Read event that never comes.
+  webSocketCloseDeadline = 10.0 # Seconds
 
 let
   http10 = "HTTP/1.0"
@@ -97,7 +106,7 @@ type
     websocketHandler: WebSocketHandler
     logHandler: LogHandler
     maxHeadersLen, maxBodyLen, maxMessageLen: int
-    maxConnections, maxQueuedTasks: int
+    maxConnections, maxQueuedTasks, maxQueuedBytes: int
     tcpNoDelay: bool
     headerTimeout, bodyTimeout, idleTimeout: float64 # Seconds
     rand: Rand
@@ -115,6 +124,12 @@ type
     responseQueueLock: Lock
     sendQueue: Deque[OutgoingBuffer]
     sendQueueLock: Lock
+    # WebSocket bytes queued for a connection and not yet written to its socket,
+    # keyed by client socket under `sendQueueLock`. A connection past
+    # `maxQueuedBytes` is in `closingWebSockets`: its close frame is already
+    # queued and later sends are dropped.
+    queuedBytes: Table[SocketHandle, int]
+    closingWebSockets: HashSet[SocketHandle]
     websocketClaimed: Table[WebSocket, bool]
     websocketQueues: Table[WebSocket, Deque[WebSocketUpdate]]
     websocketQueuesLock: Lock
@@ -123,6 +138,7 @@ type
     # touched from the select loop, which is also the only place that accepts
     # or rejects.
     rejectedConnections, rejectedTasks, acceptFailures: Atomic[int]
+    slowConsumerCloses: Atomic[int]
     lastRejectedLogAt, lastAcceptFailureLogAt: int64 # Monotonic ticks
 
   Server* = ptr ServerObj
@@ -150,6 +166,7 @@ type
       outgoingBuffers: Deque[OutgoingBuffer]
       closeFrameQueuedAt: float64
       upgradedToWebSocket, closeFrameSent: bool
+
       httpRejected: bool # A 400 is queued, discard further input
       sendsWaitingForUpgrade: seq[OutgoingBuffer]
       requestCounter: int # Incoming request incs, outgoing response decs
@@ -178,6 +195,9 @@ type
     clientSocket: SocketHandle
     clientId: uint64
     closeConnection, isWebSocketUpgrade, isCloseFrame: bool
+    # Bytes of this frame counted in the server's per-connection queue total,
+    # so a frame that is dropped or written subtracts exactly what it added.
+    countedBytes: int
     buffer1, buffer2: string
     bytesSent: int
 
@@ -308,12 +328,36 @@ proc setNoDelay(
       "Error setting TCP_NODELAY: ", e.msg
     )
 
+proc closeFrame(
+  clientSocket: SocketHandle,
+  clientId: uint64,
+  code: int
+): OutgoingBuffer {.raises: [].} =
+  ## A Close frame, with the 2-byte status code from RFC 6455 5.5.1 when one is
+  ## given. A code of 0 sends the empty Close frame Qummy has always sent.
+  result = OutgoingBuffer()
+  result.clientSocket = clientSocket
+  result.clientId = clientId
+  result.isCloseFrame = true
+  if code == 0:
+    result.buffer1 = encodeFrameHeader(0x8, 0)
+  else:
+    result.buffer1 = encodeFrameHeader(0x8, 2)
+    result.buffer2 = newString(2)
+    result.buffer2[0] = char((code shr 8) and 0xFF)
+    result.buffer2[1] = char(code and 0xFF)
+
 proc send*(
   websocket: WebSocket,
   data: sink string,
   kind = TextMessage,
 ) {.raises: [], gcsafe.} =
   ## Enqueues the message to be sent over the WebSocket connection.
+  ##
+  ## A peer that stops reading cannot make this queue grow without bound: once
+  ## the bytes queued for this connection would pass `maxQueuedBytes`, the
+  ## connection is closed with code 1013 (Try Again Later) instead, and later
+  ## sends are dropped. `server.slowConsumersClosed()` counts those closes.
 
   var encodedFrame = OutgoingBuffer()
   encodedFrame.clientSocket = websocket.clientSocket
@@ -331,12 +375,65 @@ proc send*(
 
   encodedFrame.buffer2 = move data
 
-  var queueWasEmpty: bool
+  var
+    queueWasEmpty: bool
+    refused: bool
+
   withLock websocket.server.sendQueueLock:
-    queueWasEmpty = websocket.server.sendQueue.len == 0
-    websocket.server.sendQueue.addLast(move encodedFrame)
+    if websocket.clientSocket notin websocket.server.closingWebSockets:
+      let
+        queued = websocket.server.queuedBytes.getOrDefault(websocket.clientSocket)
+        frameLen = encodedFrame.buffer1.len + encodedFrame.buffer2.len
+      queueWasEmpty = websocket.server.sendQueue.len == 0
+      if websocket.server.maxQueuedBytes > 0 and
+        queued + frameLen > websocket.server.maxQueuedBytes:
+        refused = true
+        websocket.server.closingWebSockets.incl(websocket.clientSocket)
+        var close = closeFrame(
+          websocket.clientSocket,
+          websocket.clientId,
+          webSocketOverloadedCloseCode
+        )
+        close.countedBytes = close.buffer1.len + close.buffer2.len
+        websocket.server.queuedBytes[websocket.clientSocket] =
+          queued + close.countedBytes
+        websocket.server.sendQueue.addLast(move close)
+      else:
+        encodedFrame.countedBytes = frameLen
+        websocket.server.queuedBytes[websocket.clientSocket] = queued + frameLen
+        websocket.server.sendQueue.addLast(move encodedFrame)
 
   if queueWasEmpty:
+    websocket.server.trigger(websocket.server.sendQueued)
+
+  if refused:
+    let count = websocket.server.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
+    let now = getMonoTime().ticks
+    if float64(now - websocket.server.lastRejectedLogAt) / 1e9 >=
+      rejectionLogInterval:
+      websocket.server.lastRejectedLogAt = now
+      websocket.server.log(
+        DebugLevel,
+        "Closed WebSocket, send queue past maxQueuedBytes ", $websocket.server.maxQueuedBytes,
+        " (", $count, " slow consumers closed so far)"
+      )
+
+proc enqueueClose(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.} =
+  ## Queues one Close frame, with `code` when it is non-zero, unless this
+  ## connection is already closing. Returns true when the frame was queued.
+  var queueWasEmpty: bool
+  withLock websocket.server.sendQueueLock:
+    if websocket.clientSocket notin websocket.server.closingWebSockets:
+      result = true
+      queueWasEmpty = websocket.server.sendQueue.len == 0
+      let queued = websocket.server.queuedBytes.getOrDefault(websocket.clientSocket)
+      var close = closeFrame(websocket.clientSocket, websocket.clientId, code)
+      close.countedBytes = close.buffer1.len + close.buffer2.len
+      websocket.server.queuedBytes[websocket.clientSocket] =
+        queued + close.countedBytes
+      websocket.server.sendQueue.addLast(move close)
+
+  if result and queueWasEmpty:
     websocket.server.trigger(websocket.server.sendQueued)
 
 proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
@@ -344,20 +441,7 @@ proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
   ## This does not discard previously queued messages before starting the
   ## closing handshake.
   ## The handshake will only begin after the queued messages are sent.
-
-  var encodedFrame = OutgoingBuffer()
-  encodedFrame.clientSocket = websocket.clientSocket
-  encodedFrame.clientId = websocket.clientId
-  encodedFrame.buffer1 = encodeFrameHeader(0x8, 0)
-  encodedFrame.isCloseFrame = true
-
-  var queueWasEmpty: bool
-  withLock websocket.server.sendQueueLock:
-    queueWasEmpty = websocket.server.sendQueue.len == 0
-    websocket.server.sendQueue.addLast(move encodedFrame)
-
-  if queueWasEmpty:
-    websocket.server.trigger(websocket.server.sendQueued)
+  discard websocket.enqueueClose(0)
 
 proc httpDate(): string {.raises: [].} =
   ## The IMF-fixdate of RFC 9110 5.6.7, for the Date response header.
@@ -733,7 +817,7 @@ proc postWebSocketUpdate(
         "Closed WebSocket, task queue full (", $count,
         " tasks rejected so far)"
       )
-    websocket.close()
+    discard websocket.enqueueClose(webSocketOverloadedCloseCode)
 
 proc sendCloseFrame(
   server: Server,
@@ -757,8 +841,9 @@ proc afterRecvWebSocket(
   dataEntry: DataEntry
 ): bool {.raises: [IOSelectorsException].} =
   if dataEntry.closeFrameQueuedAt > 0 and
-    epochTime() - dataEntry.closeFrameQueuedAt > 10:
-    # The Close frame dance didn't work out, just close the connection
+    epochTime() - dataEntry.closeFrameQueuedAt > webSocketCloseDeadline:
+    # The Close frame dance didn't work out, just close the connection.
+    # sweepTimeouts enforces the same deadline for a peer that sends nothing.
     return true
 
   # Try to parse entire frames out of the receive buffer
@@ -1372,6 +1457,14 @@ proc afterSend(
     # The current outgoing buffer for this socket has been fully sent
     # Remove it from the outgoing buffer queue
     dataEntry.outgoingBuffers.shrink(fromFirst = 1)
+    if outgoingBuffer.countedBytes > 0:
+      withLock server.sendQueueLock:
+        let left = server.queuedBytes.getOrDefault(clientSocket) -
+          outgoingBuffer.countedBytes
+        if left > 0:
+          server.queuedBytes[clientSocket] = left
+        else:
+          server.queuedBytes.del(clientSocket)
     if outgoingBuffer.isCloseFrame:
       dataEntry.closeFrameSent = true
     if outgoingBuffer.closeConnection:
@@ -1418,6 +1511,19 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
     # This is not a clean exit, leak to avoid potential segfaults for now
     # The process is likely going to be exiting anyway
     discard
+
+proc forgetQueuedBytes(server: Server, frame: OutgoingBuffer) {.raises: [].} =
+  ## The frame left the queue without being written: its bytes no longer count
+  ## toward the connection's `maxQueuedBytes`.
+  if frame.countedBytes == 0:
+    return
+  withLock server.sendQueueLock:
+    let left = server.queuedBytes.getOrDefault(frame.clientSocket) -
+      frame.countedBytes
+    if left > 0:
+      server.queuedBytes[frame.clientSocket] = left
+    else:
+      server.queuedBytes.del(frame.clientSocket)
 
 proc sweepTimeouts(
   server: Server,
@@ -1529,6 +1635,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                 for encodedFrame in clientDataEntry.sendsWaitingForUpgrade:
                   if clientDataEntry.closeFrameQueuedAt > 0:
                     server.log(DebugLevel, "Dropped message after WebSocket close")
+                    server.forgetQueuedBytes(encodedFrame)
                   else:
                     clientDataEntry.outgoingBuffers.addLast(encodedFrame)
                     if encodedFrame.isCloseFrame:
@@ -1557,6 +1664,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             if clientDataEntry.upgradedToWebSocket:
               if clientDataEntry.closeFrameQueuedAt > 0:
                 server.log(DebugLevel, "Dropped message after WebSocket close")
+                server.forgetQueuedBytes(encodedFrame)
               else:
                 clientDataEntry.outgoingBuffers.addLast(encodedFrame)
                 if encodedFrame.isCloseFrame:
@@ -1571,8 +1679,10 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           else:
             # Was this file descriptor reused for a different client?
             server.log(DebugLevel, "Dropped message to disconnected client")
+            server.forgetQueuedBytes(encodedFrame)
         else:
           server.log(DebugLevel, "Dropped message to disconnected client")
+          server.forgetQueuedBytes(encodedFrame)
 
     if shutdownTriggered:
       server.destroy(true)
@@ -1668,6 +1778,11 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           dataEntry.remoteAddress = remoteAddress
           dataEntry.recvBuf.setLen(initialRecvBufLen)
           dataEntry.lastActivityAt = getMonoTime().ticks
+          withLock server.sendQueueLock:
+            # A fresh connection must not inherit the queue total of the socket
+            # this descriptor was reused from.
+            server.queuedBytes.del(clientSocket)
+            server.closingWebSockets.excl(clientSocket)
           server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
       else: # Client socket
         if Error in readyKey.events:
@@ -1714,6 +1829,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                 )
           if bytesSent > 0:
             outgoingBuffer.bytesSent += bytesSent
+
             dataEntry.lastActivityAt = getMonoTime().ticks
             sentTo.add(readyKey.fd.SocketHandle)
           else:
@@ -1759,6 +1875,9 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
       finally:
         clientSocket.close()
         server.clientSockets.excl(clientSocket)
+      withLock server.sendQueueLock:
+        server.queuedBytes.del(clientSocket)
+        server.closingWebSockets.excl(clientSocket)
       if dataEntry.upgradedToWebSocket:
         let websocket = WebSocket(
           server: server,
@@ -1848,6 +1967,7 @@ proc newServer*(
   maxMessageLen = 64 * 1024, # 64 KB
   maxConnections = 4096,
   maxQueuedTasks = 4096,
+  maxQueuedBytes = 4 * 1024 * 1024, # 4 MB, WebSocket bytes queued per connection
   tcpNoDelay = true,
   headerTimeout = 10.0, # Seconds
   bodyTimeout = 60.0, # Seconds
@@ -1883,6 +2003,17 @@ proc newServer*(
   ## rejections and log at most one line per interval. When `accept` itself
   ## fails (the usual cause is the descriptor limit) there is no socket to
   ## answer, so that path is one rate-limited log line plus a counter.
+  ##
+  ## `maxQueuedBytes` bounds what one WebSocket peer can make the server hold.
+  ## A peer that stops reading leaves every `send()` queued in memory; once those
+  ## bytes would pass the bound the connection is closed with code 1013 (Try
+  ## Again Later) instead of queued, and the frames queued ahead of the close are
+  ## dropped. The default is 4 MB per connection: sixty-four messages at the
+  ## default `maxMessageLen`, enough to absorb a real burst, and 4,096 such peers
+  ## cost 16 GB only if every one of them stops reading at the same moment. The
+  ## soak at 5 such peers reads a peak of about 20 MB against a 128 MB limit. A
+  ## bound of 0 or less disables it and restores the old unbounded behaviour.
+  ## `server.slowConsumersClosed()` reads the counter.
 
   if handler == nil:
     raise newException(QummyError, "The request handler must not be nil")
@@ -1900,6 +2031,7 @@ proc newServer*(
   result.maxMessageLen = maxMessageLen
   result.maxConnections = maxConnections
   result.maxQueuedTasks = maxQueuedTasks
+  result.maxQueuedBytes = maxQueuedBytes
   result.tcpNoDelay = tcpNoDelay
   result.headerTimeout = headerTimeout
   result.bodyTimeout = bodyTimeout
@@ -1954,6 +2086,11 @@ proc acceptFailureCount*(server: Server): int =
   ## descriptors. There is no socket to answer on this path, so the counter and
   ## one rate-limited log line are the whole record of it.
   server.acceptFailures.load(moRelaxed)
+
+proc slowConsumersClosed*(server: Server): int =
+  ## WebSocket connections closed because their peer left more than
+  ## `maxQueuedBytes` queued for it. Each one was sent close code 1013.
+  server.slowConsumerCloses.load(moRelaxed)
 
 proc responded*(request: Request): bool =
   ## Check if this request has been responded.

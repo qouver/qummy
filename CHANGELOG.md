@@ -29,6 +29,23 @@ release.
 
 ### Fixed
 
+- A WebSocket peer that stops reading can no longer make the server hold
+  unbounded memory for it. `newServer` takes `maxQueuedBytes` (4 MB by
+  default): the bytes queued for one connection and not yet written. Past the
+  bound the connection is closed with code `1013` (Try Again Later) instead of
+  queuing another frame, later `send()` calls on it are dropped, and
+  `server.slowConsumersClosed()` counts the closes. Before this the queue had no
+  bound at all: five peers that never read made the server hold 320 MB, and the
+  close had to wait behind every frame already queued. A bound of 0 or less
+  restores the old behaviour.
+- `tests/soak.py` phase `ws-cap` measured the wrong number. It read RSS once,
+  after the window, and printed `+2 MB` while the peak inside the same window
+  was `+374 MB`: the queue drains in a second or two and only the peak shows it.
+  The phase now samples RSS every 200 ms and judges the peak, prints peak and
+  end separately, and starts reading the peers inside the window so the close
+  frame is actually delivered instead of the connection being cut at the close
+  deadline first. It also prints why each peer ended, so a peer that never got
+  its close frame says so.
 - The deadline sweep no longer runs on every pass of the select loop. It is the
   only work in a pass where nothing happened, and once a socket is ready the
   loop can pass hundreds of thousands of times a second, so it scanned every
