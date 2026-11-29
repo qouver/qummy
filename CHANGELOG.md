@@ -6,6 +6,14 @@ release.
 
 ## Unreleased
 
+### Added
+
+- A connection that goes silent is now closed: `newServer` takes
+  `headerTimeout` (10 s), `bodyTimeout` (60 s) and `idleTimeout` (10 s), and the
+  select loop sweeps for connections past the deadline of the phase they are
+  in. Before this, 250 silent or half-sent connections held 250 sockets until
+  the client closed them, and a keep-alive socket stayed open indefinitely.
+
 ### Fixed
 
 - The status line keeps the space after the status code when the reason phrase
