@@ -988,7 +988,16 @@ proc afterRecvHttp(
             dataEntry.recvBuf[rightStart + rightLen - 1] in whitespace:
             dec rightLen
 
-          # TODO: Headers must not contain control characters (0-31, 127)
+          # RFC 9112 5.5: a field value carries no control character, and a bare
+          # CR or LF in one is followed by whatever the client puts next
+          for i in rightStart ..< rightStart + rightLen:
+            if (dataEntry.recvBuf[i] < ' ' and dataEntry.recvBuf[i] != '\t') or
+              dataEntry.recvBuf[i] == '\x7F':
+              server.log(
+                DebugLevel,
+                "Dropped connection, control character in header value"
+              )
+              return server.rejectHttp(clientSocket, dataEntry, 400)
 
           dataEntry.requestState.headers.add((
             dataEntry.recvBuf[leftStart ..< leftStart + leftLen],

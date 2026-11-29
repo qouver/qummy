@@ -36,6 +36,13 @@ proc encodeFrameHeader*(
     result.setLen(result.len + 8)
     copyMem(result[result.len - 8].addr, l.addr, 8)
 
+proc hasCtl(s: string): bool =
+  ## True if s holds a control character a field value may not carry. A bare CR
+  ## or LF that reaches the encoder emits a second header line (RFC 9112 5.5).
+  for c in s:
+    if (c < ' ' and c != '\t') or c == '\x7F':
+      return true
+
 proc encodeHeaders*(
   statusCode: int,
   headers: HttpHeaders
@@ -52,6 +59,8 @@ proc encodeHeaders*(
   # Calculate the header buffer len in advance to just do one allocation
   var headersLen = statusLineLen
   for (k, v) in headers:
+    if hasCtl(k) or hasCtl(v):
+      continue # A header field with a CTL is never written, see RFC 9112 5.5
     # k + ": " + v + "\r\n"
     headersLen += k.len + 2 + v.len + 2
   # "\r\n"
@@ -81,6 +90,8 @@ proc encodeHeaders*(
   pos += 2
 
   for (k, v) in headers:
+    if hasCtl(k) or hasCtl(v):
+      continue # Dropped for the same reason its length was not counted
     copyMem(
       result[pos].addr,
       k.cstring,
