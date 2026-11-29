@@ -341,6 +341,24 @@ proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
   if queueWasEmpty:
     websocket.server.trigger(websocket.server.sendQueued)
 
+proc httpDate(): string {.raises: [].} =
+  ## The IMF-fixdate of RFC 9110 5.6.7, for the Date response header.
+  const
+    weekDays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    months = [
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    ]
+  let dt = now().utc
+
+  proc pad2(value: int): string =
+    (if value < 10: "0" else: "") & $value
+
+  weekDays[(ord(dt.weekday) + 1) mod 7] & ", " &
+    pad2(dt.monthday) & " " & months[ord(dt.month) - 1] & " " &
+    $dt.year & " " &
+    pad2(dt.hour) & ":" & pad2(dt.minute) & ":" & pad2(dt.second) & " GMT"
+
 proc respond*(
   request: Request,
   statusCode: int,
@@ -379,6 +397,12 @@ proc respond*(
     headers["Connection"] = "close"
   elif request.httpVersion == Http10:
     headers["Connection"] = "keep-alive"
+
+  # RFC 9110 6.6.1: an origin server with a clock sends Date on 2xx, 3xx and
+  # 4xx responses. 1xx and 5xx are the two exceptions, and a Date the caller
+  # set always wins.
+  if "Date" notin headers and statusCode >= 200 and statusCode < 500:
+    headers["Date"] = httpDate()
 
   # If the body is big enough to justify compressing and not already compressed
   if body.len > 860 and "Content-Encoding" notin headers:

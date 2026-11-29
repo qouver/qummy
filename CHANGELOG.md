@@ -11,6 +11,9 @@ release.
 - The status line keeps the space after the status code when the reason phrase
   is empty, as RFC 9112 4 requires. A Nim client reading `response.status` now
   sees `"200 "` rather than `"200"`.
+- Responses with a 2xx, 3xx or 4xx status carry a `Date` header, as RFC 9110
+  6.6.1 requires from an origin server with a clock. A `Date` the caller set is
+  kept, not duplicated. 1xx and 5xx responses still carry none.
 
 ### Changed
 
