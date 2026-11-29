@@ -46,6 +46,26 @@ release.
   frame is actually delivered instead of the connection being cut at the close
   deadline first. It also prints why each peer ended, so a peer that never got
   its close frame says so.
+- A WebSocket closed because the worker task queue is full now reaches the
+  application, and its close dance is timed. `postWebSocketUpdate` deleted the
+  connection's queue entry and then queued a close frame, so the teardown that
+  followed posted Error and Close through a table entry that no longer existed
+  and returned early: the client received the frame, `onClose` and `onError`
+  never fired, and with `closeFrameQueuedAt` only checked on a Read event the
+  peer held its `maxConnections` slot with no timer. The entry is now kept so a
+  worker can deliver the terminal Error/Close, the events that cannot be posted
+  are retried by the select loop as soon as a worker slot frees, and the sweep
+  closes a connection whose Close frame went out more than 10 s ago with no
+  answer from the peer. That clock starts when the frame goes out, except for a
+  protective close (send queue past `maxQueuedBytes`): its frame can sit behind
+  the bytes the peer never reads and never go out at all, so its deadline starts
+  when the frame was queued, and the connection counts as a pending close dance
+  from that point, so the sweep keeps running even with all three inactivity
+  timeouts off. `tests/test_websocket_never_reads.nim` asserts it: a peer with a
+  1 KB receive buffer upgrades, reads nothing, and still gets exactly one
+  `onClose` inside the deadline before a fresh connection is served. That close
+  frame carries code `1013` too, so a queue-full close and a send-queue close
+  look the same on the wire. The existing `close()` frame (code 0) is unchanged.
 - The deadline sweep no longer runs on every pass of the select loop. It is the
   only work in a pass where nothing happened, and once a socket is ready the
   loop can pass hundreds of thousands of times a second, so it scanned every

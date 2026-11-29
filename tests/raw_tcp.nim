@@ -10,7 +10,7 @@ when defined(windows):
 elif defined(posix):
   import posix
 
-proc openTcpSocket*(port: Port): SocketHandle =
+proc openTcpSocket*(port: Port, receiveBufferBytes = 0): SocketHandle =
   result = createNativeSocket(
     Domain.AF_INET,
     SockType.SOCK_STREAM,
@@ -19,6 +19,12 @@ proc openTcpSocket*(port: Port): SocketHandle =
   )
   if result == osInvalidSocket:
     raiseOSError(osLastError())
+
+  when defined(posix):
+    # Set before connect: a small window is what makes a peer that never reads
+    # keep the server's frames in its own queue.
+    if receiveBufferBytes > 0:
+      result.setSockOptInt(SOL_SOCKET, SO_RCVBUF, receiveBufferBytes)
 
   let ai = getAddrInfo(
     "localhost",
