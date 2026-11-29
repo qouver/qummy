@@ -27,6 +27,24 @@ jobs:
         nim-version: ['2.2.6', '2.4.2']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Scan the tree for secrets (gitleaks)
+        # Once per pull request, not per matrix leg: this scans files, not the
+        # compiler. The binary is pinned by version and verified against the
+        # SHA-256 published with that release. `.gitleaksignore` holds
+        # fingerprints, never whole paths, so a new finding in the same file
+        # still fails the job.
+        if: matrix.nim-version == '2.2.6'
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_LINUX_X64_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "/tmp/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "${GITLEAKS_LINUX_X64_SHA256}  /tmp/$archive" | sha256sum -c -
+          tar -xzf "/tmp/$archive" -C /tmp gitleaks
+          /tmp/gitleaks dir . --redact --exit-code 1
       - name: Lint the PR title (conventional commits)
         # Once per pull request, not on every matrix leg. The title arrives as
         # an env var: an untrusted title must never reach the shell body. The
@@ -67,17 +85,18 @@ jobs:
           "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
           "whisky@0.1.3" "jsony@1.1.6"
       - name: Run every test in tests/
+        # `nimble test`, not a list of filenames: a new tests/test_*.nim is
+        # discovered without editing this workflow. The compile flags shared by
+        # every test live in tests/config.nims, so this is the same compile a
+        # developer gets locally.
+        run: nimble test
+      - name: Run the fuzzers
+        # Compile and execute only: these two have no pass/fail verdict, and
+        # `nimble test` does not pick them up.
         run: |
           set -euo pipefail
-          for test in \
-            test test_http test_http2 test_websockets test_routers \
-            test_multipart test_requestsmuggling test_sleep test_overlappingrecv
-          do
-            echo "== tests/$test.nim"
-            nim c -r -d:useMalloc "tests/$test.nim"
-          done
-          echo "== tests/fuzz_recv.nim"
-          nim c -r -d:useMalloc -d:qummyNoWorkers tests/fuzz_recv.nim
+          nim c -r -d:qummyNoWorkers tests/fuzz_recv.nim
+          nim c -r -d:qummyNoWorkers tests/fuzz_multipart.nim
 
   asan:
     name: asan (overlapping receive buffer)

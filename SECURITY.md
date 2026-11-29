@@ -61,10 +61,19 @@ Mummy without Qummy installed.
 ## For maintainers
 
 - The repository is public. Never commit a secret, token, `.env` file or
-  connection string, and never put one in a workflow. Secret scanning and push
-  protection are enabled; a leak is public the moment it is pushed.
-- `master` requires the full check set and rejects force-pushes. Tags under
-  `0.*` are protected against deletion and force-move.
+  connection string, and never put one in a workflow. Provider-pattern secret
+  scanning and push protection are enabled by GitHub; generic patterns and
+  validity checks are a paid GitHub feature this organization does not have, so
+  the `test` job runs gitleaks over the tree instead. A leak is public the
+  moment it is pushed. `.gitleaksignore` carries fingerprints of known test
+  fixtures, never a whole file.
+- `master` requires the full check set and rejects force-pushes and deletion.
+  Protection is checks-only: zero required reviews, and there is no
+  `CODEOWNERS` file, so a change under `.github/workflows/` merges on the five
+  checks alone. That is the accurate description of a one-maintainer
+  repository, and it is why the workflow files are reviewed by reading the diff
+  rather than by a review rule that cannot be satisfied. Tags under `0.*` are
+  protected against deletion and force-move.
 - Every action in `.github/workflows` is pinned to a commit SHA, and the
   release workflow keeps write permission on the `publish` job only.
 - Do not change [LICENSE](LICENSE). It is Mummy's MIT notice under Ryan

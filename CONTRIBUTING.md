@@ -38,12 +38,16 @@ packages `whisky` and `jsony` from the `taskRequires "test"` lines in
 never pulls them in. Check that with `nimble dump`: `requires` must list only
 Nim, `zippy`, `webby` and `crunchy`.
 
-`nimble test` skips `tests/fuzz_recv.nim`, which is not a pass/fail test. CI
-runs it separately:
+`nimble test` skips `tests/fuzz_recv.nim` and `tests/fuzz_multipart.nim`, which
+are not pass/fail tests. CI runs both separately:
 
 ```
-nim c -r -d:useMalloc -d:qummyNoWorkers tests/fuzz_recv.nim
+nim c -r -d:qummyNoWorkers tests/fuzz_recv.nim
+nim c -r -d:qummyNoWorkers tests/fuzz_multipart.nim
 ```
+
+Compile flags shared by every test live in `tests/config.nims`, which is why
+`nimble test` and the sanitizer builds below agree on the allocator.
 
 The receive-buffer regression needs AddressSanitizer, and the mutation gate
 reverts each of the four `moveMem` shifts to `copyMem` and requires the
