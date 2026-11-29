@@ -26,19 +26,24 @@ one without changing the workflows in the same pull request.
 
 ## Running the tests
 
-Compile and run each test file, the way CI does:
+One command, from the repository root:
 
 ```
-for t in test test_http test_http2 test_websockets test_routers test_multipart \
-         test_requestsmuggling test_sleep test_overlappingrecv; do
-  nim c -r -d:useMalloc "tests/$t.nim"
-done
+nimble test
+```
+
+It compiles and runs every `tests/test*.nim` file, and installs the test-only
+packages `whisky` and `jsony` from the `taskRequires "test"` lines in
+`qummy.nimble`. They stay out of the library's `requires`, so installing Qummy
+never pulls them in. Check that with `nimble dump`: `requires` must list only
+Nim, `zippy`, `webby` and `crunchy`.
+
+`nimble test` skips `tests/fuzz_recv.nim`, which is not a pass/fail test. CI
+runs it separately:
+
+```
 nim c -r -d:useMalloc -d:qummyNoWorkers tests/fuzz_recv.nim
 ```
-
-`nimble test` builds the same files but adds `--noNimblePath`, which hides the
-test-only packages `whisky` and `jsony` (not declared in `qummy.nimble`), so
-those two builds fail. Use the loop.
 
 The receive-buffer regression needs AddressSanitizer, and the mutation gate
 reverts each of the four `moveMem` shifts to `copyMem` and requires the
