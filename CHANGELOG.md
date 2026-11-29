@@ -4,6 +4,16 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## Unreleased
+
+### Changed
+
+- `Transfer-Encoding` is read as a coding list. A request whose only coding is
+  not `chunked` (an unknown coding such as `gzip`, or `chunked` that is not
+  final) now gets 400 and a closed connection instead of being framed as
+  identity: that is the RFC-permitted answer for a coding we never decoded, but
+  it is a visible behaviour change for a client that sent one.
+
 ## 0.6.1 - 2026-11-28
 
 Documentation only. No source or test change from 0.6.0.

@@ -133,6 +133,7 @@ type
       outgoingBuffers: Deque[OutgoingBuffer]
       closeFrameQueuedAt: float64
       upgradedToWebSocket, closeFrameSent: bool
+      httpRejected: bool # A 400 is queued, discard further input
       sendsWaitingForUpgrade: seq[OutgoingBuffer]
       requestCounter: int # Incoming request incs, outgoing response decs
 
@@ -212,6 +213,35 @@ proc headerContainsToken(headers: var HttpHeaders, key, token: string): bool =
           if matches:
             return true
         first = comma + 1
+
+proc transferEncodingIsChunkedOnly(value: string): bool =
+  ## True only for a Transfer-Encoding value whose coding list is exactly
+  ## `chunked`. Qummy decodes no other transfer coding, so a list that names one
+  ## (including `gzip, chunked`) cannot be framed and must not be read as
+  ## identity framing. See RFC 9112 6.1.
+  var
+    first = 0
+    codings = 0
+  while first < value.len:
+    var comma = value.find(',', start = first)
+    if comma == -1:
+      comma = value.len
+    var
+      start = first
+      len = comma - start
+    while len > 0 and value[start] in whitespace:
+      inc start
+      dec len
+    while len > 0 and value[start + len - 1] in whitespace:
+      dec len
+    if len != 7:
+      return false # Not `chunked`, or empty because of a stray comma
+    for i in 0 ..< len:
+      if toLowerAscii(value[start + i]) != "chunked"[i]:
+        return false
+    inc codings
+    first = comma + 1
+  result = codings == 1
 
 proc registerHandle2(
   selector: Selector[DataEntry],
@@ -408,6 +438,38 @@ proc respond*(
 
   if queueWasEmpty:
     request.server.trigger(request.server.responseQueued)
+
+proc rejectHttp(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  statusCode: int
+): bool {.raises: [].} =
+  ## Answers with statusCode and a `Connection: close`, for a request that is
+  ## rejected while parsing and so has no Request to respond() from. Further
+  ## bytes on the connection are discarded. Returns false: the connection is
+  ## closed by the select loop once the response has been sent.
+  var headers: HttpHeaders
+  headers["Content-Length"] = "0"
+  headers["Connection"] = "close"
+
+  var encodedResponse = OutgoingBuffer()
+  encodedResponse.clientSocket = clientSocket
+  encodedResponse.clientId = dataEntry.clientId
+  encodedResponse.closeConnection = true
+  encodedResponse.buffer1 = encodeHeaders(statusCode, headers)
+
+  dataEntry.httpRejected = true
+  dataEntry.requestState = IncomingRequestState()
+  dataEntry.bytesReceived = 0
+
+  var queueWasEmpty: bool
+  withLock server.responseQueueLock:
+    queueWasEmpty = server.responseQueue.len == 0
+    server.responseQueue.addLast(move encodedResponse)
+
+  if queueWasEmpty:
+    server.trigger(server.responseQueued)
 
 proc upgradeToWebSocket*(
   request: Request
@@ -780,6 +842,12 @@ proc afterRecvHttp(
   clientSocket: SocketHandle,
   dataEntry: DataEntry
 ): bool {.raises: [].} =
+  if dataEntry.httpRejected:
+    # The 400 is queued; anything else this client sends is dropped until the
+    # response is sent and the connection is closed.
+    dataEntry.bytesReceived = 0
+    return false
+
   # We do not expect pipelined requests so log if any new data is received
   # while a request is outstanding
   if dataEntry.requestCounter > 0 and
@@ -920,11 +988,6 @@ proc afterRecvHttp(
       lineStart = lineEnd + 2
       inc lineNum
 
-    dataEntry.requestState.chunked =
-      dataEntry.requestState.headers.headerContainsToken(
-        "Transfer-Encoding", "chunked"
-      )
-
     var foundContentLength, foundTransferEncoding: bool
     for (k, v) in dataEntry.requestState.headers:
       if cmpIgnoreCase(k, "Content-Length") == 0:
@@ -932,9 +995,6 @@ proc afterRecvHttp(
           # This is a second Content-Length header, not valid
           return true # Close the connection
         foundContentLength = true
-        if dataEntry.requestState.chunked:
-          # Found both Transfer-Encoding: chunked and Content-Length headers
-          return true # Close the connection
         try:
           dataEntry.requestState.contentLength = strictParseInt(v)
         except Exception as e:
@@ -944,6 +1004,19 @@ proc afterRecvHttp(
           # This is a second Transfer-Encoding header, not valid
           return true # Close the connection
         foundTransferEncoding = true
+        if not transferEncodingIsChunkedOnly(v):
+          # RFC 9112 6.1: reading a coding we do not decode as identity framing
+          # is what lets the bytes behind the body be served as a second request
+          server.log(
+            DebugLevel,
+            "Dropped connection, unsupported Transfer-Encoding: ", v
+          )
+          return server.rejectHttp(clientSocket, dataEntry, 400)
+        dataEntry.requestState.chunked = true
+
+    if foundContentLength and foundTransferEncoding:
+      # Found both Transfer-Encoding and Content-Length headers
+      return true # Close the connection
 
     if dataEntry.requestState.contentLength < 0:
       return true # Invalid Content-Length, close the connection
