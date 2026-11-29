@@ -957,6 +957,16 @@ proc afterRecvHttp(
           var line = dataEntry.recvBuf[lineStart ..< lineStart + lineLen]
           dataEntry.requestState.headers.add((move line, ""))
         else:
+          if splitAt > lineStart and
+            dataEntry.recvBuf[splitAt - 1] in whitespace:
+            # RFC 9112 5.1: a field name may not be followed by whitespace
+            # before the colon
+            server.log(
+              DebugLevel,
+              "Dropped connection, whitespace before header colon"
+            )
+            return server.rejectHttp(clientSocket, dataEntry, 400)
+
           var
             leftStart = lineStart
             leftLen = splitAt - leftStart
