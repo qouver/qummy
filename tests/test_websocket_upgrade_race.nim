@@ -106,3 +106,4 @@ server = newServer(handler, noHandler)
 createThread(requesterThread, requesterProc)
 
 server.serve(port)
+joinThread(requesterThread)

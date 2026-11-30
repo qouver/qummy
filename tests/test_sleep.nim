@@ -32,3 +32,4 @@ doAssert doneCounter.exchange(0, moRelaxed) == 0
 
 echo "Done, shut down the server"
 server.close()
+joinThread(serverThread)

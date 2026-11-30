@@ -47,3 +47,4 @@ proc requesterProc() =
 createThread(requesterThread, requesterProc)
 
 server.serve(port)
+joinThread(requesterThread)

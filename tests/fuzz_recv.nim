@@ -3,7 +3,6 @@ when not defined(qummyNoWorkers):
 
 include qummy
 
-import std/random
 randomize()
 
 const iterations = 1000

@@ -9,7 +9,7 @@
 ## block in the middle of a body.
 
 import qummy, ./raw_tcp
-import std/[monotimes, nativesockets, os, strutils]
+import std/[monotimes, nativesockets, strutils]
 when defined(posix):
   import std/posix
 
@@ -96,3 +96,6 @@ block: # A body larger than one send() arrives whole, on every connection.
   doAssert ok == connections, $ok & "/" & $connections & " full bodies"
   echo "  same-pass write: " & $connections & "/" & $connections &
     " connections read all " & $bodyBytes & " bytes"
+
+server.close()
+joinThread(serveThread)

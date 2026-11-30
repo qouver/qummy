@@ -57,3 +57,4 @@ createThread(waitingThread, waitProc)
 
 # Start the server
 server.serve(Port(8081))
+joinThread(waitingThread)

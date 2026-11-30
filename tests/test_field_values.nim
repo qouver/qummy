@@ -61,3 +61,4 @@ block:
 createThread(requesterThread, requesterProc)
 
 server.serve(port)
+joinThread(requesterThread)
