@@ -160,9 +160,47 @@ proc requesterProc() =
     finally:
       socket.close()
 
+  block:
+    # AUD-SEC-14: RFC 9112 7.1.1 permits BWS strictly before `;`, while bare
+    # trailing whitespace without `;` remains rejected above.
+    let response = post("5 ;ext=1\r\nhello\r\n0\t;last\r\n\r\n")
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert bodyOf(response) == "hello", repr(response)
+    echo "  BWS before ';' in chunk-ext: 200, body intact"
+
+  block:
+    # Guard: BWS with no chunk-size before `;` is still rejected.
+    let response = post(" ;ext=1\r\n0\r\n\r\n")
+    doAssert response.len == 0, repr(response)
+    echo "  BWS without chunk-size before ';': closed with no response (guard)"
+
+  block:
+    # AUD-SEC-14: RFC 9110 8.6 Content-Length accepts leading zeros (1*DIGIT),
+    # and rejects negative or signed values.
+    let ok05 = exchange(port,
+      "POST /x HTTP/1.1\r\nHost: l\r\nContent-Length: 05\r\nConnection: close\r\n\r\nhello"
+    )
+    doAssert ok05.startsWith("HTTP/1.1 200"), repr(ok05)
+    doAssert bodyOf(ok05) == "hello", repr(ok05)
+
+    let ok00 = exchange(port,
+      "POST /x HTTP/1.1\r\nHost: l\r\nContent-Length: 00\r\nConnection: close\r\n\r\n"
+    )
+    doAssert ok00.startsWith("HTTP/1.1 200"), repr(ok00)
+    doAssert bodyOf(ok00) == "", repr(ok00)
+
+    for badCl in ["-5", "0-5", "+5", "05a"]:
+      let bad = exchange(port,
+        "POST /x HTTP/1.1\r\nHost: l\r\nContent-Length: " & badCl &
+        "\r\nConnection: close\r\n\r\n"
+      )
+      doAssert bad.len == 0, badCl & ": " & repr(bad)
+    echo "  Content-Length leading zeros accepted; signed/non-digit rejected"
+
   echo "Done, shut down the server"
   server.close()
 
 createThread(requesterThread, requesterProc)
 
 server.serve(port)
+joinThread(requesterThread)

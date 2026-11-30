@@ -64,9 +64,29 @@ proc requesterProc() =
     doAssert bodyOf(response) == "hello", bodyOf(response)
     echo "  plain chunked body: 200, body intact"
 
+  block:
+    let response = post("5 ;ext=1\r\nhello\r\n0\t ;last\r\n\r\n")
+    doAssert response.startsWith("HTTP/1.1 200"), response.splitLines()[0]
+    doAssert bodyOf(response) == "hello", bodyOf(response)
+    echo "  chunk extension with BWS before ';': 200, body intact"
+
+  block:
+    let response = exchange(port,
+      "POST / HTTP/1.1\r\n" &
+      "Host: localhost\r\n" &
+      "Content-Length: 05\r\n" &
+      "Connection: close\r\n" &
+      "\r\n" &
+      "hello"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"), response.splitLines()[0]
+    doAssert bodyOf(response) == "hello", bodyOf(response)
+    echo "  Content-Length with leading zero (05): 200, body intact"
+
   echo "Done, shut down the server"
   server.close()
 
 createThread(requesterThread, requesterProc)
 
 server.serve(port)
+joinThread(requesterThread)

@@ -2142,8 +2142,17 @@ proc parseRequests(
           # This is a second Content-Length header, not valid
           return prClose # Close the connection
         foundContentLength = true
+        # RFC 9110 8.6: Content-Length is 1*DIGIT (non-negative, leading zeros legal).
+        if v.len == 0 or v[0] == '-':
+          return prClose
+        var clStart = 0
+        while clStart < v.len - 1 and v[clStart] == '0':
+          inc clStart
+        if v[clStart] notin {'0'..'9'}:
+          return prClose
         try:
-          dataEntry.requestState.contentLength = strictParseInt(v)
+          dataEntry.requestState.contentLength =
+            strictParseInt(v.toOpenArray(clStart, v.len - 1))
         except ValueError:
           # strictParseInt raises ValueError only; a Defect here is our bug and
           # must surface rather than be answered with a closed connection.
@@ -2284,7 +2293,11 @@ proc parseRequests(
 
       # After we know we've seen the end of the chunk length, parse it
       var sizeEnd = dataEntry.recvBuf.find(';', 0, chunkLenEnd - 1)
-      if sizeEnd < 0:
+      if sizeEnd >= 0:
+        # RFC 9112 7.1.1: chunk-ext allows BWS (SP / HTAB) strictly before `;`.
+        while sizeEnd > 0 and dataEntry.recvBuf[sizeEnd - 1] in whitespace:
+          dec sizeEnd
+      else:
         sizeEnd = chunkLenEnd
       if sizeEnd == 0:
         return prClose # No chunk size before the extension, close the connection
