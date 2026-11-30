@@ -138,6 +138,7 @@ Method, workloads and how to read the rows: [docs/benchmarks.md](docs/benchmarks
 | Document | Contents |
 | --- | --- |
 | [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, workloads, caveats |
+| [docs/upstream-sync.md](docs/upstream-sync.md) | syncing from upstream Mummy, and the sync log |
 | [MIGRATING.md](MIGRATING.md) | moving a project from Mummy to Qummy |
 | [CHANGELOG.md](CHANGELOG.md) | release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, sending a change |
