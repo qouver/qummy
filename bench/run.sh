@@ -11,6 +11,10 @@
 # moment. Do not compare them with measurements from other hardware.
 set -eu
 
+# bash prints 0m10.030s and dash 10.03; the parser below accepts both.
+TIMEFORMAT='real %R user %U sys %S'
+export TIMEFORMAT
+
 WRK_ARGS=${WRK_ARGS:-"-t10 -c100 -d10s"}
 WRK_RUNS=${WRK_RUNS:-3}
 PORT=${PORT:-8080}
@@ -22,6 +26,7 @@ BIN=${TMPDIR:-/tmp}/qummy-bench-$$
 TABLE=$BIN/table.md
 RAW=$BIN/raw.txt
 SKIPPED=$BIN/skipped.md
+CPU=$BIN/cpu.txt
 SERVER_PID=
 LOG=
 
@@ -56,6 +61,44 @@ mkdir -p "$BIN" "$ROOT/bench/results"
 : > "$TABLE"
 : > "$RAW"
 : > "$SKIPPED"
+: > "$CPU"
+
+# cpu_seconds <pid>: CPU time this process has used so far, in seconds. Both
+# `ps` formats are handled: macOS "0:01.34" and Linux "00:00:01".
+cpu_seconds() {
+  ps -o time= -p "$1" 2>/dev/null | awk '
+    NF {
+      gsub(/[ \t]/, "")
+      n = split($0, days, "-")
+      n = split(days[n], parts, ":")
+      sec = 0
+      for (i = 1; i <= n; i++) sec = sec * 60 + parts[i]
+      printf "%.2f", sec
+      exit
+    }
+    END { if (!NF) printf "0" }'
+}
+
+# seconds <real|user|sys> <timefile>: one figure out of `time`'s output.
+# Handles both shapes this script meets: dash's three lines, each "real 10.03",
+# and bash's TIMEFORMAT, one line "real 1.008 user 0.001 sys 0.002". The value
+# is scanned by field name, never by position, so the shape does not matter.
+seconds() {
+  awk -v key="$1" '
+    function toSec(v,  parts, n, i, sec) {
+      sub(/s$/, "", v)
+      n = split(v, parts, "m")
+      sec = 0
+      for (i = 1; i <= n; i++) sec = sec * 60 + parts[i]
+      return sec
+    }
+    {
+      for (i = 1; i < NF; i++) {
+        if ($i == key) { value = $(i + 1); break }
+      }
+    }
+    END { if (value != "") printf "%.2f", toSec(value); else printf "0" }' "$2"
+}
 
 port_open() {
   if command -v nc >/dev/null 2>&1; then
@@ -117,12 +160,28 @@ measure() {
   runs=
   run=1
   while [ "$run" -le "$WRK_RUNS" ]; do
-    raw=$(wrk $WRK_ARGS "http://127.0.0.1:$PORT/") || {
+    srv_cpu_before=$(cpu_seconds "$SERVER_PID")
+    if ! { time wrk $WRK_ARGS "http://127.0.0.1:$PORT/" >"$BIN/wrk.out" 2>&1; } 2>"$BIN/time.txt"; then
       stop_server
       die "wrk failed against $label"
-    }
+    fi
+    srv_cpu_after=$(cpu_seconds "$SERVER_PID")
+    raw=$(cat "$BIN/wrk.out")
+    real=$(seconds real "$BIN/time.txt")
+    wrk_cpu=$(awk -v u="$(seconds user "$BIN/time.txt")" \
+                  -v s="$(seconds sys "$BIN/time.txt")" \
+                  'BEGIN { printf "%.2f", u + s }')
+    srv_cpu=$(awk -v a="$srv_cpu_before" -v b="$srv_cpu_after" \
+                  'BEGIN { printf "%.2f", b - a }')
     rps=$(printf '%s\n' "$raw" | awk '/Requests\/sec:/ {print $2}')
     [ -n "$rps" ] || { stop_server; die "wrk printed no Requests/sec for $label"; }
+    # wrk prints this line only when at least one counter is non-zero, so an
+    # absent line means a clean run and is recorded as such, not as a blank.
+    sock=$(printf '%s\n' "$raw" | awk '/Socket errors:/ { sub(/^[ \t]+/, ""); print; exit }')
+    [ -n "$sock" ] || sock="none"
+    printf '%s|%s|%s|%s|%s|%s|%s\n' \
+      "$label" "$workload" "$srv_cpu" "$real" "$wrk_cpu" "$sock" "$rps" \
+      >> "$CPU"
     runs="$runs $rps"
     printf '\n=== %s run %s/%s ===\n%s\n' "$label" "$run" "$WRK_RUNS" "$raw" >> "$RAW"
     run=$((run+1))
@@ -148,13 +207,19 @@ build_nim() {
   name=$2
   mm=$3
   threads=$4
-  # The sleep10 harness lives in tests/, whose config.nims defines useMalloc
-  # for every file compiled there. httpbeast 0.4.1 dies with SIGSEGV at startup
-  # under that flag, so each benchmark build opts out; the tests, `nimble test`
-  # and the CI sanitizer jobs keep their own -d:useMalloc.
+  workload=$5
+  # `-d:sleep10` is the only difference between the two workloads for a given
+  # server: one source, built twice. Nothing else in the build changes.
+  define=
+  if [ "$workload" = sleep10 ]; then
+    define="-d:sleep10"
+  fi
+  # httpbeast 0.4.1 dies with SIGSEGV at startup under -d:useMalloc, so every
+  # benchmark build opts out explicitly. The tests, `nimble test` and the CI
+  # sanitizer jobs keep their own -d:useMalloc from tests/config.nims.
   # shellcheck disable=SC2086
-  nim c --hints:off -d:release --undef:useMalloc --mm:"$mm" --threads:"$threads" \
-    -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
+  nim c --hints:off -d:release $define --undef:useMalloc --mm:"$mm" \
+    --threads:"$threads" -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
 }
 
 # --- workloads -------------------------------------------------------------
@@ -166,9 +231,11 @@ build_nim() {
 
 run_workload() {
   workload=$1
-  dir=$2
+  dir=$ROOT/bench/servers
   echo "bench: workload $workload from $dir" >&2
 
+  # One source per server, built once per workload; the table label keeps the
+  # historical `wrk_` name for the sleep10 rows so old tables still line up.
   for spec in "qummy:orc:on" "asynchttpserver:orc:off" "httpbeast:orc:on" \
               "jester:orc:off" "prologue:orc:off"
   do
@@ -176,17 +243,14 @@ run_workload() {
     rest=${spec#*:}
     mm=${rest%%:*}
     threads=${rest#*:}
+    src=$dir/srv_$name.nim
+    bin=${workload}_$name
     if [ "$workload" = sleep10 ]; then
-      src=$ROOT/tests/wrk_$name.nim
-      bin=wrk_$name
       label="wrk_$name"
     else
-      # srv_ prefix so the file does not shadow src/qummy.nim on the search path.
-      src=$dir/srv_$name.nim
-      bin=${workload}_$name
       label="$name"
     fi
-    if ! build_nim "$src" "$bin" "$mm" "$threads"; then
+    if ! build_nim "$src" "$bin" "$mm" "$threads" "$workload"; then
       skip "$label ($workload)" "build failed on this machine"
       continue
     fi
@@ -194,24 +258,30 @@ run_workload() {
     measure "$label ($workload)" "$BIN/$bin"
   done
 
+  if [ "$workload" = sleep10 ]; then
+    sleep_env=10
+  else
+    sleep_env=
+  fi
+
   if command -v go >/dev/null 2>&1 &&
-     (cd "$ROOT" && go build -o "$BIN/go_$workload" "$dir/wrk_go.go") >>"$BIN/build.log" 2>&1; then
+     (cd "$ROOT" && go build -o "$BIN/go_$workload" "$dir/bench_go.go") >>"$BIN/build.log" 2>&1; then
     LOG=$BIN/go_$workload.log
-    measure "go ($workload)" "$BIN/go_$workload"
+    BENCH_SLEEP_MS="$sleep_env" measure "go ($workload)" "$BIN/go_$workload"
   else
     skip "go ($workload)" "no working go toolchain here"
   fi
 
   if command -v node >/dev/null 2>&1; then
     LOG=$BIN/node_$workload.log
-    measure "node ($workload)" node "$dir/wrk_node.js"
+    BENCH_SLEEP_MS="$sleep_env" measure "node ($workload)" node "$dir/bench_node.js"
   else
     skip "node ($workload)" "no node here"
   fi
 }
 
-run_workload sleep10 "$ROOT/tests"
-run_workload plain "$ROOT/bench/servers"
+run_workload sleep10
+run_workload plain
 
 # --- record the machine, then the table -----------------------------------
 
@@ -272,6 +342,47 @@ tree=clean
     echo "| --- | --- |"
     cat "$SKIPPED"
   fi
+  if [ -s "$CPU" ]; then
+    echo
+    echo "## CPU, per server and per client"
+    echo
+    echo "Both sides of the same run, as a percentage of one core. The server"
+    echo "figure is the process's CPU time across the wrk run divided by that"
+    echo "run's wall time; the wrk figure is user+sys out of \`time\`. A client"
+    echo "above 100% used more than one core, which on this machine means it was"
+    echo "measuring partly itself."
+    echo
+    echo "| Server | Workload | Server cpu | wrk cpu |"
+    echo "| --- | --- | --- | --- |"
+    awk -F'|' '
+      {
+        server[$1] += $3
+        client[$1] += $5
+        real[$1] += $4
+      }
+      END {
+        for (key in server) {
+          printf "| %s | %.0f%% | %.0f%% |\n",
+            key,
+            (real[key] > 0 ? 100.0 * server[key] / real[key] : 0),
+            (real[key] > 0 ? 100.0 * client[key] / real[key] : 0)
+        }
+      }' "$CPU" | sort
+
+    echo
+    echo "## wrk socket errors"
+    echo
+    echo "\`none\` means wrk printed no error line at all. Read errors are connections"
+    echo "the client could not keep up with, not a server defect; see"
+    echo "\`docs/benchmarks.md\` for the ceiling. A run with a large read-error"
+    echo "count is a client-limited number and is published next to the others"
+    echo "rather than dropped."
+    echo
+    echo '```'
+    awk -F'|' '{ printf "%s: %s at %s req/s\n", $1, $6, $7 }' "$CPU"
+    echo '```'
+  fi
+
   echo
   echo "## Raw wrk output"
   echo

@@ -253,6 +253,9 @@ type
     websocketsDropped: Atomic[int]
     eventBytesDropped: Atomic[int]
     lastRejectedLogAt, lastAcceptFailureLogAt: int64 # Monotonic ticks
+    # Set by the first log handler that raises, read by every worker. An atomic
+    # and not a plain bool because workers and the select loop both log.
+    logHandlerFailed: Atomic[bool]
     maxAwaitingDispatch: int
     maxQueuedEventBytes: int
     lastDroppedLogAt, lastEventDropLogAt: int64 # Monotonic ticks
@@ -355,13 +358,28 @@ proc `$`*(request: Request): string {.gcsafe.} =
 proc `$`*(websocket: WebSocket): string =
   "WebSocket " & $cast[uint](hash(websocket))
 
-proc log(server: Server, level: LogLevel, args: varargs[string]) =
+proc log(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].} =
   if server.logHandler == nil:
     return
   try:
     server.logHandler(level, args)
   except Exception as e:
-    discard # ???
+    # `Exception`, not `CatchableError`: the logging path must not take the
+    # server down, so a Defect raised inside a caller's handler is caught here
+    # too. A handler that raises used to lose every line it would have written
+    # with no signal at all. The first failure is reported once on stderr; the
+    # later ones stay quiet because retrying the handler per line would let a
+    # caller's bug fill stderr. The handler is not retried and its signature is
+    # unchanged: the next line calls it again, and a handler that stops raising
+    # simply logs normally.
+    if not server.logHandlerFailed.exchange(true):
+      try:
+        stderr.writeLine(
+          "Qummy: the log handler raised " & $e.name & ": " & e.msg &
+          "; further failures of this handler are not reported"
+        )
+      except Exception:
+        discard # stderr itself is gone; there is nowhere left to report to
 
 proc headerContainsToken(headers: var HttpHeaders, key, token: string): bool =
   # If a header looks like `Accept-Encoding: gzip,deflate` then we may want to
@@ -455,6 +473,8 @@ proc trigger(
   try:
     event.trigger()
   except Exception as e:
+    # A Defect is caught too: this runs inside the select loop, where an
+    # escaping exception ends `serve()` instead of losing one wake-up.
     let err = osLastError()
     server.log(
       ErrorLevel,
@@ -468,6 +488,8 @@ proc setNoDelay(
   try:
     socket.setSockOptInt(Protocol.IPPROTO_TCP.int, TCP_NODELAY.int, 1)
   except Exception as e:
+    # A Defect is caught too: losing TCP_NODELAY costs latency, an exception
+    # out of here would cost the connection.
     server.log(
       ErrorLevel,
       "Error setting TCP_NODELAY: ", e.msg
@@ -678,7 +700,7 @@ proc respond*(
       try:
         body = compress(body.cstring, body.len, BestSpeed, dfGzip)
         headers["Content-Encoding"] = "gzip"
-      except Exception as e:
+      except CatchableError as e:
         # This should never happen since exceptions are only thrown if
         # the data format is invalid or the level is invalid
         request.server.log(
@@ -689,7 +711,7 @@ proc respond*(
       try:
         body = compress(body.cstring, body.len, BestSpeed, dfDeflate)
         headers["Content-Encoding"] = "deflate"
-      except Exception as e:
+      except CatchableError as e:
         # See gzip
         request.server.log(
           DebugLevel,
@@ -952,6 +974,10 @@ proc workerProc(server: Server) {.raises: [].} =
           headers["Connection"] = "close"
           task.request.respond(400, headers)
       except Exception as e:
+        # A Defect from a caller's handler is caught here on purpose: a bug in
+        # one handler answers 500 for that request instead of killing the
+        # worker thread and every connection it serves. This is why the 500 is
+        # kept for Defects as well as CatchableError.
         server.log(
           ErrorLevel,
           "Handler exception: " & e.msg & " " & e.getStackTrace()
@@ -984,7 +1010,10 @@ proc workerProc(server: Server) {.raises: [].} =
             else:
               server.websocketClaimed[task.websocket] = false
           except KeyError:
-            discard # Not possible
+            # The connection left these tables under this lock between the
+            # queue lookup and the claim (a teardown runs in the select loop),
+            # so there is no queue left to deliver from and nothing to claim.
+            discard
 
         if not update.isSome:
           break
@@ -996,6 +1025,8 @@ proc workerProc(server: Server) {.raises: [].} =
             move update.get.message
           )
         except Exception as e:
+          # Same as the request handler: a Defect in a caller's handler must
+          # not take the worker down with it.
           server.log(
             ErrorLevel,
             "WebSocket exception: " & e.msg & " " & e.getStackTrace()
@@ -1102,7 +1133,9 @@ proc postWebSocketUpdate(
         if not websocket.server.websocketClaimed[websocket]:
           needsTask = true
       except KeyError:
-        discard # Not possible
+        # The connection left the tables between the check above and this add
+        # (a teardown under the same lock). Its events are already dropped.
+        discard
 
   if overCap:
     websocket.server.countDroppedEventBytes(
@@ -1661,7 +1694,12 @@ proc parseRequests(
           var url = parseUrl(dataEntry.requestState.uri)
           dataEntry.requestState.path = move url.path
           dataEntry.requestState.queryParams = move url.query
-        except Exception as e:
+        except CatchableError:
+          # A malformed URI from the client, never a Defect: parseUrl's own
+          # exceptions are CatchableError, and a Defect out of it is a parser
+          # bug that must surface instead of being answered with a closed
+          # connection. Six bytes of `--mm` bounds-checking failure here is not
+          # a client's mistake.
           server.log(
             DebugLevel,
             "Dropped connection, invalid request URI: " &
@@ -1774,7 +1812,9 @@ proc parseRequests(
         foundContentLength = true
         try:
           dataEntry.requestState.contentLength = strictParseInt(v)
-        except Exception as e:
+        except ValueError:
+          # strictParseInt raises ValueError only; a Defect here is our bug and
+          # must surface rather than be answered with a closed connection.
           return prClose # Parsing Content-Length failed, close the connection
       elif cmpIgnoreCase(k, "Transfer-Encoding") == 0:
         if foundTransferEncoding:
@@ -1907,7 +1947,8 @@ proc parseRequests(
       try:
         chunkLen =
           strictParseHex(dataEntry.recvBuf.toOpenArray(sizeStart, sizeEnd - 1))
-      except Exception as e:
+      except ValueError:
+        # strictParseHex raises ValueError only; see the Content-Length case.
         return prClose # Parsing chunk length failed, close the connection
 
       if dataEntry.requestState.contentLength + chunkLen > server.maxBodyLen:
@@ -2221,7 +2262,9 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
     try:
       server.selector.close()
     except Exception as e:
-      discard # Ignore
+      # Tolerated: the selector is already closed, or its descriptor is gone
+      # because the process is tearing down. Nothing is left to unregister.
+      discard
   if server.socket.int != 0 and not server.listenerClosed:
     server.socket.close()
     server.listenerClosed = true
@@ -2238,15 +2281,18 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
     try:
       server.responseQueued.close()
     except Exception as e:
-      discard # Ignore
+      # Tolerated: this event fd is already gone with the selector above.
+      discard
     try:
       server.sendQueued.close()
     except Exception as e:
-      discard # Ignore
+      # Tolerated: this event fd is already gone with the selector above.
+      discard
     try:
       server.shutdown.close()
     except Exception as e:
-      discard # Ignore
+      # Tolerated: this event fd is already gone with the selector above.
+      discard
     `=destroy`(server[])
     deallocShared(server)
   else:
@@ -2366,6 +2412,9 @@ proc beginShutdownDrain(server: Server) {.raises: [IOSelectorsException].} =
     try:
       server.selector.unregister(server.socket)
     except Exception as e:
+      # Defect included: the drain is already shutting the listener down, and
+      # an exception here would abort the drain before the in-flight responses
+      # are written.
       server.log(DebugLevel, "Error unregistering server socket")
     server.socket.close()
     server.listenerClosed = true
@@ -2380,6 +2429,8 @@ proc beginShutdownDrain(server: Server) {.raises: [IOSelectorsException].} =
         if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
       )
     except Exception as e:
+      # Defect included: one unreadable handle must not abort the sweep over
+      # the remaining connections.
       server.log(DebugLevel, "Error updating draining client socket")
 
 proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
@@ -2564,6 +2615,8 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                   try:
                     getAddrString(sockAddr.addr)
                   except Exception as e:
+                    # Defect included: an address we cannot render is empty,
+                    # not a reason to drop the accepted connection.
                     ""
               (socket, sockAddrStr)
             else:
@@ -2688,6 +2741,8 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                 if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
               )
             except Exception as e:
+              # Defect included: the connection is closed rather than the pass
+              # abandoned; the handle is already suspect by the time we are here.
               needClosing.incl(readyKey.fd.SocketHandle)
             continue
           else:
@@ -2765,6 +2820,8 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
       try:
         server.selector.unregister(clientSocket)
       except Exception as e:
+        # Defect included: the socket is closed in `finally` either way, and
+        # the DataEntry leak is cheaper than abandoning the other closes.
         # Leaks DataEntry for this socket
         server.log(DebugLevel, "Error unregistering client socket")
       finally:
@@ -2881,6 +2938,8 @@ proc serve*(
     let dataEntry = DataEntry(kind: ServerSocketEntry)
     server.selector.registerHandle2(server.socket, {Read}, dataEntry)
   except Exception as e:
+    # Defect included: the resources taken so far are released before the
+    # error is reported as a QummyError.
     server.destroy(true)
     raise currentExceptionAsQummyError()
 
@@ -2889,6 +2948,8 @@ proc serve*(
   try:
     server.loopForever()
   except Exception as e:
+    # Defect included: the loop's state is unknown after one, so it is drained
+    # and reported rather than left running with a worker pool attached.
     server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
     server.destroy(false)
     raise currentExceptionAsQummyError()
@@ -3058,6 +3119,8 @@ proc newServer*(
     for i in 0 ..< workerThreads:
       createThread(result.workerThreads[i], workerProc, result)
   except Exception as e:
+    # Defect included: whatever was initialised is torn down before the
+    # failure is reported, so a half-built server is never handed back.
     result.destroy(true)
     raise currentExceptionAsQummyError()
 
