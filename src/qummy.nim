@@ -165,6 +165,7 @@ type
     crIdleTimeout
     crHeaderTimeout
     crBodyTimeout
+    crWriteTimeout
     crHalfCloseSweep ## Read-closed with nothing in flight, closed by the sweep
     crWebSocketDeadline ## A WebSocket close dance ran past its deadline
     crWebSocketQueuedClose ## A queued WebSocket Close frame never left
@@ -189,7 +190,7 @@ type
     maxHeadersLen, maxBodyLen, maxMessageLen: int
     maxConnections, maxQueuedTasks, maxQueuedBytes: int
     tcpNoDelay: bool
-    headerTimeout, bodyTimeout, idleTimeout: float64 # Seconds
+    headerTimeout, bodyTimeout, idleTimeout, writeTimeout: float64 # Seconds
     # How long a `close()` may wait for responses already in flight. On
     # shutdown the listener is closed and reading stops, so no new request is
     # dispatched, while a response a worker is about to produce is still
@@ -454,6 +455,7 @@ proc closeReasonName(reason: CloseReason): string {.raises: [].} =
   of crIdleTimeout: "idle-timeout"
   of crHeaderTimeout: "header-timeout"
   of crBodyTimeout: "body-timeout"
+  of crWriteTimeout: "write-timeout"
   of crHalfCloseSweep: "half-close-sweep"
   of crWebSocketDeadline: "websocket-deadline"
   of crWebSocketQueuedClose: "websocket-queued-close"
@@ -2559,10 +2561,16 @@ proc sweepTimeouts(
         dataEntry.markClose(crWebSocketQueuedClose)
         needClosing.incl(clientSocket)
         continue
-    if dataEntry.upgradedToWebSocket or dataEntry.requestCounter > 0 or
-      dataEntry.outgoingBuffers.len > 0:
-      # A WebSocket has its own close dance, a request in flight belongs to its
-      # handler, and a response still going out is a slow reader, not silence.
+      continue
+    if dataEntry.outgoingBuffers.len > 0:
+      if server.writeTimeout > 0 and
+        float64(now - dataEntry.lastActivityAt) / 1e9 > server.writeTimeout:
+        server.log(DebugLevel, "Dropped connection, write deadline")
+        dataEntry.markClose(crWriteTimeout)
+        needClosing.incl(clientSocket)
+      continue
+    if dataEntry.requestCounter > 0:
+      # A request in flight belongs to its handler.
       continue
     if dataEntry.readClosed:
       # The peer half-closed and no request is in flight: nothing will be
@@ -2667,7 +2675,8 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         # buffer: there is no new event to wait for, so make this pass.
         0
       elif server.idleTimeout > 0 or server.headerTimeout > 0 or
-        server.bodyTimeout > 0 or server.closeDancesPending > 0 or
+        server.bodyTimeout > 0 or server.writeTimeout > 0 or
+        server.closeDancesPending > 0 or
         server.goneEventQueuesPending > 0 or server.draining or
         server.awaitingDispatchPending.load(moRelaxed) > 0:
         timeoutSweepIntervalMs
@@ -2704,6 +2713,8 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           let clientDataEntry =
             server.selector.getData(encodedResponse.clientSocket)
           if encodedResponse.clientId == clientDataEntry.clientId:
+            if clientDataEntry.outgoingBuffers.len == 0:
+              clientDataEntry.lastActivityAt = getMonoTime().ticks
             clientDataEntry.outgoingBuffers.addLast(encodedResponse)
 
             clientDataEntry.requestCounter =
@@ -3200,7 +3211,8 @@ proc newServer*(
   headerTimeout = 10.0, # Seconds
   bodyTimeout = 60.0, # Seconds
   idleTimeout = 10.0, # Seconds
-  shutdownDrainTimeout = 10.0 # Seconds
+  shutdownDrainTimeout = 10.0, # Seconds
+  writeTimeout = 30.0 # Seconds
 ): Server {.raises: [QummyError].} =
   ## Creates a new HTTP server. The request handler will be called for incoming
   ## HTTP requests. The WebSocket handler will be called for WebSocket events.
@@ -3314,6 +3326,7 @@ proc newServer*(
   result.headerTimeout = headerTimeout
   result.bodyTimeout = bodyTimeout
   result.idleTimeout = idleTimeout
+  result.writeTimeout = writeTimeout
   result.shutdownDrainTimeout = shutdownDrainTimeout
   result.rand = initRand()
 
