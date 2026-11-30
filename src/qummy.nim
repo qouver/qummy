@@ -136,6 +136,15 @@ type
     maxConnections, maxQueuedTasks, maxQueuedBytes: int
     tcpNoDelay: bool
     headerTimeout, bodyTimeout, idleTimeout: float64 # Seconds
+    # How long a `close()` may wait for responses already in flight. On
+    # shutdown the listener is closed and reading stops, so no new request is
+    # dispatched, while a response a worker is about to produce is still
+    # written and flushed. Bounded so a peer that stops reading cannot hold the
+    # shutdown open. `<= 0` destroys immediately, as before this existed.
+    shutdownDrainTimeout: float64 # Seconds
+    draining: bool # Select loop only
+    drainDeadlineAt: float64 # epochTime(), valid while draining
+    listenerClosed: bool # The listening socket is already gone
     rand: Rand
     workerThreads: seq[Thread[Server]]
     serving: Atomic[bool]
@@ -388,6 +397,13 @@ proc updateHandle2(
     selector.updateHandle(socket, events)
   except ValueError: # Why ValueError?
     raise newException(IOSelectorsException, getCurrentExceptionMsg())
+
+proc readableEvents(server: Server, dataEntry: DataEntry): set[Event] {.inline.} =
+  ## The Read half of a connection's selector mask. A draining server reads
+  ## nothing at all, so Read goes and no new request is dispatched. Decided
+  ## here, at each of the places that queue a write.
+  discard dataEntry
+  if server.draining: {} else: {Read}
 
 proc trigger(
   server: Server,
@@ -1087,7 +1103,7 @@ proc sendCloseFrame(
   outgoingBuffer.closeConnection = closeConnection
   dataEntry.outgoingBuffers.addLast(outgoingBuffer)
   server.noteCloseQueued(dataEntry)
-  server.selector.updateHandle2(clientSocket, {Read, Write})
+  server.selector.updateHandle2(clientSocket, readableEvents(server, dataEntry) + {Write})
 
 proc afterRecvWebSocket(
   server: Server,
@@ -1846,7 +1862,9 @@ proc afterSend(
       return true
   # If we don't have any more outgoing buffers, update the selector
   if dataEntry.outgoingBuffers.len == 0:
-    server.selector.updateHandle2(clientSocket, {Read})
+    server.selector.updateHandle2(
+      clientSocket, readableEvents(server, dataEntry)
+    )
 
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   withLock server.taskQueueLock:
@@ -1856,8 +1874,9 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
       server.selector.close()
     except Exception as e:
       discard # Ignore
-  if server.socket.int != 0:
+  if server.socket.int != 0 and not server.listenerClosed:
     server.socket.close()
+    server.listenerClosed = true
   for clientSocket in server.clientSockets:
     clientSocket.close()
   broadcast(server.taskQueueCond)
@@ -1982,6 +2001,32 @@ proc sweepTimeouts(
         server.queuedBytes.del(websocket)
         server.closingWebSockets.excl(websocket)
 
+proc beginShutdownDrain(server: Server) {.raises: [IOSelectorsException].} =
+  ## `close()` was called and a drain window is configured: stop accepting and
+  ## stop reading, but keep serving the responses already in flight. A response
+  ## a worker is about to produce is what the old immediate destroy threw away.
+  server.draining = true
+  server.drainDeadlineAt = epochTime() + server.shutdownDrainTimeout
+  if server.socket.int != 0:
+    try:
+      server.selector.unregister(server.socket)
+    except Exception as e:
+      server.log(DebugLevel, "Error unregistering server socket")
+    server.socket.close()
+    server.listenerClosed = true
+  for clientSocket in server.clientSockets:
+    try:
+      let dataEntry = server.selector.getData(clientSocket)
+      # No new request is dispatched from here on. A queued write still needs
+      # Write to drain; everything else is dropped from the mask so a peer that
+      # keeps sending cannot keep the loop busy for the whole window.
+      server.selector.updateHandle2(
+        clientSocket,
+        if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
+      )
+    except Exception as e:
+      server.log(DebugLevel, "Error updating draining client socket")
+
 proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
   var
     readyKeys: array[maxEventsPerSelectLoop, ReadyKey]
@@ -2000,7 +2045,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
     let readyCount = server.selector.selectInto(
       if server.idleTimeout > 0 or server.headerTimeout > 0 or
         server.bodyTimeout > 0 or server.closeDancesPending > 0 or
-        server.goneEventQueuesPending > 0 or
+        server.goneEventQueuesPending > 0 or server.draining or
         server.awaitingDispatchPending.load(moRelaxed) > 0:
         timeoutSweepIntervalMs
       else:
@@ -2039,7 +2084,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             clientDataEntry.outgoingBuffers.addLast(encodedResponse)
             server.selector.updateHandle2(
               encodedResponse.clientSocket,
-              {Read, Write}
+              readableEvents(server, clientDataEntry) + {Write}
             )
 
             clientDataEntry.requestCounter =
@@ -2097,7 +2142,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                   server.noteCloseQueued(clientDataEntry)
                 server.selector.updateHandle2(
                   encodedFrame.clientSocket,
-                  {Read, Write}
+                  readableEvents(server, clientDataEntry) + {Write}
                 )
             else:
               # If we haven't, queue this to wait for the upgrade response
@@ -2111,8 +2156,12 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           server.forgetQueuedBytes(encodedFrame)
 
     if shutdownTriggered:
-      server.destroy(true)
-      return
+      if server.shutdownDrainTimeout <= 0:
+        # No drain: stop here, as close() always did before this option.
+        server.destroy(true)
+        return
+      if not server.draining:
+        server.beginShutdownDrain()
 
     # This is the main client socket select loop
     for i in 0 ..< readyCount:
@@ -2121,6 +2170,12 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
       # echo "Socket ready: ", readyKey.fd, " ", readyKey.events
 
       if readyKey.fd == server.socket.int:
+        if server.listenerClosed:
+          # A drain that began in this same pass already closed and
+          # unregistered the listener, but this key was collected before it.
+          # Accepting on that descriptor would fail and count an accept
+          # failure for a socket the server has already let go.
+          continue
         # We should have a new client socket to accept
         if Read in readyKey.events:
           let (clientSocket, remoteAddress) =
@@ -2216,7 +2271,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
 
         let dataEntry = server.selector.getData(readyKey.fd)
 
-        if Read in readyKey.events:
+        if Read in readyKey.events and not server.draining:
           # Expand the buffer if it is full
           if dataEntry.bytesReceived == dataEntry.recvBuf.len:
             dataEntry.recvBuf.setLen(dataEntry.recvBuf.len * 2)
@@ -2296,6 +2351,19 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
       # passes through here a second.
       server.dispatchPendingWebSockets()
 
+    if server.draining:
+      # Nothing new is accepted or read. A connection with no request in flight
+      # and nothing left to write has nothing more to deliver, so it is closed
+      # here; when the last one is gone the server leaves with its responses
+      # already flushed.
+      for clientSocket in server.clientSockets:
+        if clientSocket in needClosing:
+          continue
+        let dataEntry = server.selector.getData(clientSocket)
+        if dataEntry.requestCounter == 0 and
+          dataEntry.outgoingBuffers.len == 0:
+          needClosing.incl(clientSocket)
+
     for clientSocket in needClosing:
       let dataEntry = server.selector.getData(clientSocket)
       try:
@@ -2343,6 +2411,24 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
     # release is the only thing that frees them when every worker is blocked, so
     # it runs after the stamps have been considered.
     server.releaseGoneWebSocketQueues()
+
+    if server.draining:
+      # Every response the in-flight requests produced has been written and the
+      # connections are gone, or the window has run out. Either way the server
+      # leaves here instead of accepting anything else. The deadline exists for
+      # a peer that stops reading: without it, destroy joins workers and a
+      # connection that never drains would hold the shutdown open forever.
+      if server.clientSockets.len == 0:
+        server.destroy(true)
+        return
+      if epochTime() >= server.drainDeadlineAt:
+        server.log(
+          InfoLevel,
+          "Shutdown drain deadline reached, closing ",
+          $server.clientSockets.len, " connection(s)"
+        )
+        server.destroy(true)
+        return
 
 proc close*(server: Server) {.raises: [], gcsafe.} =
   ## Cleanly stops and deallocates the server.
@@ -2427,7 +2513,8 @@ proc newServer*(
   tcpNoDelay = true,
   headerTimeout = 10.0, # Seconds
   bodyTimeout = 60.0, # Seconds
-  idleTimeout = 10.0 # Seconds
+  idleTimeout = 10.0, # Seconds
+  shutdownDrainTimeout = 10.0 # Seconds
 ): Server {.raises: [QummyError].} =
   ## Creates a new HTTP server. The request handler will be called for incoming
   ## HTTP requests. The WebSocket handler will be called for WebSocket events.
@@ -2499,6 +2586,17 @@ proc newServer*(
   ## disables it. The per-connection queue total reaching 0 means the state is
   ## gone: a process that still holds memory at that point is allocator
   ## high-water, not a leak.
+  ##
+  ## `shutdownDrainTimeout` is how long `close()` waits for the responses
+  ## already in flight. On shutdown the server stops accepting and stops
+  ## reading, so no new request is dispatched, but a handler that is already
+  ## running still delivers its response and flushes it. Before this, shutdown
+  ## destroyed the selector and every client socket at once, so a response a
+  ## worker was about to produce was thrown away: a client that sent `/slow`
+  ## and got `close()` at +300 ms read 0 bytes. The window closes when the last
+  ## connection has nothing left to deliver, or when the deadline passes; a
+  ## connection that never reads cannot hold the process open. A value of 0 or
+  ## less destroys immediately, which is the behaviour before this option.
 
   if handler == nil:
     raise newException(QummyError, "The request handler must not be nil")
@@ -2523,6 +2621,7 @@ proc newServer*(
   result.headerTimeout = headerTimeout
   result.bodyTimeout = bodyTimeout
   result.idleTimeout = idleTimeout
+  result.shutdownDrainTimeout = shutdownDrainTimeout
   result.rand = initRand()
 
   result.workerThreads.setLen(workerThreads)

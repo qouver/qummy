@@ -168,6 +168,22 @@ release.
 
 ### Changed
 
+- `close()` delivers the response already in flight instead of discarding it.
+  Before this, the shutdown event reached the select loop and destroyed the
+  selector and every client socket at once, so a response a worker was about to
+  produce was written nowhere: a client that sent a slow request and got
+  `close()` at +300 ms read 0 bytes. `newServer` now takes
+  `shutdownDrainTimeout` (10 s): on shutdown the server stops accepting, closes
+  and unregisters the listener, and stops reading so no new request is
+  dispatched, while the response for every request already in flight is still
+  written and flushed. A connection with no request in flight and nothing left
+  to send is closed as it drains, and the process leaves once the last one is
+  gone. The deadline bounds the wait for a peer that stops reading, which would
+  otherwise hold the shutdown open forever; a value of 0 or less restores the
+  immediate destroy. `tests/test_close_drain.nim` pins both: the in-flight
+  response reads `200` and the process exits inside 11 s, a never-reading peer
+  is cut by a 0.5 s deadline, and a fresh connection after `close()` is refused.
+
 - `Transfer-Encoding` is read as a coding list. A request whose only coding is
   not `chunked` (an unknown coding such as `gzip`, or `chunked` that is not
   final) now gets 400 and a closed connection instead of being framed as
