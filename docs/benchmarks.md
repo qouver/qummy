@@ -1,7 +1,9 @@
 # Benchmarks
 
-Every number here is produced by a script and stored next to the commit that
-produced it. Nothing is typed by hand.
+Every table produced by `bench/run.sh` is stored next to the commit that
+produced it, and nothing in it is typed by hand. The one measurement whose
+script is inline rather than in `bench/run.sh` is the gzip micro-benchmark in
+"Gzip threshold"; it names the tree it ran on.
 
 ## Where the numbers live
 
@@ -116,8 +118,10 @@ are additive, so a reader can tell a server number from a client-limited one.
 ## Gzip threshold
 
 `respond` compresses a body with `zippy` at `BestSpeed` when the client accepts
-`gzip` or `deflate` and the body is at least `responseCompressionThreshold`
-(2,048 bytes). The number comes from the measurement below, run on the same
+`gzip` or `deflate` and the body is larger than `responseCompressionThreshold`
+(2,048 bytes, so a body of exactly 2,048 is sent whole). The number comes from
+the measurement below, run on the tree of `ddb9d36`, whose full benchmark run is
+`bench/results/ddb9d36db9a43b3a624a5f880da138aadd7a811f.md`, on the same
 machine as the tables in `bench/results/` (Apple M2, 8 cores, Darwin 27.2.0
 arm64, Nim 2.4.2, `-d:release`), three rounds per size, at most 20,000,000
 bytes compressed per point:
