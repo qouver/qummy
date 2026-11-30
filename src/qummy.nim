@@ -346,6 +346,7 @@ type
       sendsWaitingForUpgrade: seq[OutgoingBuffer]
       requestCounter: int # Incoming request incs, outgoing response decs
       lastActivityAt: int64 # Monotonic ticks of the last recv or send
+      phaseStartedAt: int64 # Monotonic ticks when current header or body phase started
 
   ParseResult = enum
     ## What `parseRequests` did with the bytes in `recvBuf`. `afterRecvHttp`
@@ -957,6 +958,7 @@ proc rejectHttp(
   dataEntry.httpRejected = true
   dataEntry.requestState = IncomingRequestState()
   dataEntry.bytesReceived = 0
+  dataEntry.phaseStartedAt = 0
 
   var queueWasEmpty: bool
   withLock server.responseQueueLock:
@@ -1722,6 +1724,8 @@ proc popRequest(
   result.body = move dataEntry.requestState.body
   result.body.setLen(dataEntry.requestState.contentLength)
   dataEntry.requestState = IncomingRequestState()
+  dataEntry.phaseStartedAt =
+    if dataEntry.bytesReceived > 0: getMonoTime().ticks else: 0
   inc dataEntry.requestCounter
 
 proc dispatch(
@@ -2016,6 +2020,7 @@ proc parseRequests(
 
     # Mark that headers have been parsed, must end this block
     dataEntry.requestState.headersParsed = true
+    dataEntry.phaseStartedAt = getMonoTime().ticks
 
   # Headers have been parsed, now for the body
 
@@ -2580,15 +2585,16 @@ proc sweepTimeouts(
       needClosing.incl(clientSocket)
       dataEntry.markClose(crHalfCloseSweep)
       continue
-    let (timeout, deadlineName) =
+    let (timeout, deadlineName, since) =
       if dataEntry.requestState.headersParsed:
-        (server.bodyTimeout, "body")
+        (server.bodyTimeout, "body", dataEntry.phaseStartedAt)
       elif dataEntry.bytesReceived > 0:
-        (server.headerTimeout, "header")
+        (server.headerTimeout, "header", dataEntry.phaseStartedAt)
       else:
-        (server.idleTimeout, "idle")
+        (server.idleTimeout, "idle", dataEntry.lastActivityAt)
+    let startAt = if since > 0: since else: dataEntry.lastActivityAt
     if timeout > 0 and
-      float64(now - dataEntry.lastActivityAt) / 1e9 > timeout:
+      float64(now - startAt) / 1e9 > timeout:
       server.log(DebugLevel, "Dropped connection, ", deadlineName, " deadline")
       dataEntry.markClose(
         if deadlineName == "body": crBodyTimeout
@@ -2940,8 +2946,13 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             0
           )
           if bytesReceived > 0:
+            let now = getMonoTime().ticks
+            if not dataEntry.upgradedToWebSocket and
+              not dataEntry.requestState.headersParsed and
+              dataEntry.bytesReceived == 0:
+              dataEntry.phaseStartedAt = now
             dataEntry.bytesReceived += bytesReceived
-            dataEntry.lastActivityAt = getMonoTime().ticks
+            dataEntry.lastActivityAt = now
             receivedFrom.add(readyKey.fd.SocketHandle)
           elif bytesReceived == 0 and not dataEntry.upgradedToWebSocket:
             # The peer half-closed its side (shutdown(SHUT_WR)). That is the
@@ -3221,15 +3232,13 @@ proc newServer*(
   ## WebSocket handler must return from a call before the next call will be
   ## dispatched for the same connection.
   ##
-  ## Every connection has three inactivity deadlines, in seconds. A client that
-  ## sends nothing at all, or that is done with a request and sends no next one
-  ## on the same keep-alive connection, is closed after `idleTimeout`. A request
-  ## that stops partway through its headers is closed after `headerTimeout`, and
-  ## a body that stops partway through the length it declared after
-  ## `bodyTimeout`. All three are per-connection silence, not a total request
-  ## budget: any byte that arrives restarts the clock. A request being handled
-  ## and a WebSocket connection are not swept. `bodyTimeout` is generous so a
-  ## 1 MB body fits a slow link; a deadline of 0 disables it.
+  ## Every connection has HTTP deadlines, in seconds. A client that sends
+  ## nothing at all, or that is done with a request and sends no next one on
+  ## the same keep-alive connection, is closed after `idleTimeout` of silence.
+  ## `headerTimeout` and `bodyTimeout` bound the total duration of the header
+  ## and body phases respectively (so 1-byte trickles cannot hold a slot
+  ## indefinitely), while `writeTimeout` closes slow readers whose outgoing
+  ## buffers make no progress. A deadline of 0 disables it.
   ##
   ## Two bounds keep the server from outgrowing the machine. `maxConnections`
   ## is how many client sockets are served at once; a connection past it is

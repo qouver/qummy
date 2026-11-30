@@ -1,6 +1,7 @@
-## Stability row 1: a connection silent past its deadline is closed, and a slow
-## but legitimate upload that stays inside the body deadline still gets 200.
-## The deadlines are per-connection silence, not a total request budget.
+## Stability row 1 & AUD-STB-03: idle silence uses `idleTimeout`, while
+## `headerTimeout` and `bodyTimeout` enforce total phase deadlines so 1-byte
+## Slowloris/Slow-POST trickles cannot pin connections indefinitely. A normal
+## upload that finishes inside `bodyTimeout` still gets 200.
 
 import qummy, ./raw_tcp, std/monotimes, std/nativesockets, std/os, std/strutils
 
@@ -73,9 +74,7 @@ proc requesterProc() =
       socket.close()
 
   block:
-    # One megabyte delivered in pieces, each gap far inside bodyTimeout. The
-    # whole upload takes longer than bodyTimeout, which is the point: only
-    # silence counts.
+    # One megabyte delivered in pieces inside the total bodyTimeout (2.0 s).
     let socket = openTcpSocket(port)
     try:
       sendAll(socket,
@@ -95,9 +94,56 @@ proc requesterProc() =
     finally:
       socket.close()
 
+  block:
+    # AUD-STB-03: Slowloris 1-byte header trickle (every 200 ms, well inside
+    # headerTimeout = 1.0 s) must still close once total header duration passes.
+    let socket = openTcpSocket(port)
+    try:
+      sendAll(socket, "GET /fast HTTP/1.1\r\nHost: x\r\nX-Slow: ")
+      var closed = false
+      for _ in 0 ..< 15:
+        sleep(200)
+        if closedWithin(socket, 10):
+          closed = true
+          break
+        try:
+          sendAll(socket, "a")
+        except OSError:
+          closed = true
+          break
+      doAssert closed, "1-byte header trickle bypassed headerTimeout"
+      echo "  1-byte header trickle: closed by total header deadline"
+    finally:
+      socket.close()
+
+  block:
+    # AUD-STB-03: Slow-POST 1-byte body trickle (every 300 ms, well inside
+    # bodyTimeout = 2.0 s) must still close once total body duration passes.
+    let socket = openTcpSocket(port)
+    try:
+      sendAll(socket,
+        "POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n"
+      )
+      var closed = false
+      for _ in 0 ..< 15:
+        sleep(300)
+        if closedWithin(socket, 10):
+          closed = true
+          break
+        try:
+          sendAll(socket, "b")
+        except OSError:
+          closed = true
+          break
+      doAssert closed, "1-byte body trickle bypassed bodyTimeout"
+      echo "  1-byte body trickle: closed by total body deadline"
+    finally:
+      socket.close()
+
   echo "Done, shut down the server"
   server.close()
 
 createThread(requesterThread, requesterProc)
 
 server.serve(port)
+joinThread(requesterThread)
