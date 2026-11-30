@@ -148,13 +148,19 @@ build_nim() {
   name=$2
   mm=$3
   threads=$4
-  # The sleep10 harness lives in tests/, whose config.nims defines useMalloc
-  # for every file compiled there. httpbeast 0.4.1 dies with SIGSEGV at startup
-  # under that flag, so each benchmark build opts out; the tests, `nimble test`
-  # and the CI sanitizer jobs keep their own -d:useMalloc.
+  workload=$5
+  # `-d:sleep10` is the only difference between the two workloads for a given
+  # server: one source, built twice. Nothing else in the build changes.
+  define=
+  if [ "$workload" = sleep10 ]; then
+    define="-d:sleep10"
+  fi
+  # httpbeast 0.4.1 dies with SIGSEGV at startup under -d:useMalloc, so every
+  # benchmark build opts out explicitly. The tests, `nimble test` and the CI
+  # sanitizer jobs keep their own -d:useMalloc from tests/config.nims.
   # shellcheck disable=SC2086
-  nim c --hints:off -d:release --undef:useMalloc --mm:"$mm" --threads:"$threads" \
-    -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
+  nim c --hints:off -d:release $define --undef:useMalloc --mm:"$mm" \
+    --threads:"$threads" -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
 }
 
 # --- workloads -------------------------------------------------------------
@@ -166,9 +172,11 @@ build_nim() {
 
 run_workload() {
   workload=$1
-  dir=$2
+  dir=$ROOT/bench/servers
   echo "bench: workload $workload from $dir" >&2
 
+  # One source per server, built once per workload; the table label keeps the
+  # historical `wrk_` name for the sleep10 rows so old tables still line up.
   for spec in "qummy:orc:on" "asynchttpserver:orc:off" "httpbeast:orc:on" \
               "jester:orc:off" "prologue:orc:off"
   do
@@ -176,17 +184,14 @@ run_workload() {
     rest=${spec#*:}
     mm=${rest%%:*}
     threads=${rest#*:}
+    src=$dir/srv_$name.nim
+    bin=${workload}_$name
     if [ "$workload" = sleep10 ]; then
-      src=$ROOT/tests/wrk_$name.nim
-      bin=wrk_$name
       label="wrk_$name"
     else
-      # srv_ prefix so the file does not shadow src/qummy.nim on the search path.
-      src=$dir/srv_$name.nim
-      bin=${workload}_$name
       label="$name"
     fi
-    if ! build_nim "$src" "$bin" "$mm" "$threads"; then
+    if ! build_nim "$src" "$bin" "$mm" "$threads" "$workload"; then
       skip "$label ($workload)" "build failed on this machine"
       continue
     fi
@@ -194,24 +199,30 @@ run_workload() {
     measure "$label ($workload)" "$BIN/$bin"
   done
 
+  if [ "$workload" = sleep10 ]; then
+    sleep_env=10
+  else
+    sleep_env=
+  fi
+
   if command -v go >/dev/null 2>&1 &&
-     (cd "$ROOT" && go build -o "$BIN/go_$workload" "$dir/wrk_go.go") >>"$BIN/build.log" 2>&1; then
+     (cd "$ROOT" && go build -o "$BIN/go_$workload" "$dir/bench_go.go") >>"$BIN/build.log" 2>&1; then
     LOG=$BIN/go_$workload.log
-    measure "go ($workload)" "$BIN/go_$workload"
+    BENCH_SLEEP_MS="$sleep_env" measure "go ($workload)" "$BIN/go_$workload"
   else
     skip "go ($workload)" "no working go toolchain here"
   fi
 
   if command -v node >/dev/null 2>&1; then
     LOG=$BIN/node_$workload.log
-    measure "node ($workload)" node "$dir/wrk_node.js"
+    BENCH_SLEEP_MS="$sleep_env" measure "node ($workload)" node "$dir/bench_node.js"
   else
     skip "node ($workload)" "no node here"
   fi
 }
 
-run_workload sleep10 "$ROOT/tests"
-run_workload plain "$ROOT/bench/servers"
+run_workload sleep10
+run_workload plain
 
 # --- record the machine, then the table -----------------------------------
 

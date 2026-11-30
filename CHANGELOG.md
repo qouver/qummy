@@ -85,11 +85,11 @@ release.
   `release.yml` keep their own `-d:useMalloc`. Every benchmark server now reads
   `$PORT` as well: the `sleep10` harness and the `plain` servers were split
   between reading it and hardcoding `8080`, so `PORT=8090 ./bench/run.sh` could
-  never finish. Servers: `tests/wrk_qummy.nim`, `tests/wrk_asynchttpserver.nim`,
-  `tests/wrk_httpbeast.nim`, `tests/wrk_jester.nim`, `tests/wrk_prologue.nim`,
-  `bench/servers/srv_httpbeast.nim`, `bench/servers/srv_prologue.nim`, and the
-  `go` and `node` rows (`tests/wrk_go.go`, `tests/wrk_node.js`), which were the
-  last two hardcoded listeners and made `PORT=8090` die at `go (sleep10)`.
+  never finish. Servers: `bench/servers/srv_qummy.nim`,
+  `srv_asynchttpserver.nim`, `srv_httpbeast.nim`, `srv_jester.nim`,
+  `srv_prologue.nim`, and the `go` and `node` rows (`bench_go.go`,
+  `bench_node.js`), which were the last two hardcoded listeners and made
+  `PORT=8090` die at `go (sleep10)`.
 - A multipart body is bounded before it is decoded. The boundary out of
   `Content-Type` is capped at 70 characters (RFC 2046 5.1.1) before the
   delimiter is built from it, and the part loop stops at 256 parts instead of

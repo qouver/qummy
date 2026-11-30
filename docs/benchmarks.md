@@ -56,10 +56,13 @@ ordering here is dominated by how evenly the 100 requests are scheduled, not by
 the server's speed, so read these rows as "nobody throws away the budget", not
 as a ranking.
 
-The plain servers are in `bench/servers/`, one file per server, each a
+The servers are in `bench/servers/`, one file per server, each a
 copy-pasteable minimal server for its framework rather than a flag in a shared
-harness. Qummy runs with `workerThreads = 100` to match the sleep10 harness
-instead of this machine's default of 10x cores.
+harness. A single source serves both workloads: `bench/run.sh` builds the same
+file twice, once with `-d:sleep10` for the Nim servers (the Go and Node builds
+read `BENCH_SLEEP_MS`), so the 10 ms sleep cannot drift between two copies.
+Qummy runs with `workerThreads = 100` in both, instead of this machine's
+default of 10x cores.
 
 ## Reading a table
 
