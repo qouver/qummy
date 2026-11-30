@@ -9,7 +9,13 @@ import qummy, ./raw_tcp
 const port = Port(8103)
 
 proc handler(request: Request) =
-  request.respond(200, body = request.headers["X-T"])
+  if request.path == "/empty-check":
+    if "X-T" in request.headers:
+      request.respond(200, body = "present:" & request.headers["X-T"])
+    else:
+      request.respond(200, body = "missing")
+  else:
+    request.respond(200, body = request.headers["X-T"])
 
 let server = newServer(handler)
 
@@ -53,6 +59,23 @@ proc requesterProc() =
     doAssert response.startsWith("HTTP/1.1 200"), repr(response)
     doAssert bodyOf(response) == "a\tb", repr(response)
     echo "  tab in a field value: 200, value intact"
+
+  block:
+    # Empty and whitespace-only field values trim cleanly to "" without
+    # underflowing rightLen backwards into the header name.
+    for (label, headerLine, expected) in [
+      ("empty field value", "X-T:", "present:"),
+      ("all-space field value", "X-T:   ", "present:"),
+      ("all-space-and-tab field value", "X-T: \t  \t ", "present:"),
+      ("padded field value", "X-T:  hello \t ", "present:hello"),
+    ]:
+      let response = exchange(port,
+        "GET /empty-check HTTP/1.1\r\nHost: l\r\n" & headerLine &
+        "\r\nConnection: close\r\n\r\n"
+      )
+      doAssert response.startsWith("HTTP/1.1 200"), label & ": " & repr(response)
+      doAssert bodyOf(response) == expected, label & ": " & repr(response)
+      echo "  ", label, ": 200, ", expected
 
   echo "Done, shut down the server"
   server.close()

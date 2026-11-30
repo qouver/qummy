@@ -1897,7 +1897,7 @@ proc parseRequests(
             dataEntry.recvBuf[rightStart] in whitespace:
             inc rightStart
             dec rightLen
-          while leftLen > 0 and
+          while rightLen > 0 and
             dataEntry.recvBuf[rightStart + rightLen - 1] in whitespace:
             dec rightLen
 
