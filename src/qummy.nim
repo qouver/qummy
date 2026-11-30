@@ -78,6 +78,7 @@ const
   # cannot process the connection right now. A WebSocket client that stops
   # reading makes its send queue grow without bound, so it is closed with this
   # code once it is past `maxQueuedBytes` instead of being queued forever.
+  webSocketGoingAwayCloseCode = 1001
   webSocketOverloadedCloseCode = 1013
   # How long the closing handshake may take before the connection is closed
   # anyway. A peer that ignores the Close frame sends nothing back, so the dance
@@ -169,6 +170,7 @@ type
     crHalfCloseSweep ## Read-closed with nothing in flight, closed by the sweep
     crWebSocketDeadline ## A WebSocket close dance ran past its deadline
     crWebSocketQueuedClose ## A queued WebSocket Close frame never left
+    crWebSocketIdleTimeout ## A WebSocket was silent past websocketIdleTimeout
     crMaxConnections ## 503 past maxConnections
     crDraining ## Shutdown drain: nothing left to deliver
     crDrainDeadline ## Shutdown drain window ran out
@@ -191,6 +193,7 @@ type
     maxConnections, maxQueuedTasks, maxQueuedBytes: int
     tcpNoDelay: bool
     headerTimeout, bodyTimeout, idleTimeout, writeTimeout: float64 # Seconds
+    websocketIdleTimeout: float64 # Seconds
     # How long a `close()` may wait for responses already in flight. On
     # shutdown the listener is closed and reading stops, so no new request is
     # dispatched, while a response a worker is about to produce is still
@@ -467,6 +470,7 @@ proc closeReasonName(reason: CloseReason): string {.raises: [].} =
   of crHalfCloseSweep: "half-close-sweep"
   of crWebSocketDeadline: "websocket-deadline"
   of crWebSocketQueuedClose: "websocket-queued-close"
+  of crWebSocketIdleTimeout: "websocket-idle-timeout"
   of crMaxConnections: "max-connections"
   of crDraining: "draining"
   of crDrainDeadline: "drain-deadline"
@@ -2596,6 +2600,13 @@ proc sweepTimeouts(
         dataEntry.markClose(crWebSocketQueuedClose)
         needClosing.incl(clientSocket)
         continue
+      if dataEntry.closeFrameQueuedAt == 0 and dataEntry.closeFrameSentAt == 0 and
+        server.websocketIdleTimeout > 0 and
+        float64(now - dataEntry.lastActivityAt) / 1e9 > server.websocketIdleTimeout:
+        server.log(DebugLevel, "Closed WebSocket, idle deadline")
+        dataEntry.markClose(crWebSocketIdleTimeout)
+        needClosing.incl(clientSocket)
+        continue
       continue
     if dataEntry.outgoingBuffers.len > 0:
       if server.writeTimeout > 0 and
@@ -2678,6 +2689,21 @@ proc beginShutdownDrain(server: Server) {.raises: [IOSelectorsException].} =
   for clientSocket in server.clientSockets:
     try:
       let dataEntry = server.selector.getData(clientSocket)
+      if dataEntry.upgradedToWebSocket and dataEntry.closeFrameQueuedAt == 0 and
+        not dataEntry.closeFrameSent:
+        let ws = WebSocket(
+          server: server,
+          clientSocket: clientSocket,
+          clientId: dataEntry.clientId
+        )
+        withLock server.sendQueueLock:
+          server.closingWebSockets.incl(ws)
+        var close = closeFrame(
+          clientSocket, dataEntry.clientId, webSocketGoingAwayCloseCode
+        )
+        close.closeConnection = true
+        dataEntry.outgoingBuffers.addLast(close)
+        server.noteCloseQueued(dataEntry)
       # No new request is dispatched from here on. A queued write still needs
       # Write to drain; everything else is dropped from the mask so a peer that
       # keeps sending cannot keep the loop busy for the whole window.
@@ -2712,6 +2738,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         0
       elif server.idleTimeout > 0 or server.headerTimeout > 0 or
         server.bodyTimeout > 0 or server.writeTimeout > 0 or
+        server.websocketIdleTimeout > 0 or
         server.closeDancesPending > 0 or
         server.goneEventQueuesPending > 0 or server.draining or
         server.awaitingDispatchPending.load(moRelaxed) > 0:
@@ -3255,7 +3282,8 @@ proc newServer*(
   bodyTimeout = 60.0, # Seconds
   idleTimeout = 10.0, # Seconds
   shutdownDrainTimeout = 10.0, # Seconds
-  writeTimeout = 30.0 # Seconds
+  writeTimeout = 30.0, # Seconds
+  websocketIdleTimeout = 0.0 # Seconds
 ): Server {.raises: [QummyError].} =
   ## Creates a new HTTP server. The request handler will be called for incoming
   ## HTTP requests. The WebSocket handler will be called for WebSocket events.
@@ -3368,6 +3396,7 @@ proc newServer*(
   result.bodyTimeout = bodyTimeout
   result.idleTimeout = idleTimeout
   result.writeTimeout = writeTimeout
+  result.websocketIdleTimeout = websocketIdleTimeout
   result.shutdownDrainTimeout = shutdownDrainTimeout
   result.rand = initRand()
 
