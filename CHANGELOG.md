@@ -8,6 +8,19 @@ release.
 
 ### Added
 
+- `QUMMY_CLOSE_REASONS=1` prints why each client connection was closed, one
+  line per reason with its count, to stderr when the server drains and when it
+  is torn down. Every close path in the select loop names itself: a peer's EOF
+  or reset (with the `recv` errno), a send error, a selector error, a parser
+  refusal, a response `Connection: close`, the idle / header / body deadline,
+  the half-close sweep, the WebSocket close deadlines, the 503 past
+  `maxConnections`, the drain, and teardown. It is a diagnostic: nothing reads
+  a counter to decide anything, and without the variable nothing is printed.
+  The same run also reports how many connections were accepted and how many
+  `accept` calls failed, so the two can be compared. Measured with it: at
+  `-c4000` every cut on this machine is the peer's RST, and the accept queue
+  (one accept per select pass, backlog 128) is what produces it.
+
 - Two bounds that fail visibly instead of growing silently. `newServer` takes
   `maxConnections` (4096) and `maxQueuedTasks` (4096). A connection past the
   connection cap is answered `503` with `Connection: close` and counted, never

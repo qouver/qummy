@@ -144,6 +144,31 @@ type
   MessageKind* = enum
     TextMessage, BinaryMessage, Ping, Pong
 
+  CloseReason = enum
+    ## Why the select loop closed a client connection. Plan-performance row 4:
+    ## at -c4000 wrk reported 100k+ read errors per run and nothing in the
+    ## process counted a cut, so the number could not be attributed to this
+    ## server or to the client. These are counters only: no close decision
+    ## reads them, and a connection is counted once, when it is closed.
+    crNone ## Not closed through a counted path
+    crRecvEof ## recv() == 0: the peer half-closed and the connection closed
+    crRecvError ## recv() < 0: reset or another error
+    crSendError ## send() returned <= 0 on the Write path
+    crErrorEvent ## The selector reported Error, not a half-close
+    crParserClose ## The HTTP parser refused the bytes (prClose)
+    crAfterSendClose ## The response itself asked for the close
+    crIdleTimeout
+    crHeaderTimeout
+    crBodyTimeout
+    crHalfCloseSweep ## Read-closed with nothing in flight, closed by the sweep
+    crWebSocketDeadline ## A WebSocket close dance ran past its deadline
+    crWebSocketQueuedClose ## A queued WebSocket Close frame never left
+    crMaxConnections ## 503 past maxConnections
+    crDraining ## Shutdown drain: nothing left to deliver
+    crDrainDeadline ## Shutdown drain window ran out
+    crSelectorError ## The selector refused an update on an open connection
+    crShutdown ## Still open when the server was torn down
+
   RequestHandler* = proc(request: Request) {.gcsafe.}
 
   WebSocketHandler* = proc(
@@ -175,6 +200,18 @@ type
     # while a leftover entry waits for its pass, and a bare handle would drain
     # the new connection's bytes with the old one's parse state.
     pipelinedPending: seq[tuple[clientSocket: SocketHandle, clientId: uint64]]
+    # Plan-performance row 4: one count per closed connection, by the path that
+    # closed it, printed when the server exits. Select loop only, so a plain
+    # array is enough; nothing reads it to decide anything.
+    closeReasons: array[CloseReason, int]
+    closeReasonsPrinted: bool
+    acceptedConnections: int ## Plan-performance row 4: accepted, for the ratio
+      ## against closed. Select loop only.
+    # Plan-performance row 4: errno of each recv() failure that closed a
+    # connection. "recv-error" alone does not say whether the peer reset, the
+    # kernel ran out of buffer, or the descriptor was already gone. Select loop
+    # only.
+    recvErrorErrnos: Table[cint, int]
     rand: Rand
     workerThreads: seq[Thread[Server]]
     serving: Atomic[bool]
@@ -291,6 +328,10 @@ type
       upgradedToWebSocket, closeFrameSent, closeDanceCounted: bool
       closeFrameSentAt: float64
 
+      # Plan-performance row 4: the first close path that decides this
+      # connection is finished names itself here, and the select loop counts it
+      # once when the socket is actually closed. Never read by a close decision.
+      closeReason: CloseReason
       httpRejected: bool # A 400 is queued, discard further input
       # The peer half-closed its side: it will not send another request, but it
       # still reads the response. Read is not armed again for this connection,
@@ -380,6 +421,70 @@ proc log(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].} 
         )
       except Exception:
         discard # stderr itself is gone; there is nowhere left to report to
+
+proc closeReasonName(reason: CloseReason): string {.raises: [].} =
+  case reason
+  of crNone: "none"
+  of crRecvEof: "recv-eof"
+  of crRecvError: "recv-error"
+  of crSendError: "send-error"
+  of crErrorEvent: "error-event"
+  of crParserClose: "parser-close"
+  of crAfterSendClose: "after-send-close"
+  of crIdleTimeout: "idle-timeout"
+  of crHeaderTimeout: "header-timeout"
+  of crBodyTimeout: "body-timeout"
+  of crHalfCloseSweep: "half-close-sweep"
+  of crWebSocketDeadline: "websocket-deadline"
+  of crWebSocketQueuedClose: "websocket-queued-close"
+  of crMaxConnections: "max-connections"
+  of crDraining: "draining"
+  of crDrainDeadline: "drain-deadline"
+  of crSelectorError: "selector-error"
+  of crShutdown: "shutdown"
+
+proc markClose(dataEntry: DataEntry, reason: CloseReason) {.inline.} =
+  ## Names the path that decided this connection is finished. The first path to
+  ## decide wins: the close happens later in the same pass, and a sweep or a
+  ## teardown that re-checks the entry must not relabel it. Never read by any
+  ## close decision.
+  if dataEntry.closeReason == crNone:
+    dataEntry.closeReason = reason
+
+proc noteClose(server: Server, dataEntry: DataEntry) {.inline.} =
+  inc server.closeReasons[dataEntry.closeReason]
+
+proc printCloseReasons(server: Server) {.raises: [].} =
+  ## Plan-performance row 4: one line per close reason, at exit, when
+  ## `QUMMY_CLOSE_REASONS` is set in the environment. Off by default so a
+  ## library user's stderr stays what it was and a test that captures stderr
+  ## is not surprised by it.
+  if server.closeReasonsPrinted:
+    return
+  server.closeReasonsPrinted = true
+  if getEnv("QUMMY_CLOSE_REASONS") == "":
+    return
+  var total: int
+  for reason in CloseReason:
+    total += server.closeReasons[reason]
+  try:
+    stderr.writeLine("Qummy: connection close reasons, ", $total, " closed")
+    stderr.writeLine(
+      "Qummy: accepted ", $server.acceptedConnections, " connection(s), ",
+      $server.acceptFailures.load(moRelaxed), " accept failure(s)"
+    )
+    for reason in CloseReason:
+      if server.closeReasons[reason] > 0:
+        stderr.writeLine(
+          "Qummy:   ", closeReasonName(reason), " ", $server.closeReasons[reason]
+        )
+    for errno, count in server.recvErrorErrnos:
+      stderr.writeLine(
+        "Qummy:   recv-error errno ", $errno, " (",
+        osErrorMsg(OSErrorCode(errno)), ") ", $count
+      )
+  except Exception:
+    discard # stderr is gone; there is nowhere left to report to
 
 proc headerContainsToken(headers: var HttpHeaders, key, token: string): bool =
   # If a header looks like `Accept-Encoding: gzip,deflate` then we may want to
@@ -2050,6 +2155,7 @@ proc afterRecvHttp(
   ## the responses in the order the requests arrived (RFC 9112 9.3.2).
   case server.parseRequests(clientSocket, dataEntry)
   of prClose:
+    dataEntry.markClose(crParserClose)
     true
   of prDispatched, prWaitForData, prRejected:
     false
@@ -2120,13 +2226,18 @@ proc closeReadClosedOrParse(
     return false
   if dataEntry.bytesReceived == 0 or server.draining or
     dataEntry.upgradedToWebSocket or dataEntry.httpRejected:
+    dataEntry.markClose(crRecvEof)
     return true
   case server.parseRequests(clientSocket, dataEntry)
   of prDispatched, prRejected:
     # A request reached a worker, or a 400 was queued: the connection is still
     # owed that response before it can close.
     false
-  of prClose, prWaitForData:
+  of prClose:
+    dataEntry.markClose(crParserClose)
+    true
+  of prWaitForData:
+    dataEntry.markClose(crRecvEof)
     true
 
 proc afterSend(
@@ -2164,6 +2275,7 @@ proc afterSend(
       dataEntry.closeFrameSent = true
       dataEntry.closeFrameSentAt = epochTime()
     if outgoingBuffer.closeConnection:
+      dataEntry.markClose(crAfterSendClose)
       return true
   # If we don't have any more outgoing buffers, update the selector. A peer
   # that half-closed its side is owed nothing else: the response has been
@@ -2258,6 +2370,24 @@ proc drainPipelinedParse(
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   withLock server.taskQueueLock:
     server.destroyCalled = true
+  # Plan-performance row 4: whatever is still open when the server is torn down
+  # is counted under the reason that got it here, or as a shutdown close.
+  if server.selector != nil:
+    for clientSocket in server.clientSockets:
+      var counted = false
+      try:
+        let dataEntry = server.selector.getData(clientSocket)
+        if dataEntry.closeReason == crNone:
+          dataEntry.closeReason = crShutdown
+        server.noteClose(dataEntry)
+        counted = true
+      except Exception as e:
+        # Tolerated: the descriptor is already gone from the selector, so there
+        # is no entry to read and the connection still has to be closed.
+        discard
+      if not counted:
+        inc server.closeReasons[crShutdown]
+  server.printCloseReasons()
   if server.selector != nil:
     try:
       server.selector.close()
@@ -2342,6 +2472,7 @@ proc sweepTimeouts(
         # runs when the peer sends something: a peer that goes silent held its
         # connection slot with no timer at all (stability row 8).
         server.log(DebugLevel, "Closed WebSocket, close deadline")
+        dataEntry.markClose(crWebSocketDeadline)
         needClosing.incl(clientSocket)
         continue
       if dataEntry.closeFrameSentAt == 0 and dataEntry.closeFrameQueuedAt > 0 and
@@ -2354,6 +2485,7 @@ proc sweepTimeouts(
         # a close that can never reach the peer has held its slot long enough.
         # A frame that did go out keeps the sent-time clock above.
         server.log(DebugLevel, "Closed WebSocket, close deadline")
+        dataEntry.markClose(crWebSocketQueuedClose)
         needClosing.incl(clientSocket)
         continue
     if dataEntry.upgradedToWebSocket or dataEntry.requestCounter > 0 or
@@ -2367,6 +2499,7 @@ proc sweepTimeouts(
       # without queueing anything would otherwise pin the socket, because the
       # deadline below deliberately skips a connection that has sent bytes.
       needClosing.incl(clientSocket)
+      dataEntry.markClose(crHalfCloseSweep)
       continue
     let (timeout, deadlineName) =
       if dataEntry.requestState.headersParsed:
@@ -2378,6 +2511,11 @@ proc sweepTimeouts(
     if timeout > 0 and
       float64(now - dataEntry.lastActivityAt) / 1e9 > timeout:
       server.log(DebugLevel, "Dropped connection, ", deadlineName, " deadline")
+      dataEntry.markClose(
+        if deadlineName == "body": crBodyTimeout
+        elif deadlineName == "header": crHeaderTimeout
+        else: crIdleTimeout
+      )
       needClosing.incl(clientSocket)
 
   # `activeWebSockets` gains an entry on the handler thread and loses it only
@@ -2408,6 +2546,10 @@ proc beginShutdownDrain(server: Server) {.raises: [IOSelectorsException].} =
   ## a worker is about to produce is what the old immediate destroy threw away.
   server.draining = true
   server.drainDeadlineAt = epochTime() + server.shutdownDrainTimeout
+  # Plan-performance row 4: the histogram is a snapshot of what the run did, so
+  # it is taken here, before the drain closes the idle keep-alive connections
+  # and labels them all "draining".
+  server.printCloseReasons()
   if server.socket.int != 0:
     try:
       server.selector.unregister(server.socket)
@@ -2663,10 +2805,12 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                 " (", $count, " connections rejected so far)"
               )
             server.clientSockets.incl(clientSocket)
+            inc server.acceptedConnections
             let dataEntry = DataEntry(kind: ClientSocketEntry)
             dataEntry.clientId = server.rand.next()
             dataEntry.recvBuf.setLen(initialRecvBufLen)
             dataEntry.lastActivityAt = getMonoTime().ticks
+            dataEntry.markClose(crMaxConnections)
             server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
             discard server.rejectHttp(clientSocket, dataEntry, 503)
             continue
@@ -2675,6 +2819,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             server.setNoDelay(clientSocket)
 
           server.clientSockets.incl(clientSocket)
+          inc server.acceptedConnections
 
           let dataEntry = DataEntry(kind: ClientSocketEntry)
           dataEntry.clientId = server.rand.next()
@@ -2700,6 +2845,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           # reset (recv < 0) closes from there.
           let dataEntry = server.selector.getData(readyKey.fd)
           if Read notin readyKey.events or dataEntry.upgradedToWebSocket:
+            dataEntry.markClose(crErrorEvent)
             needClosing.incl(readyKey.fd.SocketHandle)
             continue
 
@@ -2743,9 +2889,13 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             except Exception as e:
               # Defect included: the connection is closed rather than the pass
               # abandoned; the handle is already suspect by the time we are here.
+              dataEntry.markClose(crSelectorError)
               needClosing.incl(readyKey.fd.SocketHandle)
             continue
           else:
+            dataEntry.markClose(crRecvError)
+            when defined(posix):
+              inc server.recvErrorErrnos.mgetOrPut(osLastError().cint, 0)
             needClosing.incl(readyKey.fd.SocketHandle)
             continue
 
@@ -2755,6 +2905,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           else:
             # Nothing the kernel will take, or the socket is gone. Both used to
             # close here; a slow peer still closes, the Write event reports it.
+            dataEntry.markClose(crSendError)
             needClosing.incl(readyKey.fd.SocketHandle)
             continue
         elif Write in readyKey.events:
@@ -2813,10 +2964,15 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         let dataEntry = server.selector.getData(clientSocket)
         if dataEntry.requestCounter == 0 and
           dataEntry.outgoingBuffers.len == 0:
+          dataEntry.markClose(crDraining)
           needClosing.incl(clientSocket)
 
     for clientSocket in needClosing:
       let dataEntry = server.selector.getData(clientSocket)
+      # Plan-performance row 4: counted here, exactly once, whatever path put
+      # the socket in the set. An unmarked entry closed through a path that
+      # does not mark shows up as "none" rather than being guessed at.
+      server.noteClose(dataEntry)
       try:
         server.selector.unregister(clientSocket)
       except Exception as e:
@@ -2880,6 +3036,12 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           "Shutdown drain deadline reached, closing ",
           $server.clientSockets.len, " connection(s)"
         )
+        for clientSocket in server.clientSockets:
+          try:
+            server.selector.getData(clientSocket).markClose(crDrainDeadline)
+          except Exception as e:
+            # Tolerated: the entry is already unreadable; destroy counts it.
+            discard
         server.destroy(true)
         return
 
