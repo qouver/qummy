@@ -81,6 +81,31 @@ Numbers measured before the fork on different hardware are not carried over
 here: they were not reproducible from this repository and would be read as this
 project's performance.
 
+## The client is the ceiling on this box
+
+`wrk` and the server share the same cores, so above roughly 90,000 req/s the
+load generator, not the server, is the limit. Two things follow, and both are
+written into `bench/results/<commit>.md`:
+
+- **Both sides' CPU is recorded.** A row where the client used more than one
+  core is measuring the client too. The `## CPU, per server and per client`
+  block carries it, so a headline number can be read with its own overhead.
+- **`wrk`'s `Socket errors:` line is recorded** per run. At `-c4000` the
+  untouched tree reports 90,000 to 180,000 read errors per 10-second run, which
+  means those connections were cut, not served. A run with a large read-error
+  count is a client ceiling rather than a server defect, and it is published
+  next to the other runs instead of being dropped.
+
+Probe it yourself before trusting a fast row:
+
+```sh
+# server must already be listening on $PORT
+wrk -t10 -c4000 -d10s http://127.0.0.1:$PORT/
+```
+
+The table is still the 14 rows it always was; the CPU and socket-error blocks
+are additive, so a reader can tell a server number from a client-limited one.
+
 ## Gzip threshold
 
 `respond` compresses a body with `zippy` at `BestSpeed` when the client accepts

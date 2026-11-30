@@ -11,6 +11,10 @@
 # moment. Do not compare them with measurements from other hardware.
 set -eu
 
+# bash prints 0m10.030s and dash 10.03; the parser below accepts both.
+TIMEFORMAT='real %R user %U sys %S'
+export TIMEFORMAT
+
 WRK_ARGS=${WRK_ARGS:-"-t10 -c100 -d10s"}
 WRK_RUNS=${WRK_RUNS:-3}
 PORT=${PORT:-8080}
@@ -22,6 +26,7 @@ BIN=${TMPDIR:-/tmp}/qummy-bench-$$
 TABLE=$BIN/table.md
 RAW=$BIN/raw.txt
 SKIPPED=$BIN/skipped.md
+CPU=$BIN/cpu.txt
 SERVER_PID=
 LOG=
 
@@ -56,6 +61,39 @@ mkdir -p "$BIN" "$ROOT/bench/results"
 : > "$TABLE"
 : > "$RAW"
 : > "$SKIPPED"
+: > "$CPU"
+
+# cpu_seconds <pid>: CPU time this process has used so far, in seconds. Both
+# `ps` formats are handled: macOS "0:01.34" and Linux "00:00:01".
+cpu_seconds() {
+  ps -o time= -p "$1" 2>/dev/null | awk '
+    NF {
+      gsub(/[ \t]/, "")
+      n = split($0, days, "-")
+      n = split(days[n], parts, ":")
+      sec = 0
+      for (i = 1; i <= n; i++) sec = sec * 60 + parts[i]
+      printf "%.2f", sec
+      exit
+    }
+    END { if (!NF) printf "0" }'
+}
+
+# seconds <real|user|sys> <timefile>: one figure out of `time`'s output.
+# Handles dash's "real 10.03" and bash's "real 0m10.030s".
+seconds() {
+  awk -v key="$1" '
+    function toSec(v,  parts, n, i, sec) {
+      sub(/s$/, "", v)
+      n = split(v, parts, "m")
+      sec = 0
+      for (i = 1; i <= n; i++) sec = sec * 60 + parts[i]
+      return sec
+    }
+    $1 == key { if (NF > 1) value = $2; next }
+    /^real|^user|^sys/ { if ($1 == key && NF > 1) value = $2 }
+    END { if (value != "") printf "%.2f", toSec(value); else printf "0" }' "$2"
+}
 
 port_open() {
   if command -v nc >/dev/null 2>&1; then
@@ -117,10 +155,22 @@ measure() {
   runs=
   run=1
   while [ "$run" -le "$WRK_RUNS" ]; do
-    raw=$(wrk $WRK_ARGS "http://127.0.0.1:$PORT/") || {
+    srv_cpu_before=$(cpu_seconds "$SERVER_PID")
+    if ! { time wrk $WRK_ARGS "http://127.0.0.1:$PORT/" >"$BIN/wrk.out" 2>&1; } 2>"$BIN/time.txt"; then
       stop_server
       die "wrk failed against $label"
-    }
+    fi
+    srv_cpu_after=$(cpu_seconds "$SERVER_PID")
+    raw=$(cat "$BIN/wrk.out")
+    real=$(seconds real "$BIN/time.txt")
+    wrk_cpu=$(awk -v u="$(seconds user "$BIN/time.txt")" \
+                  -v s="$(seconds sys "$BIN/time.txt")" \
+                  'BEGIN { printf "%.2f", u + s }')
+    srv_cpu=$(awk -v a="$srv_cpu_before" -v b="$srv_cpu_after" \
+                  'BEGIN { printf "%.2f", b - a }')
+    sock=$(printf '%s\n' "$raw" | awk '/Socket errors:/ { sub(/^[ \t]+/, ""); print; exit }')
+    printf '%s|%s|%s|%s|%s|%s\n' \
+      "$label" "$workload" "$srv_cpu" "$real" "$wrk_cpu" "$sock" >> "$CPU"
     rps=$(printf '%s\n' "$raw" | awk '/Requests\/sec:/ {print $2}')
     [ -n "$rps" ] || { stop_server; die "wrk printed no Requests/sec for $label"; }
     runs="$runs $rps"
@@ -283,6 +333,49 @@ tree=clean
     echo "| --- | --- |"
     cat "$SKIPPED"
   fi
+  if [ -s "$CPU" ]; then
+    echo
+    echo "## CPU, per server and per client"
+    echo
+    echo "Both sides of the same run, as a percentage of one core. The server"
+    echo "figure is the process's CPU time across the wrk run divided by that"
+    echo "run's wall time; the wrk figure is user+sys out of \`time\`. A client"
+    echo "above 100% used more than one core, which on this machine means it was"
+    echo "measuring partly itself."
+    echo
+    echo "| Server | Workload | Server cpu | wrk cpu |"
+    echo "| --- | --- | --- | --- |"
+    awk -F'|' '
+      {
+        key = $1 " (" $2 ")"
+        server[key] += $3
+        client[key] += $5
+        real[key] += $4
+        runs[key] += 1
+      }
+      END {
+        for (key in server) {
+          printf "| %s | %.0f%% | %.0f%% |\n",
+            key,
+            (real[key] > 0 ? 100.0 * server[key] / real[key] : 0),
+            (real[key] > 0 ? 100.0 * client[key] / real[key] : 0)
+        }
+      }' "$CPU" | sort
+
+    echo
+    echo "## wrk socket errors"
+    echo
+    echo "Every \`Socket errors:\` line wrk printed. Read errors are connections"
+    echo "the client could not keep up with, not a server defect; see"
+    echo "\`docs/benchmarks.md\` for the ceiling. A run with a large read-error"
+    echo "count is a client-limited number and is published next to the others"
+    echo "rather than dropped."
+    echo
+    echo '```'
+    awk -F'|' '{ printf "%s (%s): %s\n", $1, $2, $6 }' "$CPU"
+    echo '```'
+  fi
+
   echo
   echo "## Raw wrk output"
   echo
