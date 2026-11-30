@@ -80,7 +80,9 @@ cpu_seconds() {
 }
 
 # seconds <real|user|sys> <timefile>: one figure out of `time`'s output.
-# Handles dash's "real 10.03" and bash's "real 0m10.030s".
+# Handles both shapes this script meets: dash's three lines, each "real 10.03",
+# and bash's TIMEFORMAT, one line "real 1.008 user 0.001 sys 0.002". The value
+# is scanned by field name, never by position, so the shape does not matter.
 seconds() {
   awk -v key="$1" '
     function toSec(v,  parts, n, i, sec) {
@@ -90,8 +92,11 @@ seconds() {
       for (i = 1; i <= n; i++) sec = sec * 60 + parts[i]
       return sec
     }
-    $1 == key { if (NF > 1) value = $2; next }
-    /^real|^user|^sys/ { if ($1 == key && NF > 1) value = $2 }
+    {
+      for (i = 1; i < NF; i++) {
+        if ($i == key) { value = $(i + 1); break }
+      }
+    }
     END { if (value != "") printf "%.2f", toSec(value); else printf "0" }' "$2"
 }
 
@@ -168,11 +173,15 @@ measure() {
                   'BEGIN { printf "%.2f", u + s }')
     srv_cpu=$(awk -v a="$srv_cpu_before" -v b="$srv_cpu_after" \
                   'BEGIN { printf "%.2f", b - a }')
-    sock=$(printf '%s\n' "$raw" | awk '/Socket errors:/ { sub(/^[ \t]+/, ""); print; exit }')
-    printf '%s|%s|%s|%s|%s|%s\n' \
-      "$label" "$workload" "$srv_cpu" "$real" "$wrk_cpu" "$sock" >> "$CPU"
     rps=$(printf '%s\n' "$raw" | awk '/Requests\/sec:/ {print $2}')
     [ -n "$rps" ] || { stop_server; die "wrk printed no Requests/sec for $label"; }
+    # wrk prints this line only when at least one counter is non-zero, so an
+    # absent line means a clean run and is recorded as such, not as a blank.
+    sock=$(printf '%s\n' "$raw" | awk '/Socket errors:/ { sub(/^[ \t]+/, ""); print; exit }')
+    [ -n "$sock" ] || sock="none"
+    printf '%s|%s|%s|%s|%s|%s|%s\n' \
+      "$label" "$workload" "$srv_cpu" "$real" "$wrk_cpu" "$sock" "$rps" \
+      >> "$CPU"
     runs="$runs $rps"
     printf '\n=== %s run %s/%s ===\n%s\n' "$label" "$run" "$WRK_RUNS" "$raw" >> "$RAW"
     run=$((run+1))
@@ -347,11 +356,9 @@ tree=clean
     echo "| --- | --- | --- | --- |"
     awk -F'|' '
       {
-        key = $1 " (" $2 ")"
-        server[key] += $3
-        client[key] += $5
-        real[key] += $4
-        runs[key] += 1
+        server[$1] += $3
+        client[$1] += $5
+        real[$1] += $4
       }
       END {
         for (key in server) {
@@ -365,14 +372,14 @@ tree=clean
     echo
     echo "## wrk socket errors"
     echo
-    echo "Every \`Socket errors:\` line wrk printed. Read errors are connections"
+    echo "\`none\` means wrk printed no error line at all. Read errors are connections"
     echo "the client could not keep up with, not a server defect; see"
     echo "\`docs/benchmarks.md\` for the ceiling. A run with a large read-error"
     echo "count is a client-limited number and is published next to the others"
     echo "rather than dropped."
     echo
     echo '```'
-    awk -F'|' '{ printf "%s (%s): %s\n", $1, $2, $6 }' "$CPU"
+    awk -F'|' '{ printf "%s: %s at %s req/s\n", $1, $6, $7 }' "$CPU"
     echo '```'
   fi
 
