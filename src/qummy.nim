@@ -34,6 +34,11 @@ export Port, common, httpheaders, queryparams
 
 const
   whitespace = {' ', '\t'}
+  # RFC 9110 5.6.2: tchar is everything a field-name may be built from
+  tchar = {
+    'a'..'z', 'A'..'Z', '0'..'9', '!', '#', '$', '%', '&', '\'', '*', '+',
+    '-', '.', '^', '_', '`', '|', '~'
+  }
   listenBacklogLen = 128
   maxEventsPerSelectLoop = 64
   initialRecvBufLen = (4 * 1024) - 9 # 8 byte cap field + null terminator
@@ -693,6 +698,48 @@ proc respond*(
 
   if queueWasEmpty:
     request.server.trigger(request.server.responseQueued)
+
+const hostChars = {
+  'a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~', '!', '$', '&', '\'',
+  '(', ')', '*', '+', ',', ';', '=', '%'
+}
+
+proc validHost(v: string): bool {.raises: [].} =
+  ## RFC 3986 3.2.2: uri-host is a reg-name, an IPv4address or an IP-literal,
+  ## followed by an optional `:port`. The comma is a legal sub-delim inside a
+  ## reg-name; a space is not, which is why `Host: a, b` is two values and
+  ## `Host: a,b` is one host.
+  if v.len == 0:
+    return false
+  var hostEnd = v.len
+  if v[0] == '[': # IP-literal
+    let closing = find(v, ']')
+    if closing < 0 or closing == 1:
+      return false
+    for i in 1 ..< closing:
+      if v[i] notin {'0'..'9', 'a'..'f', 'A'..'F', ':', '.', '%'}:
+        return false
+    hostEnd = closing + 1
+  else:
+    var colon = -1
+    for i in 0 ..< v.len:
+      if v[i] == ':':
+        if colon >= 0:
+          return false # A reg-name carries no colon, and a port comes once
+        colon = i
+      elif v[i] notin hostChars:
+        return false
+    if colon == 0:
+      return false # Empty host
+    if colon > 0:
+      hostEnd = colon
+  if hostEnd < v.len: # `:port`, *DIGIT
+    if v[hostEnd] != ':':
+      return false
+    for i in hostEnd + 1 ..< v.len:
+      if v[i] notin {'0'..'9'}:
+        return false
+  true
 
 proc rejectHttp(
   server: Server,
@@ -1475,6 +1522,13 @@ proc afterRecvHttp(
         lineEnd = headersEnd
 
       var lineLen = lineEnd - lineStart
+      if lineNum > 0 and lineLen > 0 and
+        dataEntry.recvBuf[lineStart] in whitespace:
+        # RFC 9112 5.2: obs-fold is obsolete, and a server must either reject
+        # the message or replace the fold with SP. A parser that trims instead
+        # invents a field of its own, which is neither.
+        server.log(DebugLevel, "Dropped connection, obs-fold in headers")
+        return server.rejectHttp(clientSocket, dataEntry, 400)
       while lineLen > 0 and dataEntry.recvBuf[lineStart] in whitespace:
         inc lineStart
         dec lineLen
@@ -1547,14 +1601,18 @@ proc afterRecvHttp(
           var line = dataEntry.recvBuf[lineStart ..< lineStart + lineLen]
           dataEntry.requestState.headers.add((move line, ""))
         else:
-          if splitAt > lineStart and
-            dataEntry.recvBuf[splitAt - 1] in whitespace:
-            # RFC 9112 5.1: a field name may not be followed by whitespace
-            # before the colon
-            server.log(
-              DebugLevel,
-              "Dropped connection, whitespace before header colon"
-            )
+          # RFC 9112 5.1: field-name = token, and nothing else may sit
+          # between it and the colon. Whitespace before the colon is the shape
+          # that lets a front-end and this parser disagree about where the
+          # next field, and the body, begins (CVE-2021-22960, CVE-2023-4527).
+          var nameOk = splitAt > lineStart
+          if nameOk:
+            for i in lineStart ..< splitAt:
+              if dataEntry.recvBuf[i] notin tchar:
+                nameOk = false
+                break
+          if not nameOk:
+            server.log(DebugLevel, "Dropped connection, invalid field name")
             return server.rejectHttp(clientSocket, dataEntry, 400)
 
           var
@@ -1600,9 +1658,11 @@ proc afterRecvHttp(
     var
       foundContentLength, foundTransferEncoding: bool
       hostCount: int
+      hostValue: string
     for (k, v) in dataEntry.requestState.headers:
       if cmpIgnoreCase(k, "Host") == 0:
         inc hostCount
+        hostValue = v
       elif cmpIgnoreCase(k, "Content-Length") == 0:
         if foundContentLength:
           # This is a second Content-Length header, not valid
@@ -1634,6 +1694,13 @@ proc afterRecvHttp(
     if dataEntry.requestState.httpVersion == Http11 and hostCount != 1:
       # RFC 9112 3.2: an HTTP/1.1 request has exactly one Host
       server.log(DebugLevel, "Dropped connection, Host count is ", $hostCount)
+      return server.rejectHttp(clientSocket, dataEntry, 400)
+
+    if hostCount == 1 and not validHost(hostValue):
+      # RFC 9112 3.2: Host is uri-host[:port] (RFC 3986 3.2.2). An empty value
+      # is a legal empty reg-name to RFC 9110 4.2.3, but there is nothing to
+      # route on, so it is refused here on purpose.
+      server.log(DebugLevel, "Dropped connection, malformed Host: ", hostValue)
       return server.rejectHttp(clientSocket, dataEntry, 400)
 
     if dataEntry.requestState.contentLength < 0:

@@ -11,11 +11,15 @@
 ## The handler echoes the fields the deviations would create, so a case can say
 ## which field the parser made instead of only which status came back.
 
-import qummy, ./raw_tcp, ./corpus
+import qummy, ./raw_tcp
+import std/atomics, std/os
 
 const port = Port(8102)
 
+var handlerCalls: Atomic[int]
+
 proc handler(request: Request) =
+  discard handlerCalls.fetchAdd(1, moRelaxed)
   request.respond(200,
     body = request.path & "|" & request.headers["X Test"] &
       "|" & request.headers["X-B"] & "|" & request.headers["X-A"]
@@ -83,18 +87,25 @@ proc requesterProc() =
     echo "  tab after the colon: 200, still a legal field line"
 
   block:
+    # RFC 9112 5.1: field-name = token; a space is not in tchar, so this is not
+    # the field `X-Test` and not a field at all.
+    let before = handlerCalls.load(moRelaxed)
     let response = exchange(port,
       "GET /x HTTP/1.1\r\nHost: l\r\nX Test: 1\r\nConnection: close\r\n\r\n"
     )
-    # RFC 9112 5.1: field-name = token; a space is not in tchar.
-    echo "  space inside a field name: ", response.splitLines()[0],
-      ", body ", repr(bodyOf(response))
-    xfail("space inside a field name is accepted as a field",
-      "correctness 7",
-      not response.startsWith("HTTP/1.1 400"))
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    doAssert "Content-Length: 0" in response, repr(response)
+    doAssert "Connection: close" in response, repr(response)
+    doAssert bodyOf(response) == "", repr(response)
+    sleep(50)
+    doAssert handlerCalls.load(moRelaxed) == before,
+      "a request with a space in a field name reached the handler"
+    echo "  space inside a field name: 400, handler not called"
 
   block:
-    # RFC 9112 5.2: this line is a continuation of X-A, not a field of its own.
+    # RFC 9112 5.2: obs-fold is obsolete, so this line is a 400. It is not a
+    # continuation X-A can absorb and not the field X-B either.
+    let before = handlerCalls.load(moRelaxed)
     let response = exchange(port,
       "GET /x HTTP/1.1\r\n" &
       "Host: l\r\n" &
@@ -103,13 +114,16 @@ proc requesterProc() =
       "Connection: close\r\n" &
       "\r\n"
     )
-    echo "  obs-fold continuation: ", response.splitLines()[0],
-      ", body ", repr(bodyOf(response))
-    xfail("an obs-fold line becomes a field of its own",
-      "correctness 7",
-      not response.startsWith("HTTP/1.1 400"))
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    doAssert "Content-Length: 0" in response, repr(response)
+    doAssert "Connection: close" in response, repr(response)
+    doAssert bodyOf(response) == "", repr(response)
+    doAssert "X-B" notin response, repr(response)
+    sleep(50)
+    doAssert handlerCalls.load(moRelaxed) == before,
+      "a request with an obs-fold line reached the handler"
+    echo "  obs-fold header line: 400, handler not called"
 
-  summarize()
   echo "Done, shut down the server"
   server.close()
 

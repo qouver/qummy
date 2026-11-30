@@ -29,6 +29,16 @@ release.
 
 ### Fixed
 
+- A header line is validated before it becomes a field. The name must be a
+  token (RFC 9110 5.6.2), so `X Test: 1` is a 400 instead of the field
+  `X-Test`; a line that starts with a space or tab while headers are being
+  parsed is a 400 instead of a field of its own (RFC 9112 5.2, obs-fold); and
+  `Host` must parse as `uri-host[:port]`, so an empty value and `Host: a, b`
+  are 400. Both shapes let this parser and a front-end disagree about where
+  the next field and the body begin (CVE-2021-22960, CVE-2023-4527). A comma
+  inside a reg-name is legal and `Host: a,b` still answers 200. Refusing the
+  empty Host is stricter than RFC 9110 4.2.3, which allows an empty reg-name:
+  there is nothing to route on, so it is a stated policy choice.
 - A peer that sends a complete request and then half-closes its side
   (`shutdown(SHUT_WR)`) now gets its response. Before this, `recv` returning 0
   was treated as an abort and the connection was closed on the spot, so the
