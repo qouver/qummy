@@ -73,6 +73,36 @@ proc requesterProc() =
     echo "  trailer field: 200, one response, trailer not a request"
 
   block:
+    # Legal: HTAB is allowed inside a trailer field value.
+    let response = post("5\r\nhello\r\n0\r\nX-T: a\tb\r\n\r\n")
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert bodyOf(response) == "hello", repr(response)
+    echo "  trailer field with HTAB: 200, body intact"
+
+  block:
+    # Guard: cumulative trailer section past maxHeadersLen (8 KB) must close
+    # even when each individual trailer line is tiny.
+    var trailers = ""
+    for i in 0 ..< 500:
+      trailers.add("X-T: 0123456789abcdef\r\n")
+    let response = post("5\r\nhello\r\n0\r\n" & trailers & "\r\n")
+    doAssert response.len == 0, repr(response)
+    echo "  cumulative trailer section past maxHeadersLen: closed (guard)"
+
+  block:
+    # Guard: bare CR/LF and control characters in trailer lines must close.
+    for (label, trailerLine) in [
+      ("bare LF", "X-T: a\nb"),
+      ("bare CR", "X-T: a\rb"),
+      ("NUL", "X-T: a\0b"),
+      ("SOH", "X-T: a\x01b"),
+      ("DEL", "X-T: a\x7Fb"),
+    ]:
+      let response = post("5\r\nhello\r\n0\r\n" & trailerLine & "\r\n\r\n")
+      doAssert response.len == 0, label & ": " & repr(response)
+      echo "  ", label, " in trailer line: closed with no response (guard)"
+
+  block:
     # Guard: a chunk size that does not fit in an int, 17 hex digits.
     let response = post("FFFFFFFFFFFFFFFFF\r\n")
     doAssert response.len == 0, repr(response)

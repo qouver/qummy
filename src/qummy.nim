@@ -358,6 +358,7 @@ type
     headersParsed: bool
     chunked: bool
     inTrailer: bool
+    trailerBytes: int
     contentLength: int
     httpVersion: HttpVersion
     httpMethod: string
@@ -2009,29 +2010,47 @@ proc parseRequests(
     while true:
       if dataEntry.requestState.inTrailer:
         # The trailer-section after the last-chunk is zero or more field lines
-        # ended by an empty line, which ends the request body (RFC 9112 7.1.1)
+        # ended by an empty line, which ends the request body (RFC 9112 7.1.1).
+        # The cumulative trailer section is bounded by `maxHeadersLen` so a
+        # peer cannot stream trailer lines indefinitely on one request.
+        let remainingBudget =
+          server.maxHeadersLen - dataEntry.requestState.trailerBytes
+        if remainingBudget < 2:
+          server.log(DebugLevel, "Dropped connection, trailer too long")
+          return prClose # Trailer-section too long, close the connection
         if dataEntry.bytesReceived < 2:
           return prWaitForData # Need to receive more bytes
         let trailerLineEnd = dataEntry.recvBuf.find(
           "\r\n",
           0,
-          min(dataEntry.bytesReceived - 1, server.maxHeadersLen)
+          min(dataEntry.bytesReceived, remainingBudget) - 1
         )
         if trailerLineEnd < 0:
-          if dataEntry.bytesReceived > server.maxHeadersLen:
+          if dataEntry.bytesReceived >= remainingBudget:
             server.log(DebugLevel, "Dropped connection, trailer too long")
             return prClose # Trailer-section too long, close the connection
           return prWaitForData # Try again after receiving more bytes
 
+        for i in 0 ..< trailerLineEnd:
+          let c = dataEntry.recvBuf[i]
+          if (c < ' ' and c != '\t') or c == '\x7F':
+            server.log(
+              DebugLevel,
+              "Dropped connection, control character in trailer"
+            )
+            return prClose # Control character or bare CR/LF in trailer line
+
         let
           consumed = trailerLineEnd + 2
           bytesRemaining = dataEntry.bytesReceived - consumed
-        moveMem(
-          dataEntry.recvBuf[0].addr,
-          dataEntry.recvBuf[consumed].addr,
-          bytesRemaining
-        )
+        if bytesRemaining > 0:
+          moveMem(
+            dataEntry.recvBuf[0].addr,
+            dataEntry.recvBuf[consumed].addr,
+            bytesRemaining
+          )
         dataEntry.bytesReceived = bytesRemaining
+        dataEntry.requestState.trailerBytes += consumed
 
         if trailerLineEnd == 0: # Empty line, the request is complete
           server.dispatch(clientSocket, dataEntry)
