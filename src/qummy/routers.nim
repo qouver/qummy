@@ -1,4 +1,4 @@
-import ../qummy, std/strutils, webby/urls
+import ../qummy, std/[strutils, tables], webby/urls
 
 export queryparams
 
@@ -157,130 +157,313 @@ proc defaultMethodNotAllowedHandler(request: Request) =
   else:
     request.respond(405, headers, body)
 
+const maxStackSegments = 32
+
+type
+  PartKind = enum
+    pkLiteral
+    pkWildcard
+    pkMultiWildcard
+    pkParam
+    pkWildPrefix
+    pkWildSuffix
+    pkWildBoth
+
+  CompiledPart = object
+    kind: PartKind
+    literal: string
+
+  CompiledRoute = object
+    httpMethod: string
+    parts: seq[CompiledPart]
+    handler: RequestHandler
+    hasMultiWildcard: bool
+
+  StaticEntry = object
+    handlers: seq[(string, RequestHandler)]
+    hasLaterFallback: bool
+
+  PathSegment = object
+    start: int
+    len: int
+
 proc isPartialWildcard(test: string): bool {.inline.} =
   test.len >= 2 and (test.startsWith('*') or test.endsWith('*'))
 
-proc partialWildcardMatches(partialWildcard, test: string): bool {.inline.} =
-  let
-    wildcardPrefix = partialWildcard[0] == '*'
-    wildcardSuffix = partialWildcard[^1] == '*'
+proc isStaticRoute(parts: seq[string]): bool =
+  for part in parts:
+    if part == "*" or
+       part == "**" or
+       (part.len >= 2 and part[0] == '@') or
+       isPartialWildcard(part):
+      return false
+  true
+
+proc compilePart(part: string): CompiledPart =
+  if part == "*":
+    CompiledPart(kind: pkWildcard)
+  elif part.len >= 2 and part[0] == '@':
+    CompiledPart(kind: pkParam, literal: part[1 .. ^1])
+  elif part == "**":
+    CompiledPart(kind: pkMultiWildcard)
+  elif isPartialWildcard(part):
+    let
+      wildcardPrefix = part[0] == '*'
+      wildcardSuffix = part[^1] == '*'
+    if wildcardPrefix and not wildcardSuffix:
+      CompiledPart(kind: pkWildPrefix, literal: part[1 .. ^1])
+    elif wildcardSuffix and not wildcardPrefix:
+      CompiledPart(kind: pkWildSuffix, literal: part[0 .. ^2])
+    else:
+      CompiledPart(kind: pkWildBoth, literal: part[1 .. ^2])
+  else:
+    CompiledPart(kind: pkLiteral, literal: part)
+
+proc compileRoute(route: Route): CompiledRoute =
+  result.httpMethod = route.httpMethod
+  result.handler = route.handler
+  result.parts = newSeqOfCap[CompiledPart](route.parts.len)
+  for part in route.parts:
+    let compiled = compilePart(part)
+    if compiled.kind == pkMultiWildcard:
+      result.hasMultiWildcard = true
+    result.parts.add(compiled)
+
+proc collectPathSegments(
+  path: string,
+  stackSegs: var array[maxStackSegments, PathSegment],
+  heapSegs: var seq[PathSegment]
+): int {.inline.} =
+  var pos = 1
+  while true:
+    var nextSlash = pos
+    while nextSlash < path.len and path[nextSlash] != '/':
+      inc nextSlash
+    let seg = PathSegment(start: pos, len: nextSlash - pos)
+    if heapSegs.len > 0:
+      heapSegs.add(seg)
+    elif result < maxStackSegments:
+      stackSegs[result] = seg
+      inc result
+    else:
+      heapSegs = newSeqOfCap[PathSegment](maxStackSegments * 2)
+      for k in 0 ..< maxStackSegments:
+        heapSegs.add(stackSegs[k])
+      heapSegs.add(seg)
+    if nextSlash >= path.len:
+      break
+    pos = nextSlash + 1
+
+proc partMatchesSegment(
+  part: CompiledPart,
+  path: string,
+  seg: PathSegment
+): bool {.inline.} =
+  case part.kind
+  of pkLiteral:
+    part.literal.len == seg.len and
+      (seg.len == 0 or equalMem(part.literal[0].unsafeAddr, path[seg.start].unsafeAddr, seg.len))
+  of pkWildPrefix:
+    part.literal.len <= seg.len and
+      equalMem(
+        part.literal[0].unsafeAddr,
+        path[seg.start + seg.len - part.literal.len].unsafeAddr,
+        part.literal.len
+      )
+  of pkWildSuffix:
+    part.literal.len <= seg.len and
+      equalMem(
+        part.literal[0].unsafeAddr,
+        path[seg.start].unsafeAddr,
+        part.literal.len
+      )
+  of pkWildBoth:
+    part.literal.len <= seg.len and
+      find(path, part.literal, seg.start, seg.start + seg.len - 1) >= 0
+  of pkWildcard, pkParam, pkMultiWildcard:
+    true
+
+proc matchCompiledRoute(
+  route: CompiledRoute,
+  path: string,
+  segs: openArray[PathSegment],
+  captureParams: static bool,
+  request: Request = nil
+): bool =
+  if route.hasMultiWildcard:
+    if route.parts.len > segs.len:
+      return false
+  else:
+    if route.parts.len != segs.len:
+      return false
+
+  when captureParams:
+    if request.pathParams.len > 0:
+      request.pathParams.setLen(0)
 
   var
-    literalLen = partialWildcard.len
-    literalStart = 0
-  if wildcardPrefix:
-    dec literalLen
-    inc literalStart
-  if wildcardSuffix:
-    dec literalLen
+    i = 0
+    atLeastOneMultiWildcardMatch = false
+  for j in 0 ..< segs.len:
+    if i >= route.parts.len:
+      return false
 
-  if literalLen > test.len:
-    return false
+    let seg = segs[j]
+    case route.parts[i].kind
+    of pkWildcard:
+      inc i
+    of pkParam:
+      when captureParams:
+        request.pathParams.add((
+          route.parts[i].literal,
+          path[seg.start ..< seg.start + seg.len]
+        ))
+      inc i
+    of pkMultiWildcard:
+      if i + 1 < route.parts.len and atLeastOneMultiWildcardMatch:
+        if partMatchesSegment(route.parts[i + 1], path, seg):
+          i += 2
+          atLeastOneMultiWildcardMatch = false
+        elif j == segs.high:
+          return false
+      else:
+        atLeastOneMultiWildcardMatch = true
+    of pkLiteral, pkWildPrefix, pkWildSuffix, pkWildBoth:
+      if not partMatchesSegment(route.parts[i], path, seg):
+        return false
+      inc i
 
-  if wildcardPrefix and not wildcardSuffix:
-    return equalMem(
-      partialWildcard[1].unsafeAddr,
-      test[test.len - literalLen].unsafeAddr,
-      literalLen
+  true
+
+proc routeMatchesStaticPath(route: CompiledRoute, path: string): bool =
+  var
+    stackSegs: array[maxStackSegments, PathSegment]
+    heapSegs: seq[PathSegment]
+  let segCount = collectPathSegments(path, stackSegs, heapSegs)
+  if heapSegs.len > 0:
+    matchCompiledRoute(route, path, heapSegs, captureParams = false)
+  else:
+    matchCompiledRoute(
+      route,
+      path,
+      stackSegs.toOpenArray(0, segCount - 1),
+      captureParams = false
     )
-
-  if wildcardSuffix and not wildcardPrefix:
-    return equalMem(
-      partialWildcard[0].unsafeAddr,
-      test[0].unsafeAddr,
-      literalLen
-    )
-
-  # Wildcard prefix and suffix *<something>*
-
-  let literal = partialWildcard[1 .. ^2]
-  return literal in test
 
 proc toHandler*(router: Router): RequestHandler =
-  return proc(request: Request) =
+  var
+    staticRoutes = initTable[string, StaticEntry]()
+    fallbackRoutes: seq[CompiledRoute]
+    seenDynamics: seq[CompiledRoute]
+
+  for route in router.routes:
+    if isStaticRoute(route.parts):
+      let path = "/" & route.parts.join("/")
+      var shadowed = false
+      for dyn in seenDynamics:
+        if routeMatchesStaticPath(dyn, path):
+          shadowed = true
+          break
+      if shadowed:
+        fallbackRoutes.add(compileRoute(route))
+      else:
+        staticRoutes.withValue(path, entry):
+          var exists = false
+          for pair in entry.handlers:
+            if pair[0] == route.httpMethod:
+              exists = true
+              break
+          if not exists:
+            entry.handlers.add((route.httpMethod, route.handler))
+        do:
+          staticRoutes[path] = StaticEntry(
+            handlers: @[(route.httpMethod, route.handler)],
+            hasLaterFallback: false
+          )
+    else:
+      let compiled = compileRoute(route)
+      fallbackRoutes.add(compiled)
+      seenDynamics.add(compiled)
+      # Static routes registered before a matching dynamic route still win for
+      # their own methods, but a method miss must fall through to later routes.
+      for path, entry in staticRoutes.mpairs:
+        if not entry.hasLaterFallback and routeMatchesStaticPath(compiled, path):
+          entry.hasLaterFallback = true
+
+  let
+    compiledStatic = move staticRoutes
+    compiledFallback = move fallbackRoutes
+    notFoundHandler = router.notFoundHandler
+    methodNotAllowedHandler = router.methodNotAllowedHandler
+    errorHandler = router.errorHandler
+
+  return proc(request: Request) {.gcsafe.} =
     ## All requests arrive here to be routed
 
     template notFound() =
-      if router.notFoundHandler != nil:
-        router.notFoundHandler(request)
+      if notFoundHandler != nil:
+        notFoundHandler(request)
       else:
         defaultNotFoundHandler(request)
+
+    template methodNotAllowed() =
+      if methodNotAllowedHandler != nil:
+        methodNotAllowedHandler(request)
+      else:
+        defaultMethodNotAllowedHandler(request)
 
     if request.path.len == 0 or request.path[0] != '/':
       notFound()
       return
 
     try:
-      let pathParts = block:
-        var tmp = request.path.split('/')
-        tmp.delete(0)
-        tmp
+      var matchedSomeRoute = false
 
-      var matchedSomeRoute: bool
-      for route in router.routes:
-        if route.parts.len > pathParts.len:
-          continue
-
-        request.pathParams.setLen(0)
-
-        var
-          i: int
-          matchedRoute = true
-          atLeastOneMultiWildcardMatch = false
-        for j, part in pathParts:
-          if i >= route.parts.len:
-            matchedRoute = false
-            break
-
-          if route.parts[i] == "*": # Wildcard segment
-            inc i
-          elif route.parts[i].len >= 2 and route.parts[i].startsWith('@'):
-            # Named path parameter
-            request.pathParams.add((route.parts[i][1 .. ^1], part))
-            inc i
-          elif route.parts[i] == "**": # Multi-segment wildcard
-            # Do we have a required next literal?
-            if i + 1 < route.parts.len and atLeastOneMultiWildcardMatch:
-              let matchesNextLiteral =
-                if route.parts[i + 1].isPartialWildcard():
-                  partialWildcardMatches(route.parts[i + 1], part)
-                else:
-                  part == route.parts[i + 1]
-              if matchesNextLiteral:
-                i += 2
-                atLeastOneMultiWildcardMatch = false
-              elif j == pathParts.high:
-                matchedRoute = false
-                break
-            else:
-              atLeastOneMultiWildcardMatch = true
-          elif route.parts[i].isPartialWildcard():
-            if not partialWildcardMatches(route.parts[i], part):
-              matchedRoute = false
-              break
-            inc i
-          else: # Literal
-            if part != route.parts[i]:
-              matchedRoute = false
-              break
-            inc i
-
-        if matchedRoute:
+      if compiledStatic.len > 0:
+        compiledStatic.withValue(request.path, entry):
+          for pair in entry.handlers:
+            if request.httpMethod == pair[0]:
+              if request.pathParams.len > 0:
+                request.pathParams.setLen(0)
+              pair[1](request)
+              return
           matchedSomeRoute = true
-          if request.httpMethod == route.httpMethod: # We have a winner
-            route.handler(request)
+          if not entry.hasLaterFallback:
+            if request.pathParams.len > 0:
+              request.pathParams.setLen(0)
+            methodNotAllowed()
             return
 
+      if compiledFallback.len > 0:
+        var
+          stackSegs: array[maxStackSegments, PathSegment]
+          heapSegs: seq[PathSegment]
+        let segCount = collectPathSegments(request.path, stackSegs, heapSegs)
+        for route in compiledFallback:
+          let matched =
+            if heapSegs.len > 0:
+              matchCompiledRoute(route, request.path, heapSegs, captureParams = true, request)
+            else:
+              matchCompiledRoute(
+                route,
+                request.path,
+                stackSegs.toOpenArray(0, segCount - 1),
+                captureParams = true,
+                request
+              )
+          if matched:
+            matchedSomeRoute = true
+            if request.httpMethod == route.httpMethod:
+              route.handler(request)
+              return
+
       if matchedSomeRoute: # We matched a route but not the HTTP method
-        if router.methodNotAllowedHandler != nil:
-          router.methodNotAllowedHandler(request)
-        else:
-          defaultMethodNotAllowedHandler(request)
+        methodNotAllowed()
       else:
         notFound()
     except Exception as e:
-      if router.errorHandler != nil:
-        router.errorHandler(request, e)
+      if errorHandler != nil:
+        errorHandler(request, e)
       else:
         raise e
 
