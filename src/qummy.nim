@@ -1695,11 +1695,11 @@ proc parseRequests(
           dataEntry.requestState.path = move url.path
           dataEntry.requestState.queryParams = move url.query
         except CatchableError:
-          # A malformed URI from the client, never a Defect: parseUrl's own
-          # exceptions are CatchableError, and a Defect out of it is a parser
+          # A malformed URI from the client, never a Defect: parseUrl raises
+          # CatchableError for bad input, while a Defect out of it (an
+          # out-of-bounds read under `--mm` bounds checking, say) is a parser
           # bug that must surface instead of being answered with a closed
-          # connection. Six bytes of `--mm` bounds-checking failure here is not
-          # a client's mistake.
+          # connection.
           server.log(
             DebugLevel,
             "Dropped connection, invalid request URI: " &

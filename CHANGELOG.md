@@ -42,9 +42,10 @@ release.
   so a broken handler dropped each line with no signal at all. The first
   failure now writes one line to stderr naming the exception and the message;
   later failures of the same handler stay quiet, so a caller's bug cannot fill
-  stderr. The handler is not retried and its signature is unchanged, and the
-  request path is untouched: a handler raising a normal exception still logs
-  "Handler exception" and answers 500 when nothing was sent.
+  stderr. The handler is not called twice for the same line and its signature is
+  unchanged, and the request path is untouched: a handler raising a normal
+  exception still logs "Handler exception" and answers 500 when nothing was
+  sent.
   `tests/test_log_handler.nim` pins both directions.
 
 - A pipelined request is still answered when the peer half-closes. A peer that
