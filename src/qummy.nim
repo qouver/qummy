@@ -3299,7 +3299,7 @@ proc serve*(
     server.destroy(true)
     raise currentExceptionAsQummyError()
 
-  server.serving.store(true, moRelaxed)
+  server.serving.store(true, moRelease)
 
   try:
     server.loopForever()
@@ -3547,13 +3547,11 @@ proc waitUntilReady*(server: Server, timeout: float = 10) =
   ## This is useful when writing tests, where you need to know
   ## the server is ready before you begin sending requests.
   ## If the server is already ready this returns immediately.
-  let start = cpuTime()
+  let start = getMonoTime()
   while true:
-    if server.serving.load(moRelaxed):
+    if server.serving.load(moAcquire):
       return
-    let
-      now = cpuTime()
-      delta = now - start
+    let delta = float64((getMonoTime() - start).inMilliseconds) / 1000.0
     if delta > timeout:
       raise newException(QummyError, "Timeout while waiting for server")
     sleep(100)
