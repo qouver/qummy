@@ -4,13 +4,7 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
-## 0.7.0 - 2026-11-30
-
-The maintenance release: correctness, protocol conformance, stability and
-resource bounds. Ninety-eight commits since 0.6.1, no API removal. Visible
-behaviour changes are listed under `### Changed`; a caller that relied on a
-`HEAD` body or on an unknown `Transfer-Encoding` being framed as identity will
-notice those two.
+## Unreleased
 
 ### Added
 
