@@ -37,6 +37,16 @@ release.
 
 ### Fixed
 
+- A log handler that raises no longer loses its lines silently. The logging
+  path caught every exception from the caller's handler with a bare `discard`,
+  so a broken handler dropped each line with no signal at all. The first
+  failure now writes one line to stderr naming the exception and the message;
+  later failures of the same handler stay quiet, so a caller's bug cannot fill
+  stderr. The handler is not retried and its signature is unchanged, and the
+  request path is untouched: a handler raising a normal exception still logs
+  "Handler exception" and answers 500 when nothing was sent.
+  `tests/test_log_handler.nim` pins both directions.
+
 - A pipelined request is still answered when the peer half-closes. A peer that
   sends two coalesced GETs and then `shutdown(SHUT_WR)` got one response: the
   first response emptied the outgoing queue, and the EOF path closed the
