@@ -90,7 +90,7 @@ Numbers measured before the fork on different hardware are not carried over
 here: they were not reproducible from this repository and would be read as this
 project's performance.
 
-## The client is the ceiling on this box
+## What limits a row: the client and the accept queue
 
 `wrk` and the server share the same cores, so above roughly 90,000 req/s the
 load generator, not the server, is the limit. Two things follow, and both are
