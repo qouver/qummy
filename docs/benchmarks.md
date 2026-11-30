@@ -74,6 +74,13 @@ default of 10x cores.
 - **Spread matters.** `WRK_RUNS` above 1 exists so a single noisy sample cannot
   look like a result; a min-max range wider than the difference between two
   servers means the difference is not measurable here.
+- **There is no absolute target.** The same hot path measured 76,365 req/s at
+  `8a11c47` and 84,868 at `3f7247c` on this machine hours apart, 11% apart with
+  only a comment changed in `src/` between them, so a fixed req/s band would
+  reject a good tree. A change is accepted by alternating A/B against a named
+  baseline commit in one sitting, three runs each: the tip's median may not
+  fall below the baseline's beyond the two min-max spreads. Both absolute
+  numbers are reported with the file they came from.
 - Laptops throttle. A run on battery or under thermal load is not a
   measurement.
 
