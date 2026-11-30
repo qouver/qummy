@@ -676,6 +676,14 @@ proc send*(
   ## connection is closed with code 1013 (Try Again Later) instead, and later
   ## sends are dropped. `server.slowConsumersClosed()` counts those closes.
 
+  if kind in {Ping, Pong} and data.len > 125:
+    # RFC 6455 5.5: control frames must have a payload length of 125 bytes or less.
+    websocket.server.log(
+      ErrorLevel,
+      "Dropped outbound WebSocket control frame exceeding 125 bytes"
+    )
+    return
+
   var encodedFrame = OutgoingBuffer()
   encodedFrame.clientSocket = websocket.clientSocket
   encodedFrame.clientId = websocket.clientId
@@ -1547,6 +1555,10 @@ proc afterRecvWebSocket(
     # Masking bit should be set
     if (b1 and 0b10000000) == 0:
       return true # Per spec, close the connection
+
+    if opcode notin {0x0'u8, 0x1, 0x2, 0x8, 0x9, 0xA}:
+      server.log(DebugLevel, "Dropped WebSocket, reserved opcode")
+      return true # RFC 6455 5.2: reject reserved/unknown opcodes immediately
 
     if opcode == 0 and dataEntry.frameState.opcode == 0:
       # Per spec, the first frame must have an opcode > 0
