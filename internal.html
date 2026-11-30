@@ -5,7 +5,7 @@
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>src/qummy/internal</title>
+<title>qummy/internal</title>
 
 <!-- Google fonts -->
 <link href='https://fonts.googleapis.com/css?family=Lato:400,600,900' rel='stylesheet' type='text/css'/>
@@ -27,7 +27,7 @@
     <label for="nav-toggle" id="nav-burger">&#9776;</label>
     <label for="nav-toggle" id="nav-overlay"></label>
     <div class="container">
-      <h1 class="title">src/qummy/internal</h1>
+      <h1 class="title">qummy/internal</h1>
       <div class="row">
   <div class="three columns">
     <div class="theme-select-wrapper">
@@ -85,6 +85,10 @@
 </ul>
 <ul class="simple nested-toc-section">toHexWithoutLeadingZeroes
   <li><a class="reference" href="#toHexWithoutLeadingZeroes%2Cint" title="toHexWithoutLeadingZeroes(i: int): string">toHexWithoutLeadingZeroes(i: int): string</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">validUtf8
+  <li><a class="reference" href="#validUtf8%2Cstring" title="validUtf8(s: string): bool">validUtf8(s: string): bool</a></li>
 
 </ul>
 
@@ -181,6 +185,17 @@
 </div>
 
 </div>
+<div id="validUtf8-procs-all">
+  <div id="validUtf8,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#validUtf8%2Cstring"><span class="Identifier">validUtf8</span></a><span class="Other">(</span><span class="Identifier">s</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    RFC 3629 well-formed UTF-8. <tt class="docutils literal"><span class="pre"><span class="Identifier">std</span><span class="Operator">/</span><span class="Identifier">unicode</span><span class="Operator">.</span><span class="Identifier">validateUtf8</span></span></tt> accepts both encoded surrogates and code points past U+10FFFF, so RFC 6455 8.1 cannot be served by it: this rejects overlong forms, surrogates and anything above U+10FFFF.
+    
+  </dd>
+</div>
+
+</div>
 
   </dl>
 </div>
@@ -208,7 +223,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-11-28 05:36:31 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-11-30 13:52:36 UTC</small>
       </div>
     </div>
   </div>

@@ -5,7 +5,7 @@
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>src/qummy</title>
+<title>qummy</title>
 
 <!-- Google fonts -->
 <link href='https://fonts.googleapis.com/css?family=Lato:400,600,900' rel='stylesheet' type='text/css'/>
@@ -27,7 +27,7 @@
     <label for="nav-toggle" id="nav-burger">&#9776;</label>
     <label for="nav-toggle" id="nav-overlay"></label>
     <div class="container">
-      <h1 class="title">src/qummy</h1>
+      <h1 class="title">qummy</h1>
       <div class="row">
   <div class="three columns">
     <div class="theme-select-wrapper">
@@ -67,7 +67,8 @@
   <details open>
     <summary><a class="reference reference-toplevel" href="#7" id="57">Types</a></summary>
     <ul class="simple simple-toc-section">
-      <li><a class="reference" href="#Message" title="Message = object
+      <li><a class="reference" href="#BadRequestError" title="BadRequestError = object of QummyError">BadRequestError</a></li>
+<li><a class="reference" href="#Message" title="Message = object
   kind*: MessageKind
   data*: string">Message</a></li>
 <li><a class="reference" href="#MessageKind" title="MessageKind = enum
@@ -90,6 +91,7 @@
   OpenEvent, MessageEvent, ErrorEvent, CloseEvent">WebSocketEvent</a></li>
 <li><a class="reference" href="#WebSocketHandler" title="WebSocketHandler = proc (websocket: WebSocket; event: WebSocketEvent;
                          message: Message) {.gcsafe.}">WebSocketHandler</a></li>
+<li><a class="reference" href="#WebSocketVersionError" title="WebSocketVersionError = object of QummyError">WebSocketVersionError</a></li>
 
     </ul>
   </details>
@@ -103,21 +105,47 @@
 <li><a class="reference" href="#%24%2CWebSocket" title="`$`(websocket: WebSocket): string">`$`(websocket: WebSocket): string</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">acceptFailureCount
+  <li><a class="reference" href="#acceptFailureCount%2CServer" title="acceptFailureCount(server: Server): int">acceptFailureCount(server: Server): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">activeWebSocketCount
+  <li><a class="reference" href="#activeWebSocketCount%2CServer" title="activeWebSocketCount(server: Server): int">activeWebSocketCount(server: Server): int</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">close
   <li><a class="reference" href="#close%2CServer" title="close(server: Server)">close(server: Server)</a></li>
 <li><a class="reference" href="#close%2CWebSocket" title="close(websocket: WebSocket)">close(websocket: WebSocket)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">connectionsRejected
+  <li><a class="reference" href="#connectionsRejected%2CServer" title="connectionsRejected(server: Server): int">connectionsRejected(server: Server): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">eventBytesDropped
+  <li><a class="reference" href="#eventBytesDropped%2CServer" title="eventBytesDropped(server: Server): int">eventBytesDropped(server: Server): int</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">newServer
-  <li><a class="reference" href="#newServer%2CRequestHandler%2CWebSocketHandler%2CLogHandler" title="newServer(handler: RequestHandler; websocketHandler: WebSocketHandler = nil;
+  <li><a class="reference" href="#newServer%2CRequestHandler%2CWebSocketHandler%2CLogHandler%2Cint%2Cint%2Cfloat%2Cfloat%2Cfloat%2Cfloat" title="newServer(handler: RequestHandler; websocketHandler: WebSocketHandler = nil;
           logHandler: LogHandler = nil;
           workerThreads = max(countProcessors() * 10, 1);
           maxHeadersLen = 8 * 1024; maxBodyLen = 1024 * 1024;
-          maxMessageLen = 64 * 1024; tcpNoDelay = true): Server">newServer(handler: RequestHandler; websocketHandler: WebSocketHandler = nil;
+          maxMessageLen = 64 * 1024; maxConnections = 4096;
+          maxQueuedTasks = 4096; maxQueuedBytes = 4096 * 1024;
+          maxQueuedEventBytes = defaultMaxQueuedEventBytes;
+          maxAwaitingDispatch = defaultMaxAwaitingDispatch; tcpNoDelay = true;
+          headerTimeout = 10.0; bodyTimeout = 60.0; idleTimeout = 10.0;
+          shutdownDrainTimeout = 10.0): Server">newServer(handler: RequestHandler; websocketHandler: WebSocketHandler = nil;
           logHandler: LogHandler = nil;
           workerThreads = max(countProcessors() * 10, 1);
           maxHeadersLen = 8 * 1024; maxBodyLen = 1024 * 1024;
-          maxMessageLen = 64 * 1024; tcpNoDelay = true): Server</a></li>
+          maxMessageLen = 64 * 1024; maxConnections = 4096;
+          maxQueuedTasks = 4096; maxQueuedBytes = 4096 * 1024;
+          maxQueuedEventBytes = defaultMaxQueuedEventBytes;
+          maxAwaitingDispatch = defaultMaxAwaitingDispatch; tcpNoDelay = true;
+          headerTimeout = 10.0; bodyTimeout = 60.0; idleTimeout = 10.0;
+          shutdownDrainTimeout = 10.0): Server</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">respond
@@ -130,6 +158,10 @@
   <li><a class="reference" href="#responded%2CRequest" title="responded(request: Request): bool">responded(request: Request): bool</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">retainedEventBytes
+  <li><a class="reference" href="#retainedEventBytes%2CServer" title="retainedEventBytes(server: Server): int">retainedEventBytes(server: Server): int</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">send
   <li><a class="reference" href="#send%2CWebSocket%2Csinkstring" title="send(websocket: WebSocket; data: sink string; kind = TextMessage)">send(websocket: WebSocket; data: sink string; kind = TextMessage)</a></li>
 
@@ -138,12 +170,24 @@
   <li><a class="reference" href="#serve%2CServer%2CPort%2Cstring" title="serve(server: Server; port: Port; address = &quot;localhost&quot;)">serve(server: Server; port: Port; address = &quot;localhost&quot;)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">slowConsumersClosed
+  <li><a class="reference" href="#slowConsumersClosed%2CServer" title="slowConsumersClosed(server: Server): int">slowConsumersClosed(server: Server): int</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">tasksRejected
+  <li><a class="reference" href="#tasksRejected%2CServer" title="tasksRejected(server: Server): int">tasksRejected(server: Server): int</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">upgradeToWebSocket
   <li><a class="reference" href="#upgradeToWebSocket%2CRequest" title="upgradeToWebSocket(request: Request): WebSocket">upgradeToWebSocket(request: Request): WebSocket</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">waitUntilReady
   <li><a class="reference" href="#waitUntilReady%2CServer%2Cfloat" title="waitUntilReady(server: Server; timeout: float = 10.0)">waitUntilReady(server: Server; timeout: float = 10.0)</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">websocketsDropped
+  <li><a class="reference" href="#websocketsDropped%2CServer" title="websocketsDropped(server: Server): int">websocketsDropped(server: Server): int</a></li>
 
 </ul>
 
@@ -171,7 +215,15 @@
 <div class="section" id="7">
   <h1><a class="toc-backref" href="#7">Types</a></h1>
   <dl class="item">
-    <div id="Message">
+    <div id="BadRequestError">
+  <dt><pre><a href="#BadRequestError"><span class="Identifier">BadRequestError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <a href="common.html#QummyError"><span class="Identifier">QummyError</span></a></pre></dt>
+  <dd>
+    
+    A request the library refuses as malformed before a handler can make sense of it (multipart bounds today). workerProc answers 400, quietly: a client's broken request is not a server error.
+    
+  </dd>
+</div>
+<div id="Message">
   <dt><pre><a href="#Message"><span class="Identifier">Message</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">kind</span><span class="Operator">*</span><span class="Other">:</span> <a href="#MessageKind"><span class="Identifier">MessageKind</span></a>
   <span class="Identifier">data</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span></pre></dt>
@@ -257,6 +309,14 @@
     
   </dd>
 </div>
+<div id="WebSocketVersionError">
+  <dt><pre><a href="#WebSocketVersionError"><span class="Identifier">WebSocketVersionError</span></a> <span class="Other">=</span> <span class="Keyword">object</span> <span class="Keyword">of</span> <a href="common.html#QummyError"><span class="Identifier">QummyError</span></a></pre></dt>
+  <dd>
+    
+    A WebSocket handshake that offered a version other than 13 (RFC 6455 4.2.2). workerProc answers 426 with the version the server speaks, so this deliberate rejection never becomes a 500 with a stack trace. It is a QummyError, so a caller that catches QummyError keeps working.
+    
+  </dd>
+</div>
 
   </dl>
 </div>
@@ -282,9 +342,34 @@
 </div>
 
 </div>
+<div id="acceptFailureCount-procs-all">
+  <div id="acceptFailureCount,Server">
+  <dt><pre><span class="Keyword">proc</span> <a href="#acceptFailureCount%2CServer"><span class="Identifier">acceptFailureCount</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Calls to <tt class="docutils literal"><span class="pre"><span class="Identifier">accept</span></span></tt> that failed, usually because the process was out of file descriptors. There is no socket to answer on this path, so the counter and one rate-limited log line are the whole record of it.
+    
+  </dd>
+</div>
+
+</div>
+<div id="activeWebSocketCount-procs-all">
+  <div id="activeWebSocketCount,Server">
+  <dt><pre><span class="Keyword">proc</span> <a href="#activeWebSocketCount%2CServer"><span class="Identifier">activeWebSocketCount</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    WebSocket connections currently tracked as active. One entry is added when an upgrade is answered and removed at teardown; a peer that closes before its handler upgrades leaves an entry behind, and the deadline sweep heals it, so this returns to the number of live connections.
+    
+  </dd>
+</div>
+
+</div>
 <div id="close-procs-all">
   <div id="close,Server">
-  <dt><pre><span class="Keyword">proc</span> <a href="#close%2CServer"><span class="Identifier">close</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#close%2CServer"><span class="Identifier">close</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+                             <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">,</span> <span class="Identifier">ReadEnvEffect</span><span class="Other">]</span><span class="Other">,</span>
+                             <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Cleanly stops and deallocates the server. In-flight request handler calls will be allowed to finish. No additional handler calls will be dispatched even if they are queued.
@@ -292,28 +377,65 @@
   </dd>
 </div>
 <div id="close,WebSocket">
-  <dt><pre><span class="Keyword">proc</span> <a href="#close%2CWebSocket"><span class="Identifier">close</span></a><span class="Other">(</span><span class="Identifier">websocket</span><span class="Other">:</span> <a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#close%2CWebSocket"><span class="Identifier">close</span></a><span class="Other">(</span><span class="Identifier">websocket</span><span class="Other">:</span> <a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+                                   <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span>
                                    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Begins the WebSocket closing handshake. This does not discard previously queued messages before starting the closing handshake. The handshake will only begin after the queued messages are sent.
+    Begins the WebSocket closing handshake. This does not discard previously queued messages before starting the closing handshake; the handshake begins after they are sent, or the connection closes when they cannot be written within <tt class="docutils literal"><span class="pre"><span class="Identifier">webSocketCloseDeadline</span></span></tt>.
+    
+  </dd>
+</div>
+
+</div>
+<div id="connectionsRejected-procs-all">
+  <div id="connectionsRejected,Server">
+  <dt><pre><span class="Keyword">proc</span> <a href="#connectionsRejected%2CServer"><span class="Identifier">connectionsRejected</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Connections answered 503 because <tt class="docutils literal"><span class="pre"><span class="Identifier">maxConnections</span></span></tt> was already reached.
+    
+  </dd>
+</div>
+
+</div>
+<div id="eventBytesDropped-procs-all">
+  <div id="eventBytesDropped,Server">
+  <dt><pre><span class="Keyword">proc</span> <a href="#eventBytesDropped%2CServer"><span class="Identifier">eventBytesDropped</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Payload bytes of incoming WebSocket events dropped instead of delivered: past <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt>, past <tt class="docutils literal"><span class="pre"><span class="Identifier">maxAwaitingDispatch</span></span></tt>, or for a connection that was gone past the retry deadline.
     
   </dd>
 </div>
 
 </div>
 <div id="newServer-procs-all">
-  <div id="newServer,RequestHandler,WebSocketHandler,LogHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#newServer%2CRequestHandler%2CWebSocketHandler%2CLogHandler"><span class="Identifier">newServer</span></a><span class="Other">(</span><span class="Identifier">handler</span><span class="Other">:</span> <a href="#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">;</span>
+  <div id="newServer,RequestHandler,WebSocketHandler,LogHandler,int,int,float,float,float,float">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newServer%2CRequestHandler%2CWebSocketHandler%2CLogHandler%2Cint%2Cint%2Cfloat%2Cfloat%2Cfloat%2Cfloat"><span class="Identifier">newServer</span></a><span class="Other">(</span><span class="Identifier">handler</span><span class="Other">:</span> <a href="#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">;</span>
                <span class="Identifier">websocketHandler</span><span class="Other">:</span> <a href="#WebSocketHandler"><span class="Identifier">WebSocketHandler</span></a> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">;</span>
                <span class="Identifier">logHandler</span><span class="Other">:</span> <a href="common.html#LogHandler"><span class="Identifier">LogHandler</span></a> <span class="Other">=</span> <span class="Keyword">nil</span><span class="Other">;</span>
                <span class="Identifier">workerThreads</span> <span class="Other">=</span> <span class="Identifier">max</span><span class="Other">(</span><span class="Identifier">countProcessors</span><span class="Other">(</span><span class="Other">)</span> <span class="Operator">*</span> <span class="DecNumber">10</span><span class="Other">,</span> <span class="DecNumber">1</span><span class="Other">)</span><span class="Other">;</span>
                <span class="Identifier">maxHeadersLen</span> <span class="Other">=</span> <span class="DecNumber">8</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span> <span class="Identifier">maxBodyLen</span> <span class="Other">=</span> <span class="DecNumber">1024</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span>
-               <span class="Identifier">maxMessageLen</span> <span class="Other">=</span> <span class="DecNumber">64</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span> <span class="Identifier">tcpNoDelay</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">)</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><a href="common.html#QummyError"><span class="Identifier">QummyError</span></a><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+               <span class="Identifier">maxMessageLen</span> <span class="Other">=</span> <span class="DecNumber">64</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span> <span class="Identifier">maxConnections</span> <span class="Other">=</span> <span class="DecNumber">4096</span><span class="Other">;</span>
+               <span class="Identifier">maxQueuedTasks</span> <span class="Other">=</span> <span class="DecNumber">4096</span><span class="Other">;</span> <span class="Identifier">maxQueuedBytes</span> <span class="Other">=</span> <span class="DecNumber">4096</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span>
+               <span class="Identifier">maxQueuedEventBytes</span> <span class="Other">=</span> <span class="Identifier">defaultMaxQueuedEventBytes</span><span class="Other">;</span>
+               <span class="Identifier">maxAwaitingDispatch</span> <span class="Other">=</span> <span class="Identifier">defaultMaxAwaitingDispatch</span><span class="Other">;</span>
+               <span class="Identifier">tcpNoDelay</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">;</span> <span class="Identifier">headerTimeout</span> <span class="Other">=</span> <span class="FloatNumber">10.0</span><span class="Other">;</span> <span class="Identifier">bodyTimeout</span> <span class="Other">=</span> <span class="FloatNumber">60.0</span><span class="Other">;</span>
+               <span class="Identifier">idleTimeout</span> <span class="Other">=</span> <span class="FloatNumber">10.0</span><span class="Other">;</span> <span class="Identifier">shutdownDrainTimeout</span> <span class="Other">=</span> <span class="FloatNumber">10.0</span><span class="Other">)</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><a href="common.html#QummyError"><span class="Identifier">QummyError</span></a><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ReadEnvEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Creates a new HTTP server. The request handler will be called for incoming HTTP requests. The WebSocket handler will be called for WebSocket events. Calls to the HTTP, WebSocket and log handlers are made from worker threads. WebSocket events are dispatched serially per connection. This means your WebSocket handler must return from a call before the next call will be dispatched for the same connection.
+    <p>Creates a new HTTP server. The request handler will be called for incoming HTTP requests. The WebSocket handler will be called for WebSocket events. Calls to the HTTP, WebSocket and log handlers are made from worker threads. WebSocket events are dispatched serially per connection. This means your WebSocket handler must return from a call before the next call will be dispatched for the same connection.</p>
+<p>Every connection has three inactivity deadlines, in seconds. A client that sends nothing at all, or that is done with a request and sends no next one on the same keep-alive connection, is closed after <tt class="docutils literal"><span class="pre"><span class="Identifier">idleTimeout</span></span></tt>. A request that stops partway through its headers is closed after <tt class="docutils literal"><span class="pre"><span class="Identifier">headerTimeout</span></span></tt>, and a body that stops partway through the length it declared after <tt class="docutils literal"><span class="pre"><span class="Identifier">bodyTimeout</span></span></tt>. All three are per-connection silence, not a total request budget: any byte that arrives restarts the clock. A request being handled and a WebSocket connection are not swept. <tt class="docutils literal"><span class="pre"><span class="Identifier">bodyTimeout</span></span></tt> is generous so a 1 MB body fits a slow link; a deadline of 0 disables it.</p>
+<p>Two bounds keep the server from outgrowing the machine. <tt class="docutils literal"><span class="pre"><span class="Identifier">maxConnections</span></span></tt> is how many client sockets are served at once; a connection past it is answered 503 with <tt class="docutils literal"><span class="pre"><span class="Identifier">Connection</span><span class="Punctuation">:</span> <span class="Identifier">close</span></span></tt> and counted, never read. Beyond <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedTasks</span></span></tt> waiting requests the next one is answered 503 rather than queued: before this, 5,000 queued requests held 94MB and every later request waited behind them. Both defaults are 4096: high enough that a normal burst never reaches either, low enough to sit under the descriptor ceiling of a small VPS, and the queue depth matches the connection cap so one queued request per connection is still allowed. A bound of 0 or less disables it, which is the behaviour before these options existed. Both bounds count their rejections and log at most one line per interval. When <tt class="docutils literal"><span class="pre"><span class="Identifier">accept</span></span></tt> itself fails (the usual cause is the descriptor limit) there is no socket to answer, so that path is one rate-limited log line plus a counter.</p>
+<p><tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedBytes</span></span></tt> bounds what one WebSocket peer can make the server hold. A peer that stops reading leaves every <tt class="docutils literal"><span class="pre"><span class="Identifier">send</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> queued in memory; once those bytes would pass the bound the connection is closed with code 1013 (Try Again Later) instead of queued, and the frames queued ahead of the close are dropped. The default is 4 MB per connection: sixty-four messages at the default <tt class="docutils literal"><span class="pre"><span class="Identifier">maxMessageLen</span></span></tt>, enough to absorb a real burst, and 4,096 such peers cost 16 GB only if every one of them stops reading at the same moment. The soak at 5 such peers reads a peak of about 20 MB against a 128 MB limit. A bound of 0 or less disables it and restores the old unbounded behaviour. <tt class="docutils literal"><span class="pre"><span class="Identifier">server</span><span class="Operator">.</span><span class="Identifier">slowConsumersClosed</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> reads the counter.</p>
+<p><tt class="docutils literal"><span class="pre"><span class="Identifier">maxAwaitingDispatch</span></span></tt> bounds the WebSockets whose events are waiting for a worker task because <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedTasks</span></span></tt> was reached. Those events are retried by the select loop, which is what lets <tt class="docutils literal"><span class="pre"><span class="Identifier">onClose</span></span></tt> arrive for a queue-full close; the bound keeps a task queue that stays full under connection churn from retaining one dead entry per connection and scanning them every pass. Past it the arriving connection's events are dropped, counted by <tt class="docutils literal"><span class="pre"><span class="Identifier">server</span><span class="Operator">.</span><span class="Identifier">websocketsDropped</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> and logged at most once per interval, and a retained entry whose socket is gone for longer than the retry deadline is dropped the same way. Unlike <tt class="docutils literal"><span class="pre"><span class="Identifier">maxConnections</span></span></tt>, <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedTasks</span></span></tt> and the two byte bounds, this one is not disabled by 0 or less: the set exists only so that it is bounded, and retaining every entry would be the unbounded behaviour it was added to remove. With <tt class="docutils literal"><span class="pre"><span class="Identifier">maxAwaitingDispatch</span> <span class="Operator">&lt;=</span> <span class="DecNumber">0</span></span></tt> a connection is forgotten at its first undeliverable update.</p>
+<p><tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt> bounds the incoming side of one WebSocket as well. Events a peer sends while no worker can take them are still queued, so a worker can deliver them and the <tt class="docutils literal"><span class="pre"><span class="Identifier">onClose</span></span></tt> that follows; that queue is what <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedBytes</span></span></tt> does not cover, because it counts what the server sends. Once those payload bytes would pass the bound, the connection is closed with code 1013 and its queued events are dropped instead of held. The default is 1 MB per connection: sixteen messages at the default <tt class="docutils literal"><span class="pre"><span class="Identifier">maxMessageLen</span></span></tt>, enough to absorb a burst that fills the task queue. Before this bound, fifty such peers held 160 MB after every socket had closed. <tt class="docutils literal"><span class="pre"><span class="Identifier">server</span><span class="Operator">.</span><span class="Identifier">retainedEventBytes</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> reads what is held right now and <tt class="docutils literal"><span class="pre"><span class="Identifier">server</span><span class="Operator">.</span><span class="Identifier">eventBytesDropped</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> what was dropped; a bound of 0 or less disables it. The per-connection queue total reaching 0 means the state is gone: a process that still holds memory at that point is allocator high-water, not a leak.</p>
+<p><tt class="docutils literal"><span class="pre"><span class="Identifier">shutdownDrainTimeout</span></span></tt> is how long <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> waits for the responses already in flight. On shutdown the server stops accepting and stops reading, so no new request is dispatched, but a handler that is already running still delivers its response and flushes it. Before this, shutdown destroyed the selector and every client socket at once, so a response a worker was about to produce was thrown away: a client that sent <tt class="docutils literal"><span class="pre"><span class="Operator">/</span><span class="Identifier">slow</span></span></tt> and got <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> at +300 ms read 0 bytes. The window closes when the last connection has nothing left to deliver, or when the deadline passes; a connection that never reads cannot hold the process open. A value of 0 or less destroys immediately, which is the behaviour before this option.</p>
+<p>A client that half-closes its side (<tt class="docutils literal"><span class="pre"><span class="Identifier">shutdown</span><span class="Punctuation">(</span><span class="Identifier">SHUT_WR</span><span class="Punctuation">)</span></span></tt>) after a complete request has finished sending: the server writes the response and closes, instead of treating the EOF as an abort and resetting the connection before the response is queued. A half-closed connection with a request in flight is kept until that request is answered, and one with nothing in flight and nothing half-sent is closed at once.</p>
+
     
   </dd>
 </div>
@@ -323,8 +445,8 @@
   <div id="respond,Request,int,sinkHttpHeaders,sinkstring">
   <dt><pre><span class="Keyword">proc</span> <a href="#respond%2CRequest%2Cint%2CsinkHttpHeaders%2Csinkstring"><span class="Identifier">respond</span></a><span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">;</span> <span class="Identifier">statusCode</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span>
              <span class="Identifier">headers</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">HttpHeaders</span> <span class="Other">=</span> <span class="Identifier">emptyHttpHeaders</span><span class="Other">(</span><span class="Other">)</span><span class="Other">;</span>
-             <span class="Identifier">body</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
-                                       <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+             <span class="Identifier">body</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span>
+    <span class="Identifier">WriteIOEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Sends the response for the request. This should usually only be called once per request.
@@ -344,13 +466,27 @@
 </div>
 
 </div>
+<div id="retainedEventBytes-procs-all">
+  <div id="retainedEventBytes,Server">
+  <dt><pre><span class="Keyword">proc</span> <a href="#retainedEventBytes%2CServer"><span class="Identifier">retainedEventBytes</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Payload bytes of incoming WebSocket events that are queued and not yet handed to the handler. Bounded by <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt> per connection. This reaches 0 once every connection's events have been delivered or dropped; a high RSS after that is allocator high-water, not retained state.
+    
+  </dd>
+</div>
+
+</div>
 <div id="send-procs-all">
   <div id="send,WebSocket,sinkstring">
   <dt><pre><span class="Keyword">proc</span> <a href="#send%2CWebSocket%2Csinkstring"><span class="Identifier">send</span></a><span class="Other">(</span><span class="Identifier">websocket</span><span class="Other">:</span> <a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">kind</span> <span class="Other">=</span> <span class="Identifier">TextMessage</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Enqueues the message to be sent over the WebSocket connection.
+    <p>Enqueues the message to be sent over the WebSocket connection.</p>
+<p>A peer that stops reading cannot make this queue grow without bound: once the bytes queued for this connection would pass <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedBytes</span></span></tt>, the connection is closed with code 1013 (Try Again Later) instead, and later sends are dropped. <tt class="docutils literal"><span class="pre"><span class="Identifier">server</span><span class="Operator">.</span><span class="Identifier">slowConsumersClosed</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> counts those closes.</p>
+
     
   </dd>
 </div>
@@ -360,7 +496,8 @@
   <div id="serve,Server,Port,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#serve%2CServer%2CPort%2Cstring"><span class="Identifier">serve</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">;</span> <span class="Identifier">port</span><span class="Other">:</span> <span class="Identifier">Port</span><span class="Other">;</span> <span class="Identifier">address</span> <span class="Other">=</span> <span class="StringLit">&quot;localhost&quot;</span><span class="Other">)</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><a href="common.html#QummyError"><span class="Identifier">QummyError</span></a><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WriteIOEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WriteIOEffect</span><span class="Other">,</span> <span class="Identifier">ReadIOEffect</span><span class="Other">,</span> <span class="Identifier">ReadEnvEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     The server will serve on the address and port. The default address is localhost. Use &quot;0.0.0.0&quot; to make the server externally accessible (with caution). This call does not return unless server.close() is called from another thread.
@@ -369,10 +506,33 @@
 </div>
 
 </div>
+<div id="slowConsumersClosed-procs-all">
+  <div id="slowConsumersClosed,Server">
+  <dt><pre><span class="Keyword">proc</span> <a href="#slowConsumersClosed%2CServer"><span class="Identifier">slowConsumersClosed</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    WebSocket connections closed because they stopped consuming: their peer left more than <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedBytes</span></span></tt> queued for it, or kept sending past <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt> while no worker could take the events. Each one was sent close code 1013.
+    
+  </dd>
+</div>
+
+</div>
+<div id="tasksRejected-procs-all">
+  <div id="tasksRejected,Server">
+  <dt><pre><span class="Keyword">proc</span> <a href="#tasksRejected%2CServer"><span class="Identifier">tasksRejected</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Requests answered 503 and WebSockets closed because <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedTasks</span></span></tt> was already reached.
+    
+  </dd>
+</div>
+
+</div>
 <div id="upgradeToWebSocket-procs-all">
   <div id="upgradeToWebSocket,Request">
   <dt><pre><span class="Keyword">proc</span> <a href="#upgradeToWebSocket%2CRequest"><span class="Identifier">upgradeToWebSocket</span></a><span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">)</span><span class="Other">:</span> <a href="#WebSocket"><span class="Identifier">WebSocket</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><a href="common.html#QummyError"><span class="Identifier">QummyError</span></a><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Upgrades the request to a WebSocket connection. You can immediately start calling send(). Future updates for this WebSocket will be calls to the websocketHandler provided to <tt class="docutils literal"><span class="pre"><span class="Identifier">newServer</span></span></tt>. The first event will be onOpen. Note: if the client disconnects before receiving this upgrade response, no onOpen event will be received.
@@ -388,6 +548,17 @@
   <dd>
     
     This proc blocks until the server is ready to receive requests or the timeout has passed. The timeout is in floating point seconds. This is useful when writing tests, where you need to know the server is ready before you begin sending requests. If the server is already ready this returns immediately.
+    
+  </dd>
+</div>
+
+</div>
+<div id="websocketsDropped-procs-all">
+  <div id="websocketsDropped,Server">
+  <dt><pre><span class="Keyword">proc</span> <a href="#websocketsDropped%2CServer"><span class="Identifier">websocketsDropped</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    WebSocket connections whose queued events were dropped instead of being delivered: the retry set was full, or the connection was gone and its events outlived the retry deadline. Bounded memory at the cost of an <tt class="docutils literal"><span class="pre"><span class="Identifier">onClose</span></span></tt> that no worker could deliver.
     
   </dd>
 </div>
@@ -409,7 +580,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-11-28 05:36:28 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-11-30 13:52:33 UTC</small>
       </div>
     </div>
   </div>
