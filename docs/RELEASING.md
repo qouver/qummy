@@ -13,6 +13,26 @@ All true before the tag exists:
 - `CHANGELOG.md` has a heading for the version being tagged.
 - `version` in `qummy.nimble` equals the tag, without the `0.` prefix stripped
   or added: tag `0.6.1` needs `version = "0.6.1"`.
+- The API reference on `gh-pages` has been rebuilt from the commit being
+  tagged, one commit for the rebuild, pushed before the tag.
+
+## API reference
+
+`gh-pages` holds the generated reference, not a hand-written copy. From a
+`gh-pages` worktree at the commit being tagged:
+
+```sh
+for m in src/qummy.nim src/qummy/routers.nim src/qummy/multipart.nim \
+         src/qummy/fileloggers.nim src/qummy/common.nim src/qummy/internal.nim; do
+  nim doc --outdir:<worktree> --path:src --hints:off --warnings:off "$m"
+done
+```
+
+`--index:on` is not usable on a stock Nim install: it tries to build
+`tools/dochack/dochack.nim`, which the tarball does not ship, and the pages it
+writes then still load the `dochack.js` already on the branch. The only line
+that differs between two builds of the same commit is the `Generated:`
+timestamp; if the diff is only that, do not commit it.
 
 ## Batch rule
 
