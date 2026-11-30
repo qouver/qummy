@@ -67,6 +67,13 @@ Mummy without Qummy installed.
   the `test` job runs gitleaks over the tree instead. A leak is public the
   moment it is pushed. `.gitleaksignore` carries fingerprints of known test
   fixtures, never a whole file.
+- That gap is a setting, not a missing step, and it was re-checked on
+  2026-11-30: the settings API accepts the change request with admin rights and
+  the read-back stays `disabled`, so do not spend time retrying it. The
+  compensating control is proven, though: on that date a planted generic token
+  in a scratch copy of the tree failed `gitleaks dir . --redact --exit-code 1`,
+  and the unmodified tree passed it. The command in the workflow is the same
+  one.
 - `main` requires the full check set and rejects force-pushes and deletion.
   Protection is checks-only: zero required reviews, and there is no
   `CODEOWNERS` file, so a change under `.github/workflows/` merges on the five
