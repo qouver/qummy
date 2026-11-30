@@ -1720,7 +1720,12 @@ proc dispatch(
     server.rejectedTasks,
     "task queue full (maxQueuedTasks " & $server.maxQueuedTasks & ")"
   )
-  `=destroy`(request[])
+  {.gcsafe.}:
+    # `=destroy` on a `ptr` object whose fields came from the select loop's own
+    # buffers: every string in it was moved out of a DataEntry on this same
+    # thread, so freeing it here touches no other thread's GC state. 2.2.6
+    # cannot prove that and refuses to infer gcsafe, which is what this asserts.
+    `=destroy`(request[])
   deallocShared(request)
 
 proc parseRequests(
