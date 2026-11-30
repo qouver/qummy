@@ -130,6 +130,7 @@ type
     clientSocket: SocketHandle
     clientId: uint64
     responded: bool
+    upgraded: bool
 
   Request* = ptr RequestObj
 
@@ -873,6 +874,9 @@ proc respond*(
   if statusCode < 100 or statusCode >= 200:
     # Mark if this request has received a non-informational (1xx) response
     request.responded = true
+  elif statusCode == 101:
+    # 101 Switching Protocols ends the HTTP response cycle for this request
+    request.upgraded = true
 
   var queueWasEmpty: bool
   withLock request.server.responseQueueLock:
@@ -1081,7 +1085,7 @@ proc workerProc(server: Server) {.raises: [].} =
       except WebSocketVersionError:
         # RFC 6455 4.2.2: name the version we speak instead of a 500. A
         # deliberate rejection is not a server error, so no stack trace.
-        if not task.request.responded:
+        if not task.request.responded and not task.request.upgraded:
           var headers: HttpHeaders
           headers["Sec-WebSocket-Version"] = "13"
           headers["Connection"] = "close"
@@ -1090,7 +1094,7 @@ proc workerProc(server: Server) {.raises: [].} =
         # A request the library refused as malformed, answered 400 for the same
         # reason: no stack trace for a client's mistake. Nothing more is read
         # from it, so the connection closes with the response.
-        if not task.request.responded:
+        if not task.request.responded and not task.request.upgraded:
           var headers: HttpHeaders
           headers["Connection"] = "close"
           task.request.respond(400, headers)
@@ -1103,8 +1107,16 @@ proc workerProc(server: Server) {.raises: [].} =
           ErrorLevel,
           "Handler exception: " & e.msg & " " & e.getStackTrace()
         )
-        if not task.request.responded:
+        if not task.request.responded and not task.request.upgraded:
           task.request.respond(500)
+      if not task.request.responded and not task.request.upgraded:
+        # A handler that returns without responding would otherwise leave
+        # `requestCounter` incremented forever, bypassing `idleTimeout` and
+        # holding `close()` until `shutdownDrainTimeout`.
+        server.log(ErrorLevel, "Handler returned without responding")
+        var headers: HttpHeaders
+        headers["Connection"] = "close"
+        task.request.respond(500, headers)
       `=destroy`(task.request[])
       deallocShared(task.request)
     else: # WebSocket
