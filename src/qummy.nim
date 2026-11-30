@@ -1432,7 +1432,8 @@ proc afterRecvWebSocket(
       return true # Close the connection
 
     if not isControlFrame and
-      dataEntry.frameState.frameLen + payloadLen > server.maxMessageLen:
+      (dataEntry.frameState.frameLen > server.maxMessageLen or
+        payloadLen > server.maxMessageLen - dataEntry.frameState.frameLen):
       server.log(DebugLevel, "Dropped WebSocket, message too long")
       return true # Message is too large, close the connection
 
@@ -1444,7 +1445,7 @@ proc afterRecvWebSocket(
 
     pos += 4
 
-    if dataEntry.bytesReceived < pos + payloadLen:
+    if dataEntry.bytesReceived - pos < payloadLen:
       return false # Need to receive more bytes
 
     # Unmask the payload
@@ -2065,7 +2066,8 @@ proc parseRequests(
         # strictParseHex raises ValueError only; see the Content-Length case.
         return prClose # Parsing chunk length failed, close the connection
 
-      if dataEntry.requestState.contentLength + chunkLen > server.maxBodyLen:
+      if dataEntry.requestState.contentLength > server.maxBodyLen or
+        chunkLen > server.maxBodyLen - dataEntry.requestState.contentLength:
         server.log(DebugLevel, "Dropped connection, body too long")
         return prClose # Body is too large, close the connection
 
@@ -2082,7 +2084,8 @@ proc parseRequests(
         dataEntry.requestState.inTrailer = true
         continue
 
-      if dataEntry.bytesReceived < chunkStart + chunkLen + 2:
+      if dataEntry.bytesReceived - chunkStart < 2 or
+        chunkLen > dataEntry.bytesReceived - chunkStart - 2:
         return prWaitForData # Need to receive more bytes
 
       # Make room in the body buffer for this chunk
