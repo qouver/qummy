@@ -1806,6 +1806,9 @@ proc parseRequests(
         return prClose # Headers too long or malformed, close the connection
       return prWaitForData # Try again after receiving more bytes
 
+    if headersEnd == 0:
+      return prClose # Empty request line, close the connection
+
     # We have the headers, now to parse them (avoiding excess allocations)
 
     var lineNum, lineStart: int
@@ -1819,20 +1822,28 @@ proc parseRequests(
         lineEnd = headersEnd
 
       var lineLen = lineEnd - lineStart
-      if lineNum > 0 and lineLen > 0 and
-        dataEntry.recvBuf[lineStart] in whitespace:
-        # RFC 9112 5.2: obs-fold is obsolete, and a server must either reject
-        # the message or replace the fold with SP. A parser that trims instead
-        # invents a field of its own, which is neither.
-        server.log(DebugLevel, "Dropped connection, obs-fold in headers")
-        discard server.rejectHttp(clientSocket, dataEntry, 400)
-        return prRejected
-      while lineLen > 0 and dataEntry.recvBuf[lineStart] in whitespace:
-        inc lineStart
-        dec lineLen
-      while lineLen > 0 and
-        dataEntry.recvBuf[lineStart + lineLen - 1] in whitespace:
-        dec lineLen
+      if lineNum == 0:
+        # RFC 9112 3: do not trim leading or trailing whitespace on the
+        # request-line; trimming creates parser differentials with proxies.
+        if lineLen == 0 or dataEntry.recvBuf[lineStart] in whitespace or
+          dataEntry.recvBuf[lineStart + lineLen - 1] in whitespace:
+          server.log(DebugLevel, "Dropped connection, invalid request line whitespace")
+          discard server.rejectHttp(clientSocket, dataEntry, 400)
+          return prRejected
+      else:
+        if lineLen > 0 and dataEntry.recvBuf[lineStart] in whitespace:
+          # RFC 9112 5.2: obs-fold is obsolete, and a server must either reject
+          # the message or replace the fold with SP. A parser that trims instead
+          # invents a field of its own, which is neither.
+          server.log(DebugLevel, "Dropped connection, obs-fold in headers")
+          discard server.rejectHttp(clientSocket, dataEntry, 400)
+          return prRejected
+        while lineLen > 0 and dataEntry.recvBuf[lineStart] in whitespace:
+          inc lineStart
+          dec lineLen
+        while lineLen > 0 and
+          dataEntry.recvBuf[lineStart + lineLen - 1] in whitespace:
+          dec lineLen
 
       if lineNum == 0: # This is the request line
         let space1 = dataEntry.recvBuf.find(
@@ -1840,8 +1851,14 @@ proc parseRequests(
           lineStart,
           lineStart + lineLen - 1
         )
-        if space1 == -1:
+        if space1 <= lineStart:
           return prClose # Invalid request line, close the connection
+        # RFC 9110 9.1: method = token = 1*tchar.
+        for i in lineStart ..< space1:
+          if dataEntry.recvBuf[i] notin tchar:
+            server.log(DebugLevel, "Dropped connection, invalid request method")
+            discard server.rejectHttp(clientSocket, dataEntry, 400)
+            return prRejected
         dataEntry.requestState.httpMethod = dataEntry.recvBuf[lineStart ..< space1]
         let
           remainingLen = lineLen - (space1 + 1 - lineStart)
@@ -1852,6 +1869,12 @@ proc parseRequests(
           )
         if space2 == -1:
           return prClose # Invalid request line, close the connection
+        for i in space1 + 1 ..< space2:
+          let c = dataEntry.recvBuf[i]
+          if c < ' ' or c == '\x7F':
+            server.log(DebugLevel, "Dropped connection, control character in request URI")
+            discard server.rejectHttp(clientSocket, dataEntry, 400)
+            return prRejected
         dataEntry.requestState.uri = dataEntry.recvBuf[space1 + 1 ..< space2]
         try:
           var url = parseUrl(dataEntry.requestState.uri)
