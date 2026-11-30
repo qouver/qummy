@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    # One grouped PR per week, not one per action. The pins are full commit SHAs
+    # with the version in the comment, so a bump touches three SHAs across two
+    # workflows, and three separate PRs would each run the whole matrix to prove
+    # the same tree.
+    groups:
+      actions:
+        patterns:
+          - "actions/checkout"
+          - "actions/cache"
+          - "jiro4989/setup-nim-action"
+    # One open PR at a time, and never auto-merged: the five checks gate it.
+    open-pull-requests-limit: 1
+    # Reaches only a dependency outside the group above, which would open on its
+    # own. A grouped PR takes its title from the group name instead, so `ci:`
+    # never reaches that one; a solo bump gets it and passes the PR-title lint.
+    commit-message:
+      prefix: ci
+    # Dependabot has no Nimble ecosystem, so the Nim dependencies in
+    # qummy.nimble are not listed here. They stay on the manual audit, which
+    # reads the floors in qummy.nimble against what CI pins in the workflows.

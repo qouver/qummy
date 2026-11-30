@@ -129,7 +129,7 @@ template invalidIntegerError() =
 template invalidHexError() =
   raise newException(ValueError, "Invalid hex string")
 
-proc strictParseInt*(s: openarray[char]): int =
+proc strictParseInt*(s: openArray[char]): int =
   var
     sign = -1
     i = 0
@@ -168,7 +168,7 @@ proc toHexWithoutLeadingZeroes*(i: int): string =
       result = result[i .. ^1]
       break
 
-proc strictParseHex*(s: openarray[char]): int =
+proc strictParseHex*(s: openArray[char]): int =
   var
     i = 0
     bits: uint

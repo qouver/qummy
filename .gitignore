@@ -1,20 +1,33 @@
-# ignore files with no extention:
-*
-!*/
-!*.*
-!NOTICE
-
-# normal ignores:
+# Build products:
+nimcache/
+/qummy
 *.exe
-nimcache
 *.pdb
 *.ilk
-.*
-!.github/
-!.gitleaksignore
-!NOTICE
 *.out
 *.sqlite3
+
+# Compiler output lives next to its source with the extension stripped, so
+# `tests/test_http.nim` builds the extensionless `tests/test_http`. Inside these
+# two directories that is the whole rule: no extension means build product.
+#
+# The previous version applied this at the repository root, where it also hid
+# `Dockerfile`, `Makefile` and `.github/CODEOWNERS`, and a plain `git status`
+# stayed silent about them. Scoping it here keeps that trap out of the root
+# while a new test is still picked up without editing this file.
+tests/*
+!tests/*.*
+examples/*
+!examples/*.*
+
+# Editor and OS files. Dotfiles only, which is what the previous `.*` rule
+# caught.
+.*
+
+# The repository's own dotfiles, which `.*` would otherwise hide:
+!.github/
+!.gitleaksignore
+!.gitignore
 
 # internal plans and working notes, never published:
 docs/internal/
