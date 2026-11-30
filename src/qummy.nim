@@ -1212,10 +1212,19 @@ proc afterRecvWebSocket(
     else:
       if dataEntry.bytesReceived < 10:
         return false # Need to receive more bytes
-      var l: uint32
-      copyMem(l.addr, dataEntry.recvBuf[pos + 4].addr, 4)
-      payloadLen = nativesockets.htonl(l).int
+      # RFC 6455 5.2: all 8 bytes are the length, big-endian. Reading only the
+      # low 32 bits let the rest of the declared payload be served as frames of
+      # its own (CVE-2026-27889, CVE-2026-43678), so bit 63 and the cap are
+      # both checked here, before the frame can move the buffer or grow it.
+      var l: uint64
+      for i in 0 ..< 8:
+        l = (l shl 8) or dataEntry.recvBuf[pos + i].uint8.uint64
       pos += 8
+      if (l and 0x8000_0000_0000_0000'u64) != 0 or
+        l > server.maxMessageLen.uint64:
+        server.log(DebugLevel, "Dropped WebSocket, message too long")
+        return true # Length is illegal or past the cap, close the connection
+      payloadLen = l.int
 
     let isControlFrame = opcode in [0x8.uint8, 0x9, 0xA]
     if isControlFrame and not fin:
