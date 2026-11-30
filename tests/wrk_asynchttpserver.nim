@@ -1,4 +1,4 @@
-import std/asyncdispatch, std/asynchttpserver, std/strutils, wrk_shared
+import std/[asyncdispatch, asynchttpserver, os, strutils], wrk_shared
 
 proc main {.async.} =
   let server = newAsyncHttpServer()
@@ -10,7 +10,7 @@ proc main {.async.} =
           await sleepAsync(10)
           await request.respond(Http200, responseBody)
 
-  server.listen(Port(8080))
+  server.listen(Port(parseInt(getEnv("PORT", "8080"))))
 
   while true:
     if server.shouldAcceptRequest():

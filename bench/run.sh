@@ -148,8 +148,12 @@ build_nim() {
   name=$2
   mm=$3
   threads=$4
+  # The sleep10 harness lives in tests/, whose config.nims defines useMalloc
+  # for every file compiled there. httpbeast 0.4.1 dies with SIGSEGV at startup
+  # under that flag, so each benchmark build opts out; the tests, `nimble test`
+  # and the CI sanitizer jobs keep their own -d:useMalloc.
   # shellcheck disable=SC2086
-  nim c --hints:off -d:release --mm:"$mm" --threads:"$threads" \
+  nim c --hints:off -d:release --undef:useMalloc --mm:"$mm" --threads:"$threads" \
     -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
 }
 
