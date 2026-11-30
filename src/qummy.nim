@@ -1086,23 +1086,48 @@ proc upgradeToWebSocket*(
   ## provided to `newServer`. The first event will be onOpen.
   ## Note: if the client disconnects before receiving this upgrade response,
   ## no onOpen event will be received.
+  if request.httpMethod != "GET":
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, method must be GET"
+    )
+
+  if request.httpVersion != Http11:
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, HTTP/1.1 is required"
+    )
+
   if not request.headers.headerContainsToken("Connection", "Upgrade"):
     raise newException(
-      QummyError,
-      "Invalid request to upgade, missing 'Connection: upgrade' header"
+      BadRequestError,
+      "Invalid request to upgrade, missing 'Connection: upgrade' header"
     )
 
   if not request.headers.headerContainsToken("Upgrade", "websocket"):
     raise newException(
-      QummyError,
-      "Invalid request to upgade, missing 'Upgrade: websocket' header"
+      BadRequestError,
+      "Invalid request to upgrade, missing 'Upgrade: websocket' header"
     )
 
   let websocketKey = request.headers["Sec-WebSocket-Key"]
-  if websocketKey == "":
+  if websocketKey.len != 24:
     raise newException(
-      QummyError,
-      "Invalid request to upgade, missing Sec-WebSocket-Key header"
+      BadRequestError,
+      "Invalid request to upgrade, invalid Sec-WebSocket-Key header"
+    )
+  var decodedKey: string
+  try:
+    decodedKey = base64.decode(websocketKey)
+  except ValueError:
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, invalid Sec-WebSocket-Key header"
+    )
+  if decodedKey.len != 16:
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, Sec-WebSocket-Key must decode to 16 bytes"
     )
 
   let websocketVersion = request.headers["Sec-WebSocket-Version"]

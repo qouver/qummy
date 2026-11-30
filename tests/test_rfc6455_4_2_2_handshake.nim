@@ -9,7 +9,7 @@
 ## the upgrade itself keeps working.
 
 import qummy, ./raw_ws, ./corpus
-import std/nativesockets
+import std/base64, std/nativesockets
 
 const port = Port(8106)
 
@@ -59,6 +59,56 @@ proc requesterProc() =
     finally:
       socket.close()
 
+  # AUD-SEC-09: non-GET method, HTTP/1.0, and non-16-byte Sec-WebSocket-Key
+  # must answer 400 cleanly (never 101 or 500).
+  for (label, wire) in [
+    (
+      "POST method",
+      "POST /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n" &
+      "Connection: Upgrade\r\nSec-WebSocket-Key: " & nonce() & "\r\n" &
+      "Sec-WebSocket-Version: 13\r\n\r\n"
+    ),
+    (
+      "HTTP/1.0 version",
+      "GET /ws HTTP/1.0\r\nHost: localhost\r\nUpgrade: websocket\r\n" &
+      "Connection: Upgrade\r\nSec-WebSocket-Key: " & nonce() & "\r\n" &
+      "Sec-WebSocket-Version: 13\r\n\r\n"
+    ),
+    (
+      "non-base64 key",
+      "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n" &
+      "Connection: Upgrade\r\nSec-WebSocket-Key: notbase64\r\n" &
+      "Sec-WebSocket-Version: 13\r\n\r\n"
+    ),
+    (
+      "short base64 key (9 bytes)",
+      "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n" &
+      "Connection: Upgrade\r\nSec-WebSocket-Key: " & base64.encode("too-short") & "\r\n" &
+      "Sec-WebSocket-Version: 13\r\n\r\n"
+    ),
+    (
+      "long base64 key (22 bytes)",
+      "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n" &
+      "Connection: Upgrade\r\nSec-WebSocket-Key: " & base64.encode("qummy corpus handshake") & "\r\n" &
+      "Sec-WebSocket-Version: 13\r\n\r\n"
+    ),
+    (
+      "invalid base64 24-char key",
+      "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n" &
+      "Connection: Upgrade\r\nSec-WebSocket-Key: !!!!!!!!!!!!!!!!!!!!!!!!\r\n" &
+      "Sec-WebSocket-Version: 13\r\n\r\n"
+    ),
+  ]:
+    let socket = openTcpSocket(port)
+    try:
+      socket.sendAll(wire)
+      let head = socket.readUntil("\r\n\r\n")
+      doAssert head.startsWith("HTTP/1.1 400"), label & ": " & repr(head)
+      doAssert "Connection: close" in head, label & ": " & repr(head)
+      echo "  ", label, ": 400, closed"
+    finally:
+      socket.close()
+
   summarize()
   echo "Done, shut down the server"
   server.close()
@@ -66,3 +116,4 @@ proc requesterProc() =
 createThread(requesterThread, requesterProc)
 
 server.serve(port)
+joinThread(requesterThread)

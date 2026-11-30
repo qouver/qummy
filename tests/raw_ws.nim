@@ -13,8 +13,8 @@ proc nonce*(): string =
   ## The handshake key is built here instead of written as a literal: a base64
   ## blob next to `Sec-WebSocket-Key` is what a secret scanner flags, and this
   ## one is public by construction, so it should not need an allowlist entry.
-  ## The server only checks that the field is present (RFC 6455 4.2.1).
-  base64.encode("qummy corpus handshake")
+  ## RFC 6455 4.2.1 requires a 16-byte nonce encoded in base64.
+  base64.encode("qummy-test-nonce")
 
 proc handshakeRequest*(version = "13", extraHeaders = ""): string =
   ## A handshake for `/ws`.
