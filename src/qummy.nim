@@ -38,7 +38,7 @@ when defined(linux):
 when defined(windows):
   from std/winlean import TCP_NODELAY, WSAEWOULDBLOCK
 elif defined(posix):
-  from std/posix import TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR
+  from std/posix import TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR, IOVec, writev
 
 import std/locks
 
@@ -929,16 +929,15 @@ proc respond*(
 
   let isHeadRequest = request.httpMethod == "HEAD"
 
-  encodedResponse.buffer1 = encodeHeaders(statusCode, headers)
   if isHeadRequest:
     # RFC 9110 9.3.2: the headers are the ones the GET would get, the body is
     # not sent.
-    discard
-  elif encodedResponse.buffer1.len + body.len < 32 * 1024:
-    # There seems to be a harsh penalty on multiple send() calls on Linux
-    # so just use 1 buffer if the body is small enough
-    encodedResponse.buffer1 &= body
+    encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
+  elif body.len < 32 * 1024:
+    # Assemble headers and small body in one buffer allocation.
+    encodedResponse.buffer1 = encodeResponse(statusCode, headers, body)
   else:
+    encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
     encodedResponse.buffer2 = move body
   encodedResponse.isWebSocketUpgrade = headers.headerContainsToken(
     "Upgrade",
@@ -1111,7 +1110,7 @@ proc rejectHttp(
   encodedResponse.clientSocket = clientSocket
   encodedResponse.clientId = dataEntry.clientId
   encodedResponse.closeConnection = true
-  encodedResponse.buffer1 = encodeHeaders(statusCode, headers)
+  encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
 
   dataEntry.httpRejected = true
   dataEntry.requestState = IncomingRequestState()
@@ -2507,18 +2506,34 @@ proc trySendHead(
   let outgoingBuffer = dataEntry.outgoingBuffers.peekFirst()
   let bytesSent =
     if outgoingBuffer.bytesSent < outgoingBuffer.buffer1.len:
-      clientSocket.send(
-        outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
-        (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
-        when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
-      )
+      when defined(posix) and not defined(nimdoc):
+        if outgoingBuffer.buffer2.len > 0:
+          var iov: array[2, IOVec]
+          iov[0].iov_base = outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr
+          iov[0].iov_len =
+            (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).csize_t
+          iov[1].iov_base = outgoingBuffer.buffer2[0].addr
+          iov[1].iov_len = outgoingBuffer.buffer2.len.csize_t
+          writev(clientSocket.cint, iov[0].addr, 2.cint)
+        else:
+          clientSocket.send(
+            outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
+            (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
+            when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
+          ).int
+      else:
+        clientSocket.send(
+          outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
+          (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
+          when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
+        ).int
     else:
       let buffer2Pos = outgoingBuffer.bytesSent - outgoingBuffer.buffer1.len
       clientSocket.send(
         outgoingBuffer.buffer2[buffer2Pos].addr,
         (outgoingBuffer.buffer2.len - buffer2Pos).cint,
         when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
-      )
+      ).int
   if bytesSent > 0:
     outgoingBuffer.bytesSent += bytesSent
     dataEntry.lastActivityAt = getMonoTime().ticks

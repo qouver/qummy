@@ -120,6 +120,85 @@ proc encodeHeaders*(
   result[pos + 1] = '\n'
   pos += 2
 
+proc encodeResponse*(
+  statusCode: int,
+  headers: HttpHeaders,
+  body: openArray[char]
+): string {.raises: [], gcsafe.} =
+  ## Encodes HTTP/1.1 status line, headers, and optional inline body into one
+  ## pre-sized buffer. Common status lines avoid formatting allocations, and
+  ## each header is scanned for CTL bytes once (RFC 9112 5.5).
+  let statusLine =
+    case statusCode:
+    of 101: "HTTP/1.1 101 Switching Protocols\r\n"
+    of 200: "HTTP/1.1 200 \r\n"
+    of 201: "HTTP/1.1 201 \r\n"
+    of 204: "HTTP/1.1 204 \r\n"
+    of 301: "HTTP/1.1 301 \r\n"
+    of 302: "HTTP/1.1 302 \r\n"
+    of 304: "HTTP/1.1 304 \r\n"
+    of 400: "HTTP/1.1 400 \r\n"
+    of 401: "HTTP/1.1 401 \r\n"
+    of 403: "HTTP/1.1 403 \r\n"
+    of 404: "HTTP/1.1 404 \r\n"
+    of 405: "HTTP/1.1 405 \r\n"
+    of 500: "HTTP/1.1 500 \r\n"
+    of 503: "HTTP/1.1 503 \r\n"
+    else: "HTTP/1.1 " & $statusCode & " \r\n"
+
+  var
+    totalLen = statusLine.len + 2 + body.len
+    validMask: uint64
+    extraValid: seq[bool]
+
+  if headers.len > 64:
+    extraValid.setLen(headers.len - 64)
+
+  var idx = 0
+  for (k, v) in headers:
+    if not (hasCtl(k) or hasCtl(v)):
+      if idx < 64:
+        validMask = validMask or (1'u64 shl idx)
+      else:
+        extraValid[idx - 64] = true
+      # k + ": " + v + "\r\n"
+      totalLen += k.len + 2 + v.len + 2
+    inc idx
+
+  result = newString(totalLen)
+  copyMem(result[0].addr, statusLine[0].unsafeAddr, statusLine.len)
+  var pos = statusLine.len
+
+  idx = 0
+  for (k, v) in headers:
+    let isValid =
+      if idx < 64:
+        (validMask and (1'u64 shl idx)) != 0
+      else:
+        extraValid[idx - 64]
+    inc idx
+    if not isValid:
+      continue
+    if k.len > 0:
+      copyMem(result[pos].addr, k[0].unsafeAddr, k.len)
+      pos += k.len
+    result[pos + 0] = ':'
+    result[pos + 1] = ' '
+    pos += 2
+    if v.len > 0:
+      copyMem(result[pos].addr, v[0].unsafeAddr, v.len)
+      pos += v.len
+    result[pos + 0] = '\r'
+    result[pos + 1] = '\n'
+    pos += 2
+
+  result[pos + 0] = '\r'
+  result[pos + 1] = '\n'
+  pos += 2
+
+  if body.len > 0:
+    copyMem(result[pos].addr, body[0].unsafeAddr, body.len)
+
 template integerOutOfRangeError() =
   raise newException(ValueError, "Parsed integer outside of valid range")
 
