@@ -38,7 +38,8 @@ when defined(linux):
 when defined(windows):
   from std/winlean import TCP_NODELAY, WSAEWOULDBLOCK
 elif defined(posix):
-  from std/posix import TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR, IOVec, writev
+  from std/posix import
+    TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR, IOVec, writev, accept
 
 import std/locks
 
@@ -51,8 +52,11 @@ const
     'a'..'z', 'A'..'Z', '0'..'9', '!', '#', '$', '%', '&', '\'', '*', '+',
     '-', '.', '^', '_', '`', '|', '~'
   }
-  listenBacklogLen = 128
-  maxEventsPerSelectLoop = 64
+  listenBacklogLen =
+    when defined(posix): 4096'i32
+    else: min(SOMAXCONN.int32, 4096'i32)
+  maxEventsPerSelectLoop = 256
+  maxAcceptsPerPass = 64
   initialRecvBufLen = (4 * 1024) - 9 # 8 byte cap field + null terminator
   recvBufReclaimThreshold = 64 * 1024
     ## Plan-performance row 5: a receive buffer is only allowed to stay this
@@ -3199,93 +3203,112 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           continue
         # We should have a new client socket to accept
         if Read in readyKey.events:
-          let (clientSocket, remoteAddress) =
-            when defined(linux) and not defined(nimdoc):
-              var
-                sockAddr: SockAddr
-                addrLen = sizeof(sockAddr).SockLen
-              let
-                socket =
-                  accept4(
-                    server.socket,
-                    sockAddr.addr,
-                    addrLen.addr,
-                    SOCK_CLOEXEC or SOCK_NONBLOCK
-                  )
-                sockAddrStr =
-                  try:
-                    getAddrString(sockAddr.addr)
-                  except Exception as e:
-                    # Defect included: an address we cannot render is empty,
-                    # not a reason to drop the accepted connection.
+          for _ in 0 ..< maxAcceptsPerPass:
+            let (clientSocket, remoteAddress) =
+              when defined(posix) and not defined(nimdoc):
+                var
+                  sockAddr: SockAddr
+                  addrLen = sizeof(sockAddr).SockLen
+                let socket =
+                  when defined(linux):
+                    accept4(
+                      server.socket,
+                      sockAddr.addr,
+                      addrLen.addr,
+                      SOCK_CLOEXEC or SOCK_NONBLOCK
+                    )
+                  else:
+                    # Call posix.accept directly so errno (EAGAIN/EWOULDBLOCK)
+                    # is never clobbered by nativesockets.accept's setInheritable
+                    # on osInvalidSocket.
+                    posix.accept(server.socket, sockAddr.addr, addrLen.addr)
+                let sockAddrStr =
+                  if socket != osInvalidSocket:
+                    try:
+                      getAddrString(sockAddr.addr)
+                    except Exception as e:
+                      # Defect included: an address we cannot render is empty,
+                      # not a reason to drop the accepted connection.
+                      ""
+                  else:
                     ""
-              (socket, sockAddrStr)
-            else:
-              server.socket.accept()
+                (socket, sockAddrStr)
+              else:
+                server.socket.accept()
 
-          if clientSocket == osInvalidSocket:
-            # accept() failed, usually EMFILE/ENFILE because the process is out
-            # of descriptors. There is no socket to answer, so the only honest
-            # signal is the counter plus one log line per interval: a loop that
-            # keeps failing must not fill the log.
-            let count = server.acceptFailures.fetchAdd(1, moRelaxed) + 1
-            let now = getMonoTime().ticks
-            if shouldLogRateLimited(server.lastAcceptFailureLogAt, now):
-              server.log(
-                ErrorLevel,
-                "Error accepting client connection: ",
-                osErrorMsg(osLastError()), " (", $count,
-                " accept failures so far)"
-              )
-            continue
+            if clientSocket == osInvalidSocket:
+              let err = osLastError()
+              when defined(windows):
+                if err.cint == WSAEWOULDBLOCK:
+                  break
+              elif defined(posix):
+                if err.cint == EAGAIN or err.cint == EWOULDBLOCK or
+                  err.cint == EINTR:
+                  break
+              # accept() failed, usually EMFILE/ENFILE because the process is out
+              # of descriptors. There is no socket to answer, so the only honest
+              # signal is the counter plus one log line per interval: a loop that
+              # keeps failing must not fill the log.
+              let count = server.acceptFailures.fetchAdd(1, moRelaxed) + 1
+              let now = getMonoTime().ticks
+              if shouldLogRateLimited(server.lastAcceptFailureLogAt, now):
+                server.log(
+                  ErrorLevel,
+                  "Error accepting client connection: ",
+                  osErrorMsg(err), " (", $count,
+                  " accept failures so far)"
+                )
+              break
 
-          when not defined(linux):
-            # Not needed on linux where we can use SOCK_NONBLOCK
-            clientSocket.setBlocking(false)
+            when not defined(linux):
+              # Not needed on linux where we can use SOCK_CLOEXEC or SOCK_NONBLOCK
+              when declared(setInheritable):
+                discard setInheritable(clientSocket, false)
+              clientSocket.setBlocking(false)
 
-          if server.maxConnections > 0 and
-            server.clientSockets.len >= server.maxConnections:
-            # Past the cap: register the socket only far enough to write one
-            # response and close it. Nothing is read from this connection, and
-            # no handler sees it. A request that would have upgraded to a
-            # WebSocket gets the same 503, because no handshake has happened
-            # yet and a close frame would answer nothing.
-            let count =
-              server.rejectedConnections.fetchAdd(1, moRelaxed) + 1
-            let now = getMonoTime().ticks
-            if shouldLogRateLimited(server.lastRejectedLogAt, now):
-              server.log(
-                DebugLevel,
-                "Answered 503, at maxConnections ", $server.maxConnections,
-                " (", $count, " connections rejected so far)"
-              )
+            if server.maxConnections > 0 and
+              server.clientSockets.len >= server.maxConnections:
+              # Past the cap: register the socket only far enough to write one
+              # response and close it. Nothing is read from this connection, and
+              # no handler sees it. A request that would have upgraded to a
+              # WebSocket gets the same 503, because no handshake has happened
+              # yet and a close frame would answer nothing.
+              let count =
+                server.rejectedConnections.fetchAdd(1, moRelaxed) + 1
+              let now = getMonoTime().ticks
+              if shouldLogRateLimited(server.lastRejectedLogAt, now):
+                server.log(
+                  DebugLevel,
+                  "Answered 503, at maxConnections ", $server.maxConnections,
+                  " (", $count, " connections rejected so far)"
+                )
+              server.clientSockets.incl(clientSocket)
+              inc server.acceptedConnections
+              let dataEntry = DataEntry(kind: ClientSocketEntry)
+              dataEntry.clientId = server.rand.next()
+              dataEntry.recvBuf.setLen(initialRecvBufLen)
+              dataEntry.lastActivityAt = getMonoTime().ticks
+              dataEntry.markClose(crMaxConnections)
+              server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
+              discard server.rejectHttp(clientSocket, dataEntry, 503)
+              continue
+
+            if server.tcpNoDelay:
+              server.setNoDelay(clientSocket)
+
             server.clientSockets.incl(clientSocket)
             inc server.acceptedConnections
+
             let dataEntry = DataEntry(kind: ClientSocketEntry)
             dataEntry.clientId = server.rand.next()
+            dataEntry.remoteAddress = remoteAddress
             dataEntry.recvBuf.setLen(initialRecvBufLen)
             dataEntry.lastActivityAt = getMonoTime().ticks
-            dataEntry.markClose(crMaxConnections)
+            # No queue state is cleared here any more: it is keyed by connection
+            # identity (`clientSocket`, `clientId`), and `clientId` is freshly
+            # generated above, so this connection cannot inherit the totals or the
+            # closing mark of the connection that used the descriptor before it.
             server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
-            discard server.rejectHttp(clientSocket, dataEntry, 503)
-            continue
-
-          if server.tcpNoDelay:
-            server.setNoDelay(clientSocket)
-
-          server.clientSockets.incl(clientSocket)
-          inc server.acceptedConnections
-
-          let dataEntry = DataEntry(kind: ClientSocketEntry)
-          dataEntry.clientId = server.rand.next()
-          dataEntry.remoteAddress = remoteAddress
-          dataEntry.recvBuf.setLen(initialRecvBufLen)
-          dataEntry.lastActivityAt = getMonoTime().ticks
-          # No queue state is cleared here any more: it is keyed by connection
-          # identity (`clientSocket`, `clientId`), and `clientId` is freshly
-          # generated above, so this connection cannot inherit the totals or the
-          # closing mark of the connection that used the descriptor before it.
-          server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
       else: # Client socket
         if readyKey.fd.SocketHandle in needClosing:
           # A same-pass write earlier in this loop already decided this
