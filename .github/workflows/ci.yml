@@ -49,7 +49,14 @@ jobs:
         # Once per pull request, not on every matrix leg. The title arrives as
         # an env var: an untrusted title must never reach the shell body. The
         # title becomes the squash subject on main.
-        if: github.event_name == 'pull_request' && matrix.nim-version == '2.2.6'
+        #
+        # Dependabot is exempt by PR author: a grouped bump is titled "Bump the
+        # actions group with N updates", which no conventional type fits, so the
+        # required check would block every bump. The author, not github.actor, so
+        # a human re-run or edit on a bot PR does not turn the lint back on.
+        #
+        # Cost: a merged bot PR puts a non-conventional subject on main.
+        if: github.event_name == 'pull_request' && matrix.nim-version == '2.2.6' && github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
