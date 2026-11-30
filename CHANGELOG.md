@@ -37,6 +37,17 @@ release.
 
 ### Fixed
 
+- A pipelined request is still answered when the peer half-closes. A peer that
+  sends two coalesced GETs and then `shutdown(SHUT_WR)` got one response: the
+  first response emptied the outgoing queue, and the EOF path closed the
+  connection without parsing the request already sitting in the receive buffer.
+  Rows 4+5 make a half-close the end of the peer's requests, not an abort, so
+  the buffered request is parsed before the close; bytes that cannot complete a
+  request still close the connection immediately instead of waiting for the
+  idle deadline. The pipelined-parse list now carries `clientId` next to the
+  socket, so a reused descriptor cannot drain another connection's bytes.
+  `tests/test_pipelined_half_close.nim` pins both directions.
+
 - A response that states its own `Content-Length` is never compressed. The
   compression block ran before the `Content-Length` block, so a caller who set
   the header for a body over 860 bytes got a gzipped body under the old length:

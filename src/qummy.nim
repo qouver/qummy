@@ -170,8 +170,11 @@ type
     drainDeadlineAt: float64 # epochTime(), valid while draining
     listenerClosed: bool # The listening socket is already gone
     # Connections whose previous response was just queued while more complete
-    # requests were already in their receive buffer. Select loop only.
-    pipelinedPending: seq[SocketHandle]
+    # requests were already in their receive buffer. Select loop only. The
+    # clientId travels with the socket: an fd can be reused by a later accept
+    # while a leftover entry waits for its pass, and a bare handle would drain
+    # the new connection's bytes with the old one's parse state.
+    pipelinedPending: seq[tuple[clientSocket: SocketHandle, clientId: uint64]]
     rand: Rand
     workerThreads: seq[Thread[Server]]
     serving: Atomic[bool]
@@ -2059,6 +2062,32 @@ proc headIsSent(dataEntry: DataEntry): bool {.inline.} =
   outgoingBuffer.bytesSent == outgoingBuffer.buffer1.len +
     outgoingBuffer.buffer2.len
 
+proc closeReadClosedOrParse(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+): bool {.raises: [].} =
+  ## Decides what a half-closed connection does once nothing is in flight and
+  ## nothing is left to write. Rows 4+5 make a half-close the end of the peer's
+  ## requests, not an abort: a request already in `recvBuf` was received before
+  ## the EOF and is still owed an answer, so it is parsed here. No Read event
+  ## will ever report those bytes again. Bytes that cannot complete a request
+  ## (a partial head or a partial body) can never become one, so the connection
+  ## closes now instead of waiting for the idle deadline. Returns true when the
+  ## connection must close.
+  if dataEntry.requestCounter > 0 or dataEntry.outgoingBuffers.len > 0:
+    return false
+  if dataEntry.bytesReceived == 0 or server.draining or
+    dataEntry.upgradedToWebSocket or dataEntry.httpRejected:
+    return true
+  case server.parseRequests(clientSocket, dataEntry)
+  of prDispatched, prRejected:
+    # A request reached a worker, or a 400 was queued: the connection is still
+    # owed that response before it can close.
+    false
+  of prClose, prWaitForData:
+    true
+
 proc afterSend(
   server: Server,
   clientSocket: SocketHandle,
@@ -2101,7 +2130,12 @@ proc afterSend(
   # request that will never come.
   if dataEntry.outgoingBuffers.len == 0:
     if dataEntry.readClosed:
-      return true
+      if server.closeReadClosedOrParse(clientSocket, dataEntry):
+        return true
+      # The next buffered request was dispatched: nothing is armed until its
+      # response is queued, which wakes the loop through the response queue.
+      server.selector.updateHandle2(clientSocket, {})
+      return false
     server.selector.updateHandle2(
       clientSocket, readableEvents(server, dataEntry)
     )
@@ -2144,9 +2178,14 @@ proc schedulePipelinedParse(
   ## socket has nothing left to wake the selector for. `drainPipelinedParse`
   ## runs the parse after the ready sockets of the pass have had their turn.
   if dataEntry.requestCounter == 0 and dataEntry.bytesReceived > 0 and
-    not dataEntry.httpRejected and not dataEntry.upgradedToWebSocket and
-    clientSocket notin server.pipelinedPending:
-    server.pipelinedPending.add clientSocket
+    not dataEntry.httpRejected and not dataEntry.upgradedToWebSocket:
+    for pending in server.pipelinedPending:
+      if pending.clientSocket == clientSocket and
+        pending.clientId == dataEntry.clientId:
+        return
+    server.pipelinedPending.add(
+      (clientSocket: clientSocket, clientId: dataEntry.clientId)
+    )
 
 proc drainPipelinedParse(
   server: Server,
@@ -2160,13 +2199,17 @@ proc drainPipelinedParse(
   var parsed = 0
   while server.pipelinedPending.len > 0 and parsed < maxRequestsPerRecvEvent:
     inc parsed
-    let clientSocket = server.pipelinedPending[^1]
+    let (clientSocket, clientId) = server.pipelinedPending[^1]
     server.pipelinedPending.setLen(server.pipelinedPending.len - 1)
     if clientSocket in needClosing or clientSocket notin server.selector:
       continue
     let dataEntry = server.selector.getData(clientSocket)
-    if dataEntry.upgradedToWebSocket or dataEntry.httpRejected or
-      dataEntry.requestCounter > 0 or dataEntry.bytesReceived == 0:
+    # The fd can have been reused by a later accept while this entry waited for
+    # its pass; the response queue compares clientId for the same reason, and a
+    # stale entry that parsed here would read another connection's bytes.
+    if dataEntry.clientId != clientId or dataEntry.upgradedToWebSocket or
+      dataEntry.httpRejected or dataEntry.requestCounter > 0 or
+      dataEntry.bytesReceived == 0:
       continue
     if server.afterRecvHttp(clientSocket, dataEntry):
       needClosing.incl(clientSocket)
@@ -2631,17 +2674,21 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             dataEntry.readClosed = true
             if dataEntry.requestCounter == 0 and
               dataEntry.outgoingBuffers.len == 0:
-              # Nothing in flight: a request that was not complete when the EOF
-              # arrived can never be, and there is no response to write.
-              needClosing.incl(readyKey.fd.SocketHandle)
-            else:
-              try:
-                server.selector.updateHandle2(
-                  readyKey.fd.SocketHandle,
-                  if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
-                )
-              except Exception as e:
+              # Nothing in flight. A request the peer sent before the EOF is
+              # still owed an answer even though no Read event will report its
+              # bytes again; one that cannot complete is closed now.
+              if server.closeReadClosedOrParse(
+                readyKey.fd.SocketHandle, dataEntry
+              ):
                 needClosing.incl(readyKey.fd.SocketHandle)
+                continue
+            try:
+              server.selector.updateHandle2(
+                readyKey.fd.SocketHandle,
+                if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
+              )
+            except Exception as e:
+              needClosing.incl(readyKey.fd.SocketHandle)
             continue
           else:
             needClosing.incl(readyKey.fd.SocketHandle)
