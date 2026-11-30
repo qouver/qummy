@@ -165,31 +165,102 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
   template raiseInvalidContentDisposition() =
     raise newException(QummyError, "Invalid Content-Disposition header")
 
+  const ows = {' ', '\t'}
+
+  proc eqIgnoreCase(s: string, start, stop: int, target: string): bool =
+    if stop - start != target.len:
+      return false
+    for idx in 0 ..< target.len:
+      if toLowerAscii(s[start + idx]) != toLowerAscii(target[idx]):
+        return false
+    true
+
   proc formDataValue(contentDisposition, name: string): Option[string] =
-    var nameStart = contentDisposition.find(name & "=")
-    if nameStart == -1:
+    var pos = contentDisposition.find(';')
+    if pos == -1:
       return none(string)
-    nameStart += name.len + 1 # Move past name=
-    if nameStart + 1 > contentDisposition.len:
-      return none(string)
-    # Is the name value quoted? name="abc" vs name=abc
-    if contentDisposition[nameStart] == '"':
-      let closeQuote = contentDisposition.find('"', start = nameStart + 1)
-      if closeQuote == -1:
-        raiseInvalidContentDisposition()
-      result = some(contentDisposition[nameStart + 1 ..< closeQuote])
-    else:
-      let endingSemicolon = contentDisposition.find(';', start = nameStart)
-      if endingSemicolon == -1:
-        result = some(contentDisposition[nameStart .. ^1])
+
+    while pos < contentDisposition.len:
+      # Move past ';' and skip optional whitespace
+      inc pos
+      while pos < contentDisposition.len and contentDisposition[pos] in ows:
+        inc pos
+      if pos >= contentDisposition.len:
+        break
+      if contentDisposition[pos] == ';':
+        continue
+
+      let keyStart = pos
+      while pos < contentDisposition.len and
+          contentDisposition[pos] != '=' and
+          contentDisposition[pos] != ';':
+        inc pos
+
+      if pos >= contentDisposition.len:
+        break
+      if contentDisposition[pos] == ';':
+        # Parameter without '=', skip to next parameter
+        continue
+
+      var keyEnd = pos
+      while keyEnd > keyStart and contentDisposition[keyEnd - 1] in ows:
+        dec keyEnd
+
+      let isMatch =
+        result.isNone and eqIgnoreCase(contentDisposition, keyStart, keyEnd, name)
+
+      # Move past '=' and skip optional whitespace
+      inc pos
+      while pos < contentDisposition.len and contentDisposition[pos] in ows:
+        inc pos
+
+      if pos < contentDisposition.len and contentDisposition[pos] == '"':
+        inc pos
+        var value = ""
+        var closed = false
+        while pos < contentDisposition.len:
+          let ch = contentDisposition[pos]
+          if ch == '"':
+            inc pos
+            closed = true
+            break
+          if ch == '\\' and pos + 1 < contentDisposition.len and
+              contentDisposition[pos + 1] in {'"', '\\'}:
+            inc pos
+            if isMatch:
+              value.add(contentDisposition[pos])
+            inc pos
+          else:
+            if isMatch:
+              value.add(ch)
+            inc pos
+        if not closed:
+          raiseInvalidContentDisposition()
+        while pos < contentDisposition.len and contentDisposition[pos] in ows:
+          inc pos
+        if pos < contentDisposition.len and contentDisposition[pos] != ';':
+          raiseInvalidContentDisposition()
+        if isMatch:
+          result = some(move value)
       else:
-        result = some(contentDisposition[nameStart ..< endingSemicolon])
+        let valStart = pos
+        while pos < contentDisposition.len and contentDisposition[pos] != ';':
+          inc pos
+        var valEnd = pos
+        while valEnd > valStart and contentDisposition[valEnd - 1] in ows:
+          dec valEnd
+        if isMatch and valEnd > valStart:
+          result = some(contentDisposition[valStart ..< valEnd])
 
   for entry in result.mitems:
     let contentDisposition = entry.headers["Content-Disposition"]
-    if contentDisposition.len < 10:
+    let firstSemi = contentDisposition.find(';')
+    if firstSemi == -1:
       raiseInvalidContentDisposition()
-    if cmpIgnoreCase(contentDisposition[0 ..< 10], "form-data;") != 0:
+    var dispEnd = firstSemi
+    while dispEnd > 0 and contentDisposition[dispEnd - 1] in ows:
+      dec dispEnd
+    if not eqIgnoreCase(contentDisposition, 0, dispEnd, "form-data"):
       raiseInvalidContentDisposition()
     var entryName = contentDisposition.formDataValue("name")
     if not entryName.isSome:
