@@ -24,6 +24,12 @@ var
   server: Server
   served: Atomic[bool]
   serveFinished: Atomic[bool]
+  # Module scope, not a local in `startServing`: `createThread` hands the OS
+  # thread `addr(t)` and the thread reads `dataFn` from it after it starts. A
+  # stack local is gone by then, and under Linux the frame gets reused, so the
+  # thread jumped through a garbage function pointer (SIGSEGV in CI, never on
+  # macOS).
+  serveThread: Thread[void]
 
 proc handler(request: Request) {.gcsafe.} =
   case request.path
@@ -45,11 +51,11 @@ proc serveProc() {.thread.} =
 proc startServing(server: Server) =
   served.store(false, moRelaxed)
   serveFinished.store(false, moRelaxed)
-  var thread: Thread[void]
-  createThread(thread, serveProc)
+  createThread(serveThread, serveProc)
   server.waitUntilReady()
-  # The thread handle is not kept: `serve` returning is observed through
-  # `serveFinished`, and the process exits with the test.
+  # The thread handle is not joined: `serve` returning is observed through
+  # `serveFinished`, and the process exits with the test. It must stay alive
+  # until then, which is why it is not a local here.
 
 proc waitServeFinished(ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
