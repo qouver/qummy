@@ -1,8 +1,7 @@
 ## RFC 2046 5.1.1 caps a boundary at 70 characters, and a form has a bounded
-## number of parts. Neither bound existed: the boundary out of Content-Type was
-## used as-is to build the delimiter, and the part loop ran until the body ended.
-## Both are refused with 400 now, before a boundary string is built or a part is
-## decoded. A normal three-part form still decodes.
+## number of parts and bounded headers per part. Oversized boundaries, excessive
+## parts, and excessive per-part header lines or bytes are refused with 400,
+## before unbounded allocations happen. A normal three-part form still decodes.
 
 import qummy, qummy/multipart, ./raw_tcp
 
@@ -59,6 +58,28 @@ proc requesterProc() =
     doAssert response.startsWith("HTTP/1.1 400"), repr(response)
     doAssert "Connection: close" in response, repr(response)
     echo "  1,000 parts: 400, Connection: close"
+  block:
+    # A single part packed with hundreds of tiny header lines triggers header
+    # allocation amplification unless per-part header lines are capped.
+    var body = "--B\r\nContent-Disposition: form-data; name=\"p\"\r\n"
+    for i in 0 ..< 1000:
+      body &= "X: 1\r\n"
+    body &= "\r\nv\r\n--B--\r\n"
+    let response = exchange(port, request("B", body))
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    doAssert "Connection: close" in response, repr(response)
+    echo "  1,001 per-part headers: 400, Connection: close"
+  block:
+    # A single part with an oversized header block is also refused with 400.
+    let body =
+      "--B\r\n" &
+      "Content-Disposition: form-data; name=\"p\"\r\n" &
+      "X-Pad: " & repeat('a', 10 * 1024) & "\r\n" &
+      "\r\nv\r\n--B--\r\n"
+    let response = exchange(port, request("B", body))
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    doAssert "Connection: close" in response, repr(response)
+    echo "  10 KB per-part headers: 400, Connection: close"
   block:
     # Guard: a normal form still decodes, all three parts intact and in order.
     let response = exchange(port, request("B", safeBody("B", 3)))

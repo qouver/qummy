@@ -1,4 +1,4 @@
-import qummy, qummy/multipart
+import qummy, qummy/multipart, std/strutils
 
 block:
   let request = cast[Request](allocShared0(sizeof(RequestObj)))
@@ -231,3 +231,93 @@ block: # Content-Disposition parameter parsing (AUD-SEC-07)
       request.body = partWith(bad)
       doAssertRaises QummyError:
         discard request.decodeMultipart()
+
+block: # Boundary search and per-part header bounds (AUD-SEC-13)
+  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  request.headers["Content-Type"] = "multipart/form-data; boundary=123"
+
+  block: # Mid-line --boundary, leading --boundary, bare CR/LF, and NUL bytes inside binary payload
+    let payload = "--123start\x00mid--123--mid\r--123\n--123end\xFF"
+    request.body =
+      "--123\r\n" &
+      "Content-Disposition: form-data; name=\"bin\"; filename=\"blob.bin\"\r\n" &
+      "\r\n" &
+      payload &
+      "\r\n--123\r\n" &
+      "Content-Disposition: form-data; name=\"after\"\r\n" &
+      "\r\n" &
+      "ok\r\n" &
+      "--123--"
+    let entries = request.decodeMultipart()
+    doAssert entries.len == 2
+    doAssert entries[0].name == "bin"
+    doAssert entries[0].filename == some("blob.bin")
+    doAssert entries[0].data.isSome
+    let (s0, e0) = entries[0].data.get
+    doAssert request.body[s0 .. e0] == payload
+    doAssert entries[1].name == "after"
+    doAssert entries[1].data.isSome
+    let (s1, e1) = entries[1].data.get
+    doAssert request.body[s1 .. e1] == "ok"
+
+  block: # Empty part bodies back-to-back and CRLF-only part body
+    request.body =
+      "--123\r\nContent-Disposition: form-data; name=\"e1\"\r\n\r\n\r\n" &
+      "--123\r\nContent-Disposition: form-data; name=\"e2\"\r\n\r\n\r\n" &
+      "--123\r\nContent-Disposition: form-data; name=\"crlf\"\r\n\r\n\r\n\r\n" &
+      "--123--"
+    let entries = request.decodeMultipart()
+    doAssert entries.len == 3
+    doAssert entries[0].name == "e1" and not entries[0].data.isSome
+    doAssert entries[1].name == "e2" and not entries[1].data.isSome
+    doAssert entries[2].name == "crlf" and entries[2].data.isSome
+    let (s2, e2) = entries[2].data.get
+    doAssert request.body[s2 .. e2] == "\r\n"
+
+  block: # Truncated right after headers raises QummyError
+    request.body = "--123\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n"
+    doAssertRaises QummyError:
+      discard request.decodeMultipart()
+
+  block: # Per-part header line count cap: 64 passes (per part), 65 raises BadRequestError
+    proc partWithHeaders(name: string, count: int): string =
+      result = "--123\r\nContent-Disposition: form-data; name=\"" & name & "\"\r\n"
+      for idx in 1 ..< count:
+        result &= "X-H" & $idx & ": 1\r\n"
+      result &= "\r\nval\r\n"
+
+    request.body = partWithHeaders("a", 64) & partWithHeaders("b", 64) & "--123--"
+    let entries = request.decodeMultipart()
+    doAssert entries.len == 2
+    doAssert entries[0].headers.len == 64
+    doAssert entries[1].headers.len == 64
+
+    request.body = partWithHeaders("too_many", 65) & "--123--"
+    doAssertRaises BadRequestError:
+      discard request.decodeMultipart()
+
+  block: # Per-part header byte cap: 8192 passes (per part), 8193 raises BadRequestError
+    proc partWithHeaderBytes(name: string, totalBytes: int): string =
+      let first = "Content-Disposition: form-data; name=\"" & name & "\"\r\n"
+      let prefix = "X-Pad: "
+      let padLen = totalBytes - first.len - prefix.len - 2
+      doAssert padLen >= 0
+      result = "--123\r\n" & first & prefix & repeat('a', padLen) & "\r\n\r\nval\r\n"
+
+    request.body =
+      partWithHeaderBytes("a", 8 * 1024) &
+      partWithHeaderBytes("b", 8 * 1024) &
+      "--123--"
+    let entries = request.decodeMultipart()
+    doAssert entries.len == 2
+    doAssert entries[0].name == "a"
+    doAssert entries[1].name == "b"
+
+    request.body = partWithHeaderBytes("over", 8 * 1024 + 1) & "--123--"
+    doAssertRaises BadRequestError:
+      discard request.decodeMultipart()
+
+    # Unterminated oversized header line without CRLF also fails with BadRequestError
+    request.body = "--123\r\nX-Big: " & repeat('a', 9 * 1024)
+    doAssertRaises BadRequestError:
+      discard request.decodeMultipart()

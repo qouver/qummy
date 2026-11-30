@@ -11,10 +11,15 @@ const
   # a body with thousands of them is built to be walked rather than submitted;
   # this is the bound that stops the loop, and 256 is well clear of a real form.
   maxParts = 256
+  # A multipart part normally carries one or two headers (Content-Disposition,
+  # Content-Type). Without per-part caps, a 1 MB body packed with tiny header
+  # lines triggers hundreds of thousands of allocations inside a single part.
+  maxPartHeaders = 64
+  maxPartHeadersLen = 8 * 1024
 
 type MultipartEntry* = object
   name*: string
-  filename*: Option[string]
+  filename*: Option[string] ## Client-supplied filename; untrusted (e.g. path traversal) and must be sanitized before filesystem use.
   data*: Option[(int, int)] ## The (start, last) of this entry's data in the request body.
   headers*: HttpHeaders
 
@@ -65,7 +70,9 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
       "Multipart boundary longer than " & $maxBoundaryLen & " characters"
     )
 
-  let realBoundary = "--" & boundary
+  let
+    realBoundary = "--" & boundary
+    crlfBoundary = "\r\n" & realBoundary
 
   var i: int
   while true:
@@ -113,15 +120,40 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
     i += 2
 
     block: # Entry headers
+      var headerBytes = 0
       while true:
-        let lineEnd = request.body.find("\r\n", start = i)
+        if i >= request.body.len:
+          raiseInvalidBody("header line does not end with \\r\\n")
+
+        let
+          remaining = maxPartHeadersLen - headerBytes
+          searchLast = min(request.body.len - 1, i + max(remaining, 2) - 1)
+          lineEnd = request.body.find("\r\n", start = i, last = searchLast)
         if lineEnd == -1:
+          if request.body.len - i > remaining:
+            raise newException(
+              BadRequestError,
+              "Multipart part headers longer than " & $maxPartHeadersLen & " bytes"
+            )
           raiseInvalidBody("header line does not end with \\r\\n")
 
         if lineEnd == i:
           # No more headers
           i += 2
           break
+
+        if entry.headers.len >= maxPartHeaders:
+          raise newException(
+            BadRequestError,
+            "Multipart part has more than " & $maxPartHeaders & " headers"
+          )
+
+        headerBytes += (lineEnd - i) + 2
+        if headerBytes > maxPartHeadersLen:
+          raise newException(
+            BadRequestError,
+            "Multipart part headers longer than " & $maxPartHeadersLen & " bytes"
+          )
 
         # A header line
         let
@@ -137,28 +169,18 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
 
     # Entry data here
 
-    let nextBoundary = request.body.find(realBoundary, start = i)
+    let nextBoundary =
+      if i < request.body.len:
+        request.body.find(crlfBoundary, start = i)
+      else:
+        -1
     if nextBoundary == -1:
       raiseInvalidBody("entry missing next boundary")
 
-    let
-      start = i
-      last = nextBoundary - 3
+    if nextBoundary > i:
+      entry.data = some((i, nextBoundary - 1))
 
-    if start <= last:
-      entry.data = some((start, last))
-    elif start - last == 1:
-      # No data for this entry
-      discard
-    else:
-      # Something wrong here
-      raiseInvalidBody("entry data multipart end error")
-
-    # Verify the \r\n after the entry data
-    if request.body[last + 1] != '\r' or request.body[last + 2] != '\n':
-      raiseInvalidBody("entry data does not end with \\r\\n")
-
-    i = nextBoundary
+    i = nextBoundary + 2
 
     result.add(move entry)
 
