@@ -141,6 +141,19 @@ jobs:
           nim c -r -d:useMalloc \
             --passC:-fsanitize=address --passL:-fsanitize=address \
             -o:/tmp/test_overlappingrecv tests/test_overlappingrecv.nim
+      - name: Multithreaded tests under ThreadSanitizer
+        # Runs in the `asan` job so the five required check contexts stay unchanged.
+        run: |
+          set -euo pipefail
+          nim c -r -d:useMalloc \
+            --passC:-fsanitize=thread --passL:-fsanitize=thread \
+            -o:/tmp/tsan_test_http tests/test_http.nim
+          nim c -r -d:useMalloc \
+            --passC:-fsanitize=thread --passL:-fsanitize=thread \
+            -o:/tmp/tsan_test_websocket_never_reads tests/test_websocket_never_reads.nim
+          nim c -r -d:useMalloc \
+            --passC:-fsanitize=thread --passL:-fsanitize=thread \
+            -o:/tmp/tsan_test_max_connections tests/test_max_connections.nim
 
   mutation:
     # asan proves the tree is correct. This job proves the test would notice
