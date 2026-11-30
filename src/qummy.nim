@@ -54,6 +54,10 @@ const
   listenBacklogLen = 128
   maxEventsPerSelectLoop = 64
   initialRecvBufLen = (4 * 1024) - 9 # 8 byte cap field + null terminator
+  recvBufReclaimThreshold = 64 * 1024
+    ## Plan-performance row 5: a receive buffer is only allowed to stay this
+    ## large once a request's bytes have been taken out of it. Below this size
+    ## the buffer came from the connection's own traffic, not from one body.
   # How often the select loop closes connections past a deadline. The select
   # wait uses it as a timeout, and the deadline scan itself is gated on the same
   # clock: once sockets are ready the loop passes far faster than 500 ms, and a
@@ -2134,6 +2138,19 @@ proc parseRequests(
           bytesRemaining
         )
         dataEntry.bytesReceived = bytesRemaining
+        # Plan-performance row 5: the buffer grew to hold this body and would
+        # otherwise stay that large for the life of a keep-alive connection.
+        # `setLen` alone does not give the allocation back, so the remainder is
+        # copied into a fresh initial-size buffer and the grown one is dropped.
+        # Only when the remainder is small enough to fit in one such buffer:
+        # anything larger is the next request, and copying it out of a buffer
+        # that fits it would be the hot path paying for a saving it does not get.
+        if dataEntry.recvBuf.len > recvBufReclaimThreshold and
+          bytesRemaining <= initialRecvBufLen:
+          var fresh = newString(initialRecvBufLen)
+          if bytesRemaining > 0:
+            copyMem(fresh[0].addr, dataEntry.recvBuf[0].addr, bytesRemaining)
+          dataEntry.recvBuf = fresh
 
     server.dispatch(clientSocket, dataEntry)
     return prDispatched
