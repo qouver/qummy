@@ -99,9 +99,53 @@ proc requesterProc() =
     doAssert bodyOf(response) == "localhost", repr(response)
     echo "  one Host on HTTP/1.1: 200, value intact"
 
+  # AUD-SEC-05: invalid ports and malformed IPv6 literals must return 400.
+  for badHost in [
+    "localhost:",
+    "localhost:65536",
+    "localhost:9999999",
+    "localhost:000080",
+    "[]",
+    "[:]",
+    "[::::]",
+    "[::1::2]",
+    "[1.2.3.4]",
+    "[12345::1]",
+    "[::1]:",
+    "[::1]:99999",
+    "[::1]foo",
+  ]:
+    let before = handlerCalls.load(moRelaxed)
+    let response = exchange(port,
+      "GET /x HTTP/1.1\r\nHost: " & badHost & "\r\nConnection: close\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 400"), badHost & ": " & repr(response)
+    sleep(20)
+    doAssert handlerCalls.load(moRelaxed) == before,
+      "malformed Host " & badHost & " reached handler"
+    echo "  malformed Host ", repr(badHost), ": 400"
+
+  for goodHost in [
+    "localhost:0",
+    "localhost:8080",
+    "localhost:65535",
+    "[::]",
+    "[::1]",
+    "[::1]:8080",
+    "[2001:db8::1]",
+    "[::ffff:127.0.0.1]",
+  ]:
+    let response = exchange(port,
+      "GET /x HTTP/1.1\r\nHost: " & goodHost & "\r\nConnection: close\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"), goodHost & ": " & repr(response)
+    doAssert bodyOf(response) == goodHost, goodHost & ": " & repr(response)
+    echo "  valid Host ", repr(goodHost), ": 200"
+
   echo "Done, shut down the server"
   server.close()
 
 createThread(requesterThread, requesterProc)
 
 server.serve(port)
+joinThread(requesterThread)

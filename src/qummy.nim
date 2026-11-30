@@ -916,6 +916,87 @@ const hostChars = {
   '(', ')', '*', '+', ',', ';', '=', '%'
 }
 
+proc validIpv4Suffix(v: string, start, stop: int): bool {.raises: [].} =
+  var
+    i = start
+    octets = 0
+  while i < stop:
+    if octets >= 4:
+      return false
+    let octetStart = i
+    var val = 0
+    while i < stop and v[i] in {'0'..'9'}:
+      val = val * 10 + (ord(v[i]) - ord('0'))
+      if val > 255:
+        return false
+      inc i
+    let digits = i - octetStart
+    if digits == 0 or digits > 3 or (digits > 1 and v[octetStart] == '0'):
+      return false
+    inc octets
+    if i < stop:
+      if v[i] != '.' or i + 1 == stop:
+        return false
+      inc i
+  octets == 4
+
+proc validIpv6Literal(v: string, start, stop: int): bool {.raises: [].} =
+  if stop - start < 2:
+    return false
+  var
+    i = start
+    groups = 0
+    compressed = false
+    hasColon = false
+  if v[i] == ':':
+    if i + 1 >= stop or v[i + 1] != ':':
+      return false
+    compressed = true
+    hasColon = true
+    i += 2
+    if i == stop:
+      return true
+  while i < stop:
+    let segStart = i
+    var
+      hexLen = 0
+      hasDot = false
+    while i < stop and v[i] != ':':
+      if v[i] == '.':
+        hasDot = true
+        break
+      if v[i] notin {'0'..'9', 'a'..'f', 'A'..'F'}:
+        return false
+      inc hexLen
+      inc i
+    if hasDot:
+      if not validIpv4Suffix(v, segStart, stop):
+        return false
+      groups += 2
+      i = stop
+      break
+    if hexLen == 0 or hexLen > 4:
+      return false
+    inc groups
+    if i == stop:
+      break
+    hasColon = true
+    inc i
+    if i == stop:
+      return false
+    if v[i] == ':':
+      if compressed:
+        return false
+      compressed = true
+      inc i
+      if i == stop:
+        break
+      if v[i] == ':':
+        return false
+  if not hasColon:
+    return false
+  if compressed: groups < 8 else: groups == 8
+
 proc validHost(v: string): bool {.raises: [].} =
   ## RFC 3986 3.2.2: uri-host is a reg-name, an IPv4address or an IP-literal,
   ## followed by an optional `:port`. The comma is a legal sub-delim inside a
@@ -926,11 +1007,8 @@ proc validHost(v: string): bool {.raises: [].} =
   var hostEnd = v.len
   if v[0] == '[': # IP-literal
     let closing = find(v, ']')
-    if closing < 0 or closing == 1:
+    if closing < 0 or not validIpv6Literal(v, 1, closing):
       return false
-    for i in 1 ..< closing:
-      if v[i] notin {'0'..'9', 'a'..'f', 'A'..'F', ':', '.', '%'}:
-        return false
     hostEnd = closing + 1
   else:
     var colon = -1
@@ -945,12 +1023,21 @@ proc validHost(v: string): bool {.raises: [].} =
       return false # Empty host
     if colon > 0:
       hostEnd = colon
-  if hostEnd < v.len: # `:port`, *DIGIT
+  if hostEnd < v.len: # `:port`, 1..5 DIGIT in 0..65535
     if v[hostEnd] != ':':
       return false
-    for i in hostEnd + 1 ..< v.len:
+    let
+      portStart = hostEnd + 1
+      portLen = v.len - portStart
+    if portLen == 0 or portLen > 5:
+      return false
+    var port = 0
+    for i in portStart ..< v.len:
       if v[i] notin {'0'..'9'}:
         return false
+      port = port * 10 + (ord(v[i]) - ord('0'))
+    if port > 65535:
+      return false
   true
 
 proc rejectHttp(
