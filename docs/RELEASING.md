@@ -17,6 +17,25 @@ All true before the tag exists:
 - The API reference on `gh-pages` has been rebuilt from the commit being
   tagged, one commit for the rebuild, pushed before the tag.
 
+## Dependencies and advisories
+
+The three library floors in `qummy.nimble` (zippy, webby, crunchy) equal the
+latest released tags as of 2026-11-30, so there is nothing to bump yet and no
+lock file to update. The next tag of any of them is the trigger to look.
+
+- **zippy is the first one worth taking.** 0.10.20 has a Huffman histogram
+  overflow past 255 symbols, fixed upstream after the tag. Qummy compresses
+  only at `BestSpeed`, which did not reproduce it in ~500 shaped inputs, so
+  this is not an open bug here; it becomes a bump the moment a tag above
+  0.10.20 exists.
+- **Read the Nim release notes for every release, not only advisory feeds.**
+  2.2.14 hardened `asynchttpserver` and `httpclient` against this server's
+  framing class, and those fixes carry no CVE id, so no advisory feed surfaces
+  them. `src/` imports neither, but the next release may touch a module we do.
+
+The audit behind those statements is not kept in the repository: it is a dated
+snapshot, and this section is the part that has to stay true.
+
 ## API reference
 
 `gh-pages` holds the generated reference, not a hand-written copy. It has no
