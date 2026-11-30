@@ -144,8 +144,9 @@ Method, workloads and how to read the rows: [docs/benchmarks.md](docs/benchmarks
 | [SECURITY.md](SECURITY.md) | reporting a vulnerability, privately |
 | [NOTICE](NOTICE) | fork point, attribution, license |
 
-API reference: <https://qouver.github.io/qummy/>. It was generated at 0.5.0 and
-`src/` has not changed since, so it describes the current release.
+API reference: <https://qouver.github.io/qummy/>. It is generated from `src/`
+with `nim doc` and rebuilt with each release, so it describes the tagged tree
+rather than a hand-maintained copy.
 
 Bugs and pull requests go to <https://github.com/qouver/qummy/issues>. Security
 reports go through [SECURITY.md](SECURITY.md), never a public issue.
