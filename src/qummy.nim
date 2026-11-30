@@ -1193,8 +1193,11 @@ proc afterRecvWebSocket(
       # Per spec, the first frame must have an opcode > 0
       return true # Close the connection
 
-    if dataEntry.frameState.opcode != 0 and opcode != 0:
-      # Per spec, if we have buffered fragments the opcode must be 0
+    if dataEntry.frameState.opcode != 0 and opcode != 0 and
+      opcode notin [0x8.uint8, 0x9, 0xA]:
+      # Per spec, if we have buffered fragments the opcode must be 0. A control
+      # frame is exempt (RFC 6455 5.4): it may land between fragments and is
+      # processed there instead of ending the message.
       return true # Close the connection
 
     var pos = 2
@@ -1234,7 +1237,8 @@ proc afterRecvWebSocket(
       # Per spec, control frames are only allowed payloads up to 125 bytes
       return true # Close the connection
 
-    if dataEntry.frameState.frameLen + payloadLen > server.maxMessageLen:
+    if not isControlFrame and
+      dataEntry.frameState.frameLen + payloadLen > server.maxMessageLen:
       server.log(DebugLevel, "Dropped WebSocket, message too long")
       return true # Message is too large, close the connection
 
@@ -1254,6 +1258,51 @@ proc afterRecvWebSocket(
       let j = i mod 4
       dataEntry.recvBuf[pos + i] =
         (dataEntry.recvBuf[pos + i].uint8 xor mask[j]).char
+
+    if isControlFrame:
+      # RFC 6455 5.4: a control frame is processed where it lands. Its payload
+      # never joins the fragmented message, and it leaves the fragment state
+      # untouched, so a Ping between fragments neither ends nor corrupts the
+      # message being assembled.
+      var message: Message
+      if payloadLen > 0:
+        message.data = dataEntry.recvBuf[pos ..< pos + payloadLen]
+
+      # Remove this frame from the receive buffer
+      let controlFrameLen = pos + payloadLen
+      if dataEntry.bytesReceived == controlFrameLen:
+        dataEntry.bytesReceived = 0
+      else:
+        moveMem(
+          dataEntry.recvBuf[0].addr,
+          dataEntry.recvBuf[controlFrameLen].addr,
+          dataEntry.bytesReceived - controlFrameLen
+        )
+        dataEntry.bytesReceived -= controlFrameLen
+
+      if opcode == 0x8: # Close
+        # If we already queued a close, just close the connection
+        if dataEntry.closeFrameQueuedAt > 0:
+          return true # Close the connection
+        # Otherwise send a Close in response then close the connection
+        server.sendCloseFrame(clientSocket, dataEntry, true)
+        continue
+
+      # Ping and Pong reach the handler as their own message. The library does
+      # not answer a Ping on its own: the application sends the Pong (RFC 6455
+      # 5.5.2), and auto-answering would send a second one.
+      message.kind = if opcode == 0x9: Ping else: Pong
+      let websocket = WebSocket(
+        server: server,
+        clientSocket: clientSocket,
+        clientId: dataEntry.clientId
+      )
+      websocket.postWebSocketUpdate(WebSocketUpdate(
+        event: MessageEvent,
+        message: move message,
+        countedBytes: payloadLen
+      ))
+      continue
 
     if dataEntry.frameState.opcode == 0:
       # This is the first fragment
@@ -1302,19 +1351,9 @@ proc afterRecvWebSocket(
         message.kind = TextMessage
       of 0x2: # Binary
         message.kind = BinaryMessage
-      of 0x8: # Close
-        # If we already queued a close, just close the connection
-        # This is not quite perfect
-        if dataEntry.closeFrameQueuedAt > 0:
-          return true # Close the connection
-        # Otherwise send a Close in response then close the connection
-        server.sendCloseFrame(clientSocket, dataEntry, true)
-        continue
-      of 0x9: # Ping
-        message.kind = Ping
-      of 0xA: # Pong
-        message.kind = Pong
       else:
+        # Control frames are handled above, and 0x0 is never the first
+        # fragment's opcode, so nothing else can reach a completed message.
         server.log(DebugLevel, "Dropped WebSocket, received invalid opcode")
         return true # Invalid opcode, close the connection
 

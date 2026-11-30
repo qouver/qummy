@@ -29,6 +29,21 @@ release.
 
 ### Fixed
 
+- A Ping, Pong or Close that arrives between the fragments of a data message
+  is processed where it lands instead of ending the message (RFC 6455 5.4). The
+  fragment check closed the connection on any non-zero opcode while fragments
+  were buffered, so a conforming client that pings during a large message lost
+  its connection; a frame that got past the check would have been appended to
+  the message buffer and delivered as its own field at `fin`. Every control
+  frame now leaves the fragment state untouched: Close keeps its answer-and-close
+  path, and Ping and Pong reach the handler as `MessageEvent` with their payload,
+  which is what lets an application answer a Ping once (the library does not
+  auto-answer, so no second Pong is sent). A control frame's payload no longer
+  counts toward `maxMessageLen`, and a fragmented control frame, a control
+  payload over 125 bytes, a data frame during buffering and a continuation with
+  nothing to continue all still close the connection.
+  `tests/test_rfc6455_5_4_control_frames.nim` covers both in-fragment cases and
+  the idle-Ping and Close guards.
 - A WebSocket frame's 64-bit payload length is read as all 8 bytes. Before
   this only the low 32 bits were read, so a frame declaring 2^32 + 5 was
   served as a 5-byte frame and the rest of the declared payload was parsed as
