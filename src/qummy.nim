@@ -1522,7 +1522,7 @@ proc afterRecvWebSocket(
     if dataEntry.bytesReceived == frameLen:
       dataEntry.bytesReceived = 0
     else:
-      moveMem(
+      moveMem( # overlap-shift-guard
         dataEntry.recvBuf[0].addr,
         dataEntry.recvBuf[frameLen].addr,
         dataEntry.bytesReceived - frameLen
@@ -1978,7 +1978,7 @@ proc parseRequests(
       # without having to copy the headers out
       # Preferring to copy the headers out to avoid the worst case of copying
       # huge bodies
-      moveMem(
+      moveMem( # overlap-shift-guard
         dataEntry.recvBuf[0].addr,
         dataEntry.recvBuf[bodyStart].addr,
         dataEntry.bytesReceived - bodyStart
@@ -2102,7 +2102,7 @@ proc parseRequests(
       let
         nextChunkStart = chunkLenEnd + 2 + chunkLen + 2
         bytesRemaining = dataEntry.bytesReceived - nextChunkStart
-      moveMem(
+      moveMem( # overlap-shift-guard
         dataEntry.recvBuf[0].addr,
         dataEntry.recvBuf[nextChunkStart].addr,
         bytesRemaining
@@ -2137,7 +2137,7 @@ proc parseRequests(
         # Remove this request from the receive buffer
         let bytesRemaining =
           dataEntry.bytesReceived - dataEntry.requestState.contentLength
-        moveMem(
+        moveMem( # overlap-shift-guard
           dataEntry.recvBuf[0].addr,
           dataEntry.recvBuf[dataEntry.requestState.contentLength].addr,
           bytesRemaining

@@ -13,12 +13,24 @@
 # Usage: tests/mutation_overlappingrecv.sh   (from the repo root)
 set -euo pipefail
 
-# src/qummy.nim lines holding the four overlapping shifts. A plain copyMem in
-# any of them is the 0.4.8 regression.
-sites=(1525 1976 2100 2135)
-
 src=src/qummy.nim
 test=tests/test_overlappingrecv.nim
+
+# Discover the four overlapping-shift sites tagged with `# overlap-shift-guard`
+# in src/qummy.nim rather than hardcoding line numbers that drift on edits.
+# A plain copyMem in any of them is the 0.4.8 regression.
+sites=()
+while IFS= read -r line; do
+  if [ -n "$line" ]; then
+    sites+=("$line")
+  fi
+done < <(grep -n '# overlap-shift-guard' "$src" | cut -d: -f1)
+
+if [ "${#sites[@]}" -ne 4 ]; then
+  echo "FAIL: expected 4 '# overlap-shift-guard' sites in $src, found ${#sites[@]} (${sites[*]:-none})" >&2
+  exit 1
+fi
+
 work=$(mktemp -d)
 
 # The loop mutates $src in place, so an interrupted run must put the original
@@ -41,7 +53,7 @@ survived=()
 
 for line in "${sites[@]}"; do
   if ! sed -n "${line}p" "$src" | grep -q 'moveMem('; then
-    echo "FAIL: $src:$line no longer holds a moveMem call, fix the line list above" >&2
+    echo "FAIL: $src:$line no longer holds a moveMem call, check the '# overlap-shift-guard' anchor" >&2
     sed -n "${line}p" "$src" >&2
     exit 1
   fi
