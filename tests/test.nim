@@ -1,4 +1,4 @@
-import qummy {.all.}, qummy/internal
+import qummy {.all.}, qummy/internal, std/atomics
 
 block:
   var headers: HttpHeaders
@@ -85,3 +85,27 @@ block:
   discard strictParseHex("1111111111111111")
   doAssertRaises ValueError:
     discard strictParseHex("11111111111111111")
+
+var
+  rateLimitStamp: Atomic[int64]
+  rateLimitWins: Atomic[int]
+  rateLimitThreads: array[4, Thread[void]]
+
+proc rateLimitWorker() {.thread.} =
+  for i in 0 ..< 1000:
+    if shouldLogRateLimited(rateLimitStamp, 10_000_000_000'i64 + int64(i)):
+      discard rateLimitWins.fetchAdd(1, moRelaxed)
+
+block:
+  var stamp: Atomic[int64]
+  let t0 = 1_000_000_000'i64
+  doAssert shouldLogRateLimited(stamp, t0)
+  doAssert not shouldLogRateLimited(stamp, t0 + 4_999_999_999'i64)
+  doAssert shouldLogRateLimited(stamp, t0 + 5_000_000_000'i64)
+
+  rateLimitStamp.store(0, moRelaxed)
+  rateLimitWins.store(0, moRelaxed)
+  for i in 0 ..< rateLimitThreads.len:
+    createThread(rateLimitThreads[i], rateLimitWorker)
+  joinThreads(rateLimitThreads)
+  doAssert rateLimitWins.load(moRelaxed) == 1

@@ -285,21 +285,21 @@ type
     # loop must keep waking to enforce `webSocketCloseDeadline`, even when all
     # three inactivity timeouts are disabled.
     closeDancesPending: int
-    # Counters and their log rate limiters. The counters are atomics because
-    # an app or a test reads them from another thread; the stamps are only
-    # touched from the select loop, which is also the only place that accepts
-    # or rejects.
+    # Counters and their log rate limiters. Both counters and timestamps are
+    # atomics because an app or test reads the counters from another thread and
+    # both worker threads (`send()`) and the select loop update the rate-limit
+    # timestamps.
     rejectedConnections, rejectedTasks, acceptFailures: Atomic[int]
     slowConsumerCloses: Atomic[int]
     websocketsDropped: Atomic[int]
     eventBytesDropped: Atomic[int]
-    lastRejectedLogAt, lastAcceptFailureLogAt: int64 # Monotonic ticks
+    lastRejectedLogAt, lastAcceptFailureLogAt: Atomic[int64] # Monotonic ticks
     # Set by the first log handler that raises, read by every worker. An atomic
     # and not a plain bool because workers and the select loop both log.
     logHandlerFailed: Atomic[bool]
     maxAwaitingDispatch: int
     maxQueuedEventBytes: int
-    lastDroppedLogAt, lastEventDropLogAt: int64 # Monotonic ticks
+    lastDroppedLogAt, lastEventDropLogAt: Atomic[int64] # Monotonic ticks
     # Payload bytes of every queued WebSocket event, under
     # `websocketQueuesLock`. The per-connection table above says where they
     # are; this total is what an operator or a test reads without walking it.
@@ -402,6 +402,20 @@ proc `$`*(request: Request): string {.gcsafe.} =
 
 proc `$`*(websocket: WebSocket): string =
   "WebSocket " & $cast[uint](hash(websocket))
+
+proc shouldLogRateLimited(
+  stamp: var Atomic[int64],
+  now: int64
+): bool {.inline, raises: [].} =
+  ## Atomically claims the next rate-limited log slot when
+  ## `rejectionLogInterval` has elapsed since `stamp`. Safe across worker
+  ## threads and the select loop.
+  var prev = stamp.load(moRelaxed)
+  while true:
+    if prev != 0 and float64(now - prev) / 1e9 < rejectionLogInterval:
+      return false
+    if stamp.compareExchange(prev, now, moRelaxed, moRelaxed):
+      return true
 
 proc log(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].} =
   if server.logHandler == nil:
@@ -690,9 +704,7 @@ proc send*(
   if refused:
     let count = websocket.server.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
     let now = getMonoTime().ticks
-    if float64(now - websocket.server.lastRejectedLogAt) / 1e9 >=
-      rejectionLogInterval:
-      websocket.server.lastRejectedLogAt = now
+    if shouldLogRateLimited(websocket.server.lastRejectedLogAt, now):
       websocket.server.log(
         DebugLevel,
         "Closed WebSocket, send queue past maxQueuedBytes ", $websocket.server.maxQueuedBytes,
@@ -1050,8 +1062,7 @@ proc countDroppedEventBytes(
     return
   let total = server.eventBytesDropped.fetchAdd(bytes, moRelaxed) + bytes
   let now = getMonoTime().ticks
-  if float64(now - server.lastEventDropLogAt) / 1e9 >= rejectionLogInterval:
-    server.lastEventDropLogAt = now
+  if shouldLogRateLimited(server.lastEventDropLogAt, now):
     server.log(
       DebugLevel,
       "Dropped WebSocket events, ", reason, " (", $total,
@@ -1192,8 +1203,7 @@ proc rejectForCapacity(
   ## the log; the running total is in the line that does get written.
   let count = counter.fetchAdd(1, moRelaxed) + 1
   let now = getMonoTime().ticks
-  if float64(now - server.lastRejectedLogAt) / 1e9 >= rejectionLogInterval:
-    server.lastRejectedLogAt = now
+  if shouldLogRateLimited(server.lastRejectedLogAt, now):
     server.log(
       DebugLevel,
       "Answered 503, ", reason, " (", $count, " rejected so far)"
@@ -1294,9 +1304,7 @@ proc postWebSocketUpdate(
     if not retained:
       let count = websocket.server.websocketsDropped.fetchAdd(1, moRelaxed) + 1
       let now = getMonoTime().ticks
-      if float64(now - websocket.server.lastDroppedLogAt) / 1e9 >=
-        rejectionLogInterval:
-        websocket.server.lastDroppedLogAt = now
+      if shouldLogRateLimited(websocket.server.lastDroppedLogAt, now):
         websocket.server.log(
           DebugLevel,
           "Dropped WebSocket events, too many awaiting dispatch (", $count,
@@ -1314,9 +1322,7 @@ proc postWebSocketUpdate(
     if firstClose:
       let count = websocket.server.rejectedTasks.fetchAdd(1, moRelaxed) + 1
       let now = getMonoTime().ticks
-      if float64(now - websocket.server.lastRejectedLogAt) / 1e9 >=
-        rejectionLogInterval:
-        websocket.server.lastRejectedLogAt = now
+      if shouldLogRateLimited(websocket.server.lastRejectedLogAt, now):
         websocket.server.log(
           DebugLevel,
           "Closed WebSocket, task queue full (", $count,
@@ -1603,8 +1609,7 @@ proc forgetAwaitingDispatch(server: Server, websocket: WebSocket) {.raises: [].}
     server.countDroppedEventBytes(droppedBytes, "awaiting dispatch retry deadline")
     let count = server.websocketsDropped.fetchAdd(1, moRelaxed) + 1
     let now = getMonoTime().ticks
-    if float64(now - server.lastDroppedLogAt) / 1e9 >= rejectionLogInterval:
-      server.lastDroppedLogAt = now
+    if shouldLogRateLimited(server.lastDroppedLogAt, now):
       server.log(
         DebugLevel,
         "Dropped WebSocket events, too many awaiting dispatch (", $count,
@@ -2796,9 +2801,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             # keeps failing must not fill the log.
             let count = server.acceptFailures.fetchAdd(1, moRelaxed) + 1
             let now = getMonoTime().ticks
-            if float64(now - server.lastAcceptFailureLogAt) / 1e9 >=
-              rejectionLogInterval:
-              server.lastAcceptFailureLogAt = now
+            if shouldLogRateLimited(server.lastAcceptFailureLogAt, now):
               server.log(
                 ErrorLevel,
                 "Error accepting client connection: ",
@@ -2821,9 +2824,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             let count =
               server.rejectedConnections.fetchAdd(1, moRelaxed) + 1
             let now = getMonoTime().ticks
-            if float64(now - server.lastRejectedLogAt) / 1e9 >=
-              rejectionLogInterval:
-              server.lastRejectedLogAt = now
+            if shouldLogRateLimited(server.lastRejectedLogAt, now):
               server.log(
                 DebugLevel,
                 "Answered 503, at maxConnections ", $server.maxConnections,
