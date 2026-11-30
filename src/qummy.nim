@@ -1978,6 +1978,43 @@ proc afterRecv(
   else:
     server.afterRecvHttp(clientSocket, dataEntry)
 
+proc trySendHead(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+): int {.raises: [].} =
+  ## Sends from the head outgoing buffer without blocking, advancing its
+  ## `bytesSent` by exactly what the kernel accepted, and returns that count.
+  ## A non-positive return means nothing could be written now: the caller arms
+  ## Write and the Write-event path decides whether that is a slow peer or a
+  ## dead connection, exactly as it did before.
+  ##
+  ## This is the only place the buffer1/buffer2 split is computed, so the Write
+  ## event and the same-pass fast path cannot disagree about `bytesSent`.
+  let outgoingBuffer = dataEntry.outgoingBuffers.peekFirst()
+  result =
+    if outgoingBuffer.bytesSent < outgoingBuffer.buffer1.len:
+      clientSocket.send(
+        outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
+        (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
+        when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
+      )
+    else:
+      let buffer2Pos = outgoingBuffer.bytesSent - outgoingBuffer.buffer1.len
+      clientSocket.send(
+        outgoingBuffer.buffer2[buffer2Pos].addr,
+        (outgoingBuffer.buffer2.len - buffer2Pos).cint,
+        when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
+      )
+  if result > 0:
+    outgoingBuffer.bytesSent += result
+    dataEntry.lastActivityAt = getMonoTime().ticks
+
+proc headIsSent(dataEntry: DataEntry): bool {.inline.} =
+  let outgoingBuffer = dataEntry.outgoingBuffers.peekFirst()
+  outgoingBuffer.bytesSent == outgoingBuffer.buffer1.len +
+    outgoingBuffer.buffer2.len
+
 proc afterSend(
   server: Server,
   clientSocket: SocketHandle,
@@ -2023,6 +2060,33 @@ proc afterSend(
       return true
     server.selector.updateHandle2(
       clientSocket, readableEvents(server, dataEntry)
+    )
+
+proc writeQueuedNow(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+): bool {.raises: [IOSelectorsException].} =
+  ## Performance row 3: writes the queued outgoing buffers in the pass that
+  ## queued them instead of waiting for a Write event, which costs a wake, a
+  ## mask update and a kevent drop per response. A send the socket does not
+  ## take leaves the rest armed for Write, and the Write event finishes it
+  ## exactly as before, so no close path is added here.
+  ## Returns true when the connection must be closed; otherwise the selector
+  ## mask is left correct: Write only while bytes remain.
+  while dataEntry.outgoingBuffers.len > 0:
+    if dataEntry.headIsSent():
+      if server.afterSend(clientSocket, dataEntry):
+        return true
+      if dataEntry.outgoingBuffers.len == 0:
+        # afterSend re-armed Read for a connection that has nothing left.
+        return false
+      continue
+    if server.trySendHead(clientSocket, dataEntry) <= 0:
+      break
+  if dataEntry.outgoingBuffers.len > 0:
+    server.selector.updateHandle2(
+      clientSocket, readableEvents(server, dataEntry) + {Write}
     )
 
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
@@ -2248,10 +2312,6 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             server.selector.getData(encodedResponse.clientSocket)
           if encodedResponse.clientId == clientDataEntry.clientId:
             clientDataEntry.outgoingBuffers.addLast(encodedResponse)
-            server.selector.updateHandle2(
-              encodedResponse.clientSocket,
-              readableEvents(server, clientDataEntry) + {Write}
-            )
 
             clientDataEntry.requestCounter =
               max(clientDataEntry.requestCounter - 1, 0)
@@ -2278,6 +2338,13 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                     if encodedFrame.isCloseFrame:
                       server.noteCloseQueued(clientDataEntry)
                 clientDataEntry.sendsWaitingForUpgrade.setLen(0)
+            # Performance row 3: write it now, in this pass, instead of waking
+            # the loop again for a Write event. Anything the socket does not
+            # take stays queued with Write armed.
+            if server.writeQueuedNow(
+              encodedResponse.clientSocket, clientDataEntry
+            ):
+              needClosing.incl(encodedResponse.clientSocket)
           else:
             # Was this file descriptor reused for a different client?
             server.log(DebugLevel, "Dropped response to disconnected client")
@@ -2431,6 +2498,10 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           # closing mark of the connection that used the descriptor before it.
           server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
       else: # Client socket
+        if readyKey.fd.SocketHandle in needClosing:
+          # A same-pass write earlier in this loop already decided this
+          # connection is done: it must not read or write again.
+          continue
         if Error in readyKey.events:
           # A write error, a reset, or a descriptor the selector reports as bad:
           # nothing more can be delivered, so close as before. A peer that only
@@ -2483,32 +2554,20 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             needClosing.incl(readyKey.fd.SocketHandle)
             continue
 
-        if Write in readyKey.events:
-          let
-            outgoingBuffer = dataEntry.outgoingBuffers.peekFirst()
-            bytesSent =
-              if outgoingBuffer.bytesSent < outgoingBuffer.buffer1.len:
-                readyKey.fd.SocketHandle.send(
-                  outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
-                  (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
-                  when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
-                )
-              else:
-                let buffer2Pos =
-                  outgoingBuffer.bytesSent - outgoingBuffer.buffer1.len
-                readyKey.fd.SocketHandle.send(
-                  outgoingBuffer.buffer2[buffer2Pos].addr,
-                  (outgoingBuffer.buffer2.len - buffer2Pos).cint,
-                  when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
-                )
-          if bytesSent > 0:
-            outgoingBuffer.bytesSent += bytesSent
-
-            dataEntry.lastActivityAt = getMonoTime().ticks
+        if Write in readyKey.events and dataEntry.outgoingBuffers.len > 0:
+          if server.trySendHead(readyKey.fd.SocketHandle, dataEntry) > 0:
             sentTo.add(readyKey.fd.SocketHandle)
           else:
+            # Nothing the kernel will take, or the socket is gone. Both used to
+            # close here; a slow peer still closes, the Write event reports it.
             needClosing.incl(readyKey.fd.SocketHandle)
             continue
+        elif Write in readyKey.events:
+          # Write armed with nothing to send: drop it, or the selector reports
+          # this socket writable on every pass for nothing.
+          server.selector.updateHandle2(
+            readyKey.fd.SocketHandle, readableEvents(server, dataEntry)
+          )
 
     for clientSocket in receivedFrom:
       if clientSocket in needClosing:

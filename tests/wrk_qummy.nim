@@ -1,4 +1,4 @@
-import qummy, os, wrk_shared
+import qummy, std/[os, strutils], wrk_shared
 
 proc handler(request: Request) =
   case request.uri:
@@ -13,4 +13,4 @@ proc handler(request: Request) =
     request.respond(404)
 
 let server = newServer(handler, workerThreads = 100)
-server.serve(Port(8080))
+server.serve(Port(parseInt(getEnv("PORT", "8080"))))

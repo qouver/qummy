@@ -1,7 +1,7 @@
-import asyncdispatch, jester, strutils, wrk_shared
+import std/[asyncdispatch, os, strutils], jester, wrk_shared
 
 settings:
-  port = Port(8080)
+  port = Port(parseInt(getEnv("PORT", "8080")))
 
 routes:
   get "/":

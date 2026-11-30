@@ -10,4 +10,4 @@ proc onRequest(req: Request): Future[void] {.async.} =
     else:
       req.send(Http404)
 
-run(onRequest)
+run(onRequest, initSettings(port = Port(parseInt(getEnv("PORT", "8080")))))

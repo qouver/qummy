@@ -1,4 +1,4 @@
-import httpbeast, std/asyncdispatch, std/options, wrk_shared
+import httpbeast, std/[asyncdispatch, options, os, strutils], wrk_shared
 
 proc onRequest(req: Request): Future[void] {.async.} =
   if req.httpMethod == some(HttpGet):
@@ -10,4 +10,4 @@ proc onRequest(req: Request): Future[void] {.async.} =
     else:
       req.send(Http404)
 
-run(onRequest)
+run(onRequest, initSettings(port = Port(parseInt(getEnv("PORT", "8080")))))

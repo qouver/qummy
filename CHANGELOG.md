@@ -29,6 +29,19 @@ release.
 
 ### Fixed
 
+- `bench/run.sh` produces a table again on a tree where `tests/config.nims`
+  defines `useMalloc`. The benchmark build opts out with `--undef:useMalloc`:
+  httpbeast 0.4.1 SIGSEGVs at startup under that allocator, and the harness was
+  building it from `tests/`, so a full run died at `wrk_httpbeast (sleep10)`
+  with no results file. `nimble test`, `tests/config.nims`, `ci.yml` and
+  `release.yml` keep their own `-d:useMalloc`. Every benchmark server now reads
+  `$PORT` as well: the `sleep10` harness and the `plain` servers were split
+  between reading it and hardcoding `8080`, so `PORT=8090 ./bench/run.sh` could
+  never finish. Servers: `tests/wrk_qummy.nim`, `tests/wrk_asynchttpserver.nim`,
+  `tests/wrk_httpbeast.nim`, `tests/wrk_jester.nim`, `tests/wrk_prologue.nim`,
+  `bench/servers/srv_httpbeast.nim`, `bench/servers/srv_prologue.nim`, and the
+  `go` and `node` rows (`tests/wrk_go.go`, `tests/wrk_node.js`), which were the
+  last two hardcoded listeners and made `PORT=8090` die at `go (sleep10)`.
 - A multipart body is bounded before it is decoded. The boundary out of
   `Content-Type` is capped at 70 characters (RFC 2046 5.1.1) before the
   delimiter is built from it, and the part loop stops at 256 parts instead of
@@ -237,6 +250,16 @@ release.
   written for `HEAD` loses it.
 
 ### Changed
+
+- A queued response is written in the select pass that queued it instead of
+  waking the loop again for a Write event. Before this, every response cost a
+  wake, a mask update and a kevent drop; now the non-blocking `send()` is tried
+  as soon as the worker's response reaches the loop, and only bytes the socket
+  would not take keep it armed for Write, which finishes them exactly as
+  before. `trySendHead` is now the single place the buffer1/buffer2 offset is
+  computed, used by both paths, so `bytesSent` cannot disagree between them.
+  `tests/test_write_same_pass.nim` drives a 900 KB body over 40 connections and
+  asserts each one received the full `Content-Length`.
 
 - `close()` delivers the response already in flight instead of discarding it.
   Before this, the shutdown event reached the select loop and destroyed the
