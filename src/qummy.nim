@@ -111,6 +111,9 @@ const
   # default `maxMessageLen`, and fifty stalled peers then cost 50 MB instead of
   # the 160 MB measured before this bound existed.
   defaultMaxQueuedEventBytes = 1024 * 1024
+  # How long `destroy(true)` waits for workers to exit after signaling shutdown
+  # before logging stuck workers and returning without hanging indefinitely.
+  workerJoinGraceNs = 1_000_000_000'i64 # 1 second
 
 let
   http10 = "HTTP/1.0"
@@ -177,6 +180,12 @@ type
     crSelectorError ## The selector refused an update on an open connection
     crShutdown ## Still open when the server was torn down
 
+  ServerLifecycleState = enum
+    ssInit = 0'u8
+    ssServing = 1'u8
+    ssClosing = 2'u8
+    ssClosed = 3'u8
+
   RequestHandler* = proc(request: Request) {.gcsafe.}
 
   WebSocketHandler* = proc(
@@ -224,7 +233,9 @@ type
     rand: Rand
     workerThreads: seq[Thread[Server]]
     threadsStarted: int
+    exitedWorkers: Atomic[int]
     locksInitialized: bool
+    lifecycleState: Atomic[uint8]
     serving: Atomic[bool]
     destroyCalled: bool
     socket: SocketHandle
@@ -1092,6 +1103,8 @@ proc countDroppedEventBytes(
 proc workerProc(server: Server) {.raises: [].} =
   # The worker threads run the task queue here
   let server = server
+  defer:
+    discard server.exitedWorkers.fetchAdd(1, moRelease)
 
   proc runTask(task: WorkerTask) =
     if task.request != nil:
@@ -2471,6 +2484,7 @@ proc drainPipelinedParse(
       needClosing.incl(clientSocket)
 
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
+  server.lifecycleState.store(ssClosed.uint8, moRelease)
   if server.locksInitialized:
     withLock server.taskQueueLock:
       server.destroyCalled = true
@@ -2509,6 +2523,22 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   if server.locksInitialized:
     broadcast(server.taskQueueCond)
   if joinThreads:
+    var allWorkersExited = true
+    if server.threadsStarted > 0:
+      let joinDeadline = getMonoTime().ticks + workerJoinGraceNs
+      while server.exitedWorkers.load(moAcquire) < server.threadsStarted:
+        if getMonoTime().ticks >= joinDeadline:
+          allWorkersExited = false
+          break
+        sleep(5)
+    if not allWorkersExited:
+      let stuck = server.threadsStarted - server.exitedWorkers.load(moAcquire)
+      server.log(
+        ErrorLevel,
+        "Shutdown timed out waiting for ", $stuck,
+        " stuck worker thread(s); leaving server allocated to avoid use-after-free"
+      )
+      return
     for i in 0 ..< server.threadsStarted:
       joinThread(server.workerThreads[i])
     if server.locksInitialized:
@@ -3197,10 +3227,23 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
   ## Cleanly stops and deallocates the server.
   ## In-flight request handler calls will be allowed to finish.
   ## No additional handler calls will be dispatched even if they are queued.
-  if server.socket.int != 0:
-    server.trigger(server.shutdown)
-  else:
-    server.destroy(true)
+  ## Safe to call concurrently from multiple threads while the server is running.
+  var state = server.lifecycleState.load(moAcquire)
+  while true:
+    if state == ssInit.uint8:
+      if server.lifecycleState.compareExchange(
+        state, ssClosing.uint8, moAcquireRelease, moAcquire
+      ):
+        server.destroy(true)
+        return
+    elif state == ssServing.uint8:
+      if server.lifecycleState.compareExchange(
+        state, ssClosing.uint8, moAcquireRelease, moAcquire
+      ):
+        server.trigger(server.shutdown)
+        return
+    else:
+      return
 
 proc serve*(
   server: Server,
@@ -3213,8 +3256,11 @@ proc serve*(
   ## This call does not return unless server.close() is called from another
   ## thread.
 
-  if server.socket.int != 0:
-    raise newException(QummyError, "Server already has a socket")
+  var expected = ssInit.uint8
+  if not server.lifecycleState.compareExchange(
+    expected, ssServing.uint8, moAcquireRelease, moAcquire
+  ):
+    raise newException(QummyError, "Server already serving or closed")
 
   try:
     server.socket = createNativeSocket(

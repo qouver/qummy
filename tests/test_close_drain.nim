@@ -92,6 +92,7 @@ block:
 
   doAssert waitServeFinished(int(drainExitDeadlineS * 1000)),
     "serve did not return within " & $drainExitDeadlineS & "s of close()"
+  joinThread(serveThread)
   let elapsed = float64(getMonoTime().ticks - closedAt) / 1e9
   doAssert elapsed <= drainExitDeadlineS,
     "serve returned after " & $elapsed & "s, want <= " & $drainExitDeadlineS
@@ -109,6 +110,7 @@ block:
   server.close()
   doAssert waitServeFinished(2000),
     "serve did not return within 2s of close() with a 0.5s drain"
+  joinThread(serveThread)
   let elapsed = float64(getMonoTime().ticks - closedAt) / 1e9
   doAssert elapsed <= 2.0,
     "the drain deadline did not force the close: serve returned at +" & $elapsed
