@@ -63,6 +63,13 @@ const
   # counted every time and logged at most once per interval, so a client that
   # retries in a loop cannot fill the log.
   rejectionLogInterval = 5.0 # Seconds
+  # Smallest body worth compressing. Measured at BestSpeed on real project text
+  # (docs/benchmarks.md, "Gzip threshold"): a 2 KB body costs about the same as
+  # a 860 B one (2.9-3.3 us gzip, 2.6-3.1 us deflate) but shrinks to 58% instead
+  # of 86%, while past 3 KB the cost jumps to 39-58 us for a 30-48% result. So
+  # the threshold is where the saving per microsecond is best, and a body under
+  # it is sent whole instead of paying that cost for little gain.
+  responseCompressionThreshold = 2048
   # RFC 6455 7.4.1: 1013 "Try Again Later" is the code for a server that
   # cannot process the connection right now. A WebSocket client that stops
   # reading makes its send queue grow without bound, so it is closed with this
@@ -662,8 +669,8 @@ proc respond*(
   # desynchronises the connection. The caller's header wins and nothing is
   # compressed; when the caller left it out, the length below is the compressed
   # one.
-  if body.len > 860 and "Content-Encoding" notin headers and
-    "Content-Length" notin headers:
+  if body.len > responseCompressionThreshold and
+    "Content-Encoding" notin headers and "Content-Length" notin headers:
     if request.headers.headerContainsToken("Accept-Encoding", "gzip"):
       try:
         body = compress(body.cstring, body.len, BestSpeed, dfGzip)

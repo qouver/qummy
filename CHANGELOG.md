@@ -27,6 +27,14 @@ release.
   in. Before this, 250 silent or half-sent connections held 250 sockets until
   the client closed them, and a keep-alive socket stayed open indefinitely.
 
+- The gzip threshold is now 2,048 bytes instead of 860, and it is a measured
+  number rather than a round one. Compressing a 860-byte body at `BestSpeed`
+  costs ~2.9 µs (gzip) and saves ~14%, while 2 KB costs about the same ~5 µs and
+  halves the body; past 3 KB the cost jumps to 39-50 µs for a slowly improving
+  ratio. The measurement, its command and the table are in `docs/benchmarks.md`
+  ("Gzip threshold"). It also notes that Caddy in front of the server sets
+  `encode zstd gzip`, so a body above both thresholds is compressed twice.
+
 ### Fixed
 
 - A response that states its own `Content-Length` is never compressed. The

@@ -10,13 +10,18 @@ import std/nativesockets, std/os
 
 const port = Port(8126)
 
-const body = repeat("A", 1024)
+# Above `responseCompressionThreshold` (2,048 bytes), so the gzip path runs and
+# this test still exercises what it was written for.
+const body = repeat("A", 4096)
 
 proc handler(request: Request) =
   var headers: HttpHeaders
   headers["Content-Type"] = "text/plain"
   if request.path == "/caller":
     headers["Content-Length"] = $body.len
+  if request.path == "/small":
+    request.respond(200, headers, repeat("A", 1024))
+    return
   request.respond(200, headers, body)
 
 let server = newServer(handler)
@@ -58,6 +63,25 @@ proc requesterProc() =
     doAssert received.len == parseInt(declared),
       "received " & $received.len & " bytes, header said " & declared
     echo "  no caller Content-Length: gzipped, length matches the wire"
+
+  block:
+    # Below `responseCompressionThreshold`: the cost of compressing is not worth
+    # the saving, so the body goes out whole even though the client accepts
+    # gzip. This is the number docs/benchmarks.md measured; changing it without
+    # a run is what this case stops.
+    let small = repeat("A", 1024)
+    let socket = openTcpSocket(port)
+    defer: socket.close()
+    sendAll(socket,
+      "GET /small HTTP/1.1\r\nHost: localhost\r\n" &
+        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+    )
+    let response = recvUntilClose(socket)
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert headerOf(response, "Content-Encoding") == "", repr(response)
+    doAssert headerOf(response, "Content-Length") == "1024", repr(response)
+    doAssert bodyOf(response) == small, repr(response)
+    echo "  below the threshold: whole body, no Content-Encoding"
 
   block:
     # HEAD keeps the GET's headers and sends no body.
