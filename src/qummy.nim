@@ -918,9 +918,12 @@ proc workerProc(server: Server) {.raises: [].} =
           task.request.respond(426, headers)
       except BadRequestError:
         # A request the library refused as malformed, answered 400 for the same
-        # reason: no stack trace for a client's mistake.
+        # reason: no stack trace for a client's mistake. Nothing more is read
+        # from it, so the connection closes with the response.
         if not task.request.responded:
-          task.request.respond(400)
+          var headers: HttpHeaders
+          headers["Connection"] = "close"
+          task.request.respond(400, headers)
       except Exception as e:
         server.log(
           ErrorLevel,

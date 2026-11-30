@@ -2,6 +2,16 @@ import ../qummy, std/strutils, std/options
 
 export options
 
+const
+  # RFC 2046 5.1.1: a boundary is at most 70 characters. It is built into the
+  # delimiter and searched for in every entry, so a longer one is refused
+  # before `realBoundary` exists.
+  maxBoundaryLen = 70
+  # A real form has a handful of parts. Every part is a pass over the body, so
+  # a body with thousands of them is built to be walked rather than submitted;
+  # this is the bound that stops the loop, and 256 is well clear of a real form.
+  maxParts = 256
+
 type MultipartEntry* = object
   name*: string
   filename*: Option[string]
@@ -49,11 +59,22 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
   if boundary.len == 0:
     raiseInvalidContentType()
 
+  if boundary.len > maxBoundaryLen:
+    raise newException(
+      BadRequestError,
+      "Multipart boundary longer than " & $maxBoundaryLen & " characters"
+    )
+
   let realBoundary = "--" & boundary
 
   var i: int
   while true:
     # Decodes one entry per iteration
+    if result.len >= maxParts:
+      raise newException(
+        BadRequestError,
+        "Multipart body has more than " & $maxParts & " parts"
+      )
     var entry: MultipartEntry
 
     # Ensure we have room for a boundary line

@@ -29,6 +29,17 @@ release.
 
 ### Fixed
 
+- A multipart body is bounded before it is decoded. The boundary out of
+  `Content-Type` is capped at 70 characters (RFC 2046 5.1.1) before the
+  delimiter is built from it, and the part loop stops at 256 parts instead of
+  walking however many the body declares. Both are answered `400` with
+  `Connection: close`; before this an over-long boundary was searched for
+  across the whole body and a thousand-part body was decoded in full. The two
+  refusals raise the new `BadRequestError`, which the worker answers quietly
+  with `400` (no `ErrorLevel` stack trace, no `500`); every other
+  `decodeMultipart` failure keeps its old `QummyError` path.
+  `tests/test_multipart_bounds.nim` pins an 8,192-character boundary, a
+  1,000-part body and a normal three-part form.
 - A WebSocket handshake that offers a version other than 13 is answered `426`
   with `Sec-WebSocket-Version: 13` and `Connection: close` (RFC 6455 4.2.2)
   instead of a `500` with a stack trace. `upgradeToWebSocket` still raises a
