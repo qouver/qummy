@@ -259,6 +259,10 @@ type
       closeFrameSentAt: float64
 
       httpRejected: bool # A 400 is queued, discard further input
+      # The peer half-closed its side: it will not send another request, but it
+      # still reads the response. Read is not armed again for this connection,
+      # because a level-triggered selector would report the EOF every pass.
+      readClosed: bool
       sendsWaitingForUpgrade: seq[OutgoingBuffer]
       requestCounter: int # Incoming request incs, outgoing response decs
       lastActivityAt: int64 # Monotonic ticks of the last recv or send
@@ -399,11 +403,12 @@ proc updateHandle2(
     raise newException(IOSelectorsException, getCurrentExceptionMsg())
 
 proc readableEvents(server: Server, dataEntry: DataEntry): set[Event] {.inline.} =
-  ## The Read half of a connection's selector mask. A draining server reads
-  ## nothing at all, so Read goes and no new request is dispatched. Decided
-  ## here, at each of the places that queue a write.
-  discard dataEntry
-  if server.draining: {} else: {Read}
+  ## The Read half of a connection's selector mask. A peer that half-closed its
+  ## side will never send another request, and a level-triggered selector would
+  ## report that EOF on every pass if Read stayed armed. A draining server reads
+  ## nothing at all, so Read goes too and no new request is dispatched. Both
+  ## cases are decided here, at each of the places that queue a write.
+  if server.draining or dataEntry.readClosed: {} else: {Read}
 
 proc trigger(
   server: Server,
@@ -1860,8 +1865,13 @@ proc afterSend(
       dataEntry.closeFrameSentAt = epochTime()
     if outgoingBuffer.closeConnection:
       return true
-  # If we don't have any more outgoing buffers, update the selector
+  # If we don't have any more outgoing buffers, update the selector. A peer
+  # that half-closed its side is owed nothing else: the response has been
+  # flushed, so the connection is closed here instead of arming Read for a
+  # request that will never come.
   if dataEntry.outgoingBuffers.len == 0:
+    if dataEntry.readClosed:
+      return true
     server.selector.updateHandle2(
       clientSocket, readableEvents(server, dataEntry)
     )
@@ -1966,6 +1976,13 @@ proc sweepTimeouts(
       dataEntry.outgoingBuffers.len > 0:
       # A WebSocket has its own close dance, a request in flight belongs to its
       # handler, and a response still going out is a slow reader, not silence.
+      continue
+    if dataEntry.readClosed:
+      # The peer half-closed and no request is in flight: nothing will be
+      # written or read on this connection again. A handler that returned
+      # without queueing anything would otherwise pin the socket, because the
+      # deadline below deliberately skips a connection that has sent bytes.
+      needClosing.incl(clientSocket)
       continue
     let (timeout, deadlineName) =
       if dataEntry.requestState.headersParsed:
@@ -2266,8 +2283,16 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
       else: # Client socket
         if Error in readyKey.events:
-          needClosing.incl(readyKey.fd.SocketHandle)
-          continue
+          # A write error, a reset, or a descriptor the selector reports as bad:
+          # nothing more can be delivered, so close as before. A peer that only
+          # half-closed is different: kqueue reports EV_EOF as `Error` too, and
+          # there may still be a request to read and a response to write. That
+          # case is Read plus Error, and only a Read that turns out to be a
+          # reset (recv < 0) closes from there.
+          let dataEntry = server.selector.getData(readyKey.fd)
+          if Read notin readyKey.events or dataEntry.upgradedToWebSocket:
+            needClosing.incl(readyKey.fd.SocketHandle)
+            continue
 
         let dataEntry = server.selector.getData(readyKey.fd)
 
@@ -2285,6 +2310,26 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             dataEntry.bytesReceived += bytesReceived
             dataEntry.lastActivityAt = getMonoTime().ticks
             receivedFrom.add(readyKey.fd.SocketHandle)
+          elif bytesReceived == 0 and not dataEntry.upgradedToWebSocket:
+            # The peer half-closed its side (shutdown(SHUT_WR)). That is the
+            # end of its requests, not an abort: the response to the request it
+            # already sent still has to be written. Read is dropped instead of
+            # re-armed, which would report this EOF on every pass.
+            dataEntry.readClosed = true
+            if dataEntry.requestCounter == 0 and
+              dataEntry.outgoingBuffers.len == 0:
+              # Nothing in flight: a request that was not complete when the EOF
+              # arrived can never be, and there is no response to write.
+              needClosing.incl(readyKey.fd.SocketHandle)
+            else:
+              try:
+                server.selector.updateHandle2(
+                  readyKey.fd.SocketHandle,
+                  if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
+                )
+              except Exception as e:
+                needClosing.incl(readyKey.fd.SocketHandle)
+            continue
           else:
             needClosing.incl(readyKey.fd.SocketHandle)
             continue
@@ -2597,6 +2642,13 @@ proc newServer*(
   ## connection has nothing left to deliver, or when the deadline passes; a
   ## connection that never reads cannot hold the process open. A value of 0 or
   ## less destroys immediately, which is the behaviour before this option.
+  ##
+  ## A client that half-closes its side (`shutdown(SHUT_WR)`) after a complete
+  ## request has finished sending: the server writes the response and closes,
+  ## instead of treating the EOF as an abort and resetting the connection
+  ## before the response is queued. A half-closed connection with a request in
+  ## flight is kept until that request is answered, and one with nothing in
+  ## flight and nothing half-sent is closed at once.
 
   if handler == nil:
     raise newException(QummyError, "The request handler must not be nil")

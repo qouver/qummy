@@ -13,6 +13,8 @@
 
 import qummy, ./raw_ws
 import std/monotimes, std/nativesockets, std/os
+when defined(posix):
+  import std/posix
 
 const
   port = Port(8117)
@@ -45,6 +47,17 @@ proc waitForCount(value: int, ms: int): bool =
 
 var requesterThread: Thread[void]
 
+proc abortClose(peer: SocketHandle) =
+  ## Reset instead of a clean FIN. A clean close is the rows-5 half-close case
+  ## now: the server still writes the response and only then tears down, which
+  ## is after the handler's upgrade. The leak this test pins needs the socket
+  ## destroyed while the handler is still sleeping, which is a reset.
+  when defined(posix):
+    var linger = TLinger(l_onoff: 1, l_linger: 0)
+    discard setsockopt(
+      peer, SOL_SOCKET, SO_LINGER, addr linger, SockLen(sizeof(linger))
+    )
+
 proc requesterProc() =
   server.waitUntilReady()
 
@@ -55,6 +68,7 @@ proc requesterProc() =
   for attempt in 0 ..< 8:
     let peer = openTcpSocket(port)
     try:
+      peer.abortClose()
       peer.sendAll(handshakeRequest())
       # The request has been sent; closing here lands the teardown while the
       # handler is still inside its sleep.

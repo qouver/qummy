@@ -29,6 +29,19 @@ release.
 
 ### Fixed
 
+- A peer that sends a complete request and then half-closes its side
+  (`shutdown(SHUT_WR)`) now gets its response. Before this, `recv` returning 0
+  was treated as an abort and the connection was closed on the spot, so the
+  response was written to a socket the server had already reset: the soak phase
+  `half-close` read 0 of 20. The EOF is now recorded on the connection, Read is
+  dropped from its selector mask instead of being re-armed on an EOF that a
+  level-triggered selector would report on every pass, and the connection is
+  closed once the response has been flushed. A half-closed connection with a
+  request in flight is kept until that request is answered; one with nothing in
+  flight and nothing half-sent is closed at once, so an incomplete request
+  cannot pin a socket. A reset is unchanged and still closes immediately.
+  `tests/test_half_close.nim` pins it: 20 of 20 get `200` and a close, and an
+  incomplete request is closed without an answer.
 - A WebSocket peer that stops reading can no longer make the server hold
   unbounded memory for it. `newServer` takes `maxQueuedBytes` (4 MB by
   default): the bytes queued for one connection and not yet written. Past the
