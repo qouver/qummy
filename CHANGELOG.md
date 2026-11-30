@@ -29,6 +29,14 @@ release.
 
 ### Fixed
 
+- A response that states its own `Content-Length` is never compressed. The
+  compression block ran before the `Content-Length` block, so a caller who set
+  the header for a body over 860 bytes got a gzipped body under the old length:
+  the client read the wrong number of bytes and the next response on that
+  connection started mid-body. Compression now skips a response whose length
+  the caller set, and still adds the header itself when the caller did not.
+  `tests/test_response_compression.nim` pins both directions and HEAD.
+
 - Requests that arrive together are answered together. The parser used to stop
   after dispatching the first request in the receive buffer, so two coalesced
   GETs got one response and a GET behind a POST body waited for a byte the

@@ -656,8 +656,14 @@ proc respond*(
   if "Date" notin headers and statusCode >= 200 and statusCode < 500:
     headers["Date"] = httpDate()
 
-  # If the body is big enough to justify compressing and not already compressed
-  if body.len > 860 and "Content-Encoding" notin headers:
+  # If the body is big enough to justify compressing and not already compressed.
+  # A caller who set Content-Length has said how many bytes follow that header:
+  # compressing here would send a shorter body under the stated length, which
+  # desynchronises the connection. The caller's header wins and nothing is
+  # compressed; when the caller left it out, the length below is the compressed
+  # one.
+  if body.len > 860 and "Content-Encoding" notin headers and
+    "Content-Length" notin headers:
     if request.headers.headerContainsToken("Accept-Encoding", "gzip"):
       try:
         body = compress(body.cstring, body.len, BestSpeed, dfGzip)
