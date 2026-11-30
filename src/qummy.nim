@@ -2093,6 +2093,13 @@ proc parseRequests(
         chunkLen > dataEntry.bytesReceived - chunkStart - 2:
         return prWaitForData # Need to receive more bytes
 
+      # RFC 9112 7.1: every chunk-data is terminated by CRLF. Skipping that
+      # check lets a malformed delimiter desynchronise framing with a front-end.
+      if dataEntry.recvBuf[chunkStart + chunkLen] != '\r' or
+        dataEntry.recvBuf[chunkStart + chunkLen + 1] != '\n':
+        server.log(DebugLevel, "Dropped connection, missing CRLF after chunk")
+        return prClose # Invalid chunk termination, close the connection
+
       # Make room in the body buffer for this chunk
       let newContentLength = dataEntry.requestState.contentLength + chunkLen
       if dataEntry.requestState.body.len < newContentLength:

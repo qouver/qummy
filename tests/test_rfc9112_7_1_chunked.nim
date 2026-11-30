@@ -101,6 +101,17 @@ proc requesterProc() =
     echo "  space in the chunk-size line: closed with no response (guard)"
 
   block:
+    # Guard: RFC 9112 7.1 requires CRLF immediately after chunk-data.
+    for (label, wire) in [
+      ("non-CRLF delimiter", "5\r\nhelloXX0\r\n\r\n"),
+      ("bare LF delimiter", "5\r\nhello\n\n0\r\n\r\n"),
+      ("CR without LF delimiter", "5\r\nhello\rX0\r\n\r\n"),
+    ]:
+      let response = post(wire)
+      doAssert response.len == 0, label & ": " & repr(response)
+      echo "  ", label, " after chunk-data: closed with no response (guard)"
+
+  block:
     # Guard: a truncated chunk is not a complete request. The server waits for
     # the rest instead of answering, and nothing is served from the partial body.
     let socket = openTcpSocket(port)
