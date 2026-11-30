@@ -251,6 +251,16 @@ release.
 
 ### Changed
 
+- A queued response is written in the select pass that queued it instead of
+  waking the loop again for a Write event. Before this, every response cost a
+  wake, a mask update and a kevent drop; now the non-blocking `send()` is tried
+  as soon as the worker's response reaches the loop, and only bytes the socket
+  would not take keep it armed for Write, which finishes them exactly as
+  before. `trySendHead` is now the single place the buffer1/buffer2 offset is
+  computed, used by both paths, so `bytesSent` cannot disagree between them.
+  `tests/test_write_same_pass.nim` drives a 900 KB body over 40 connections and
+  asserts each one received the full `Content-Length`.
+
 - `close()` delivers the response already in flight instead of discarding it.
   Before this, the shutdown event reached the select loop and destroyed the
   selector and every client socket at once, so a response a worker was about to
