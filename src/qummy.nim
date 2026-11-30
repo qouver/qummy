@@ -1857,9 +1857,12 @@ proc parseRequests(
           lineStart + lineLen - 1
         )
         if splitAt == -1:
-          # Malformed header, include it for debugging purposes
-          var line = dataEntry.recvBuf[lineStart ..< lineStart + lineLen]
-          dataEntry.requestState.headers.add((move line, ""))
+          # RFC 9112 5.1: every field line requires a colon separating
+          # field-name and field-value. Accepting colon-less lines bypassed
+          # both field-name and CTL/bare-LF validation.
+          server.log(DebugLevel, "Dropped connection, header line missing colon")
+          discard server.rejectHttp(clientSocket, dataEntry, 400)
+          return prRejected
         else:
           # RFC 9112 5.1: field-name = token, and nothing else may sit
           # between it and the colon. Whitespace before the colon is the shape

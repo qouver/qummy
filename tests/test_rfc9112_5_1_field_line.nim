@@ -124,6 +124,30 @@ proc requesterProc() =
       "a request with an obs-fold line reached the handler"
     echo "  obs-fold header line: 400, handler not called"
 
+  block:
+    # RFC 9112 5.1: a field line missing a colon is malformed and must not
+    # bypass field-name or bare-LF/CTL validation.
+    for (label, headerLine) in [
+      ("missing colon", "MalformedNoColon"),
+      ("missing colon with bare LF", "MalformedNoColon\nInjected"),
+    ]:
+      let before = handlerCalls.load(moRelaxed)
+      let response = exchange(port,
+        "GET /x HTTP/1.1\r\n" &
+        "Host: l\r\n" &
+        headerLine & "\r\n" &
+        "Connection: close\r\n" &
+        "\r\n"
+      )
+      doAssert response.startsWith("HTTP/1.1 400"), label & ": " & repr(response)
+      doAssert "Content-Length: 0" in response, label & ": " & repr(response)
+      doAssert "Connection: close" in response, label & ": " & repr(response)
+      doAssert bodyOf(response) == "", label & ": " & repr(response)
+      sleep(50)
+      doAssert handlerCalls.load(moRelaxed) == before,
+        label & " reached the handler"
+      echo "  ", label, ": 400, handler not called"
+
   echo "Done, shut down the server"
   server.close()
 
