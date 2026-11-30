@@ -4,10 +4,10 @@
 ## a Pong carrying the same application data, and a Pong with no outstanding
 ## Ping is ignored (RFC 6455 5.5.2, 5.5.3).
 ##
-## The two in-fragment cases are a known red owned by correctness 5 (segment 5).
-## Everything else here is a guard: on an idle connection Ping and Pong already
-## work, and Close is answered. Each case asserts what came back on the wire, so
-## a broken one is a clean failure on the frame count, never a hang.
+## Every case here is asserted: on an idle connection Ping and Pong already
+## work, in-fragment control frames land as their own message, and Close is
+## answered. Each case asserts what came back on the wire, so a broken one is a
+## clean failure on the frame count, never a hang.
 
 import qummy, ./raw_ws, ./corpus
 import std/nativesockets
@@ -77,11 +77,11 @@ proc requesterProc() =
         clientFrame(0x0, "lo", fin = true)
       )
       let bytes = socket.readFor()
-      xfail("a Ping between fragments ends the connection",
-        "correctness 5 (segment 5)",
-        countFrames(bytes, 0xA) != 1 or
-          countFrames(bytes, 0x1) != 1 or
-          frames(bytes)[^1].payload != "Hello")
+      doAssert countFrames(bytes, 0xA) == 1, repr(bytes)
+      doAssert countFrames(bytes, 0x1) == 1, repr(bytes)
+      doAssert frames(bytes)[^1].payload == "Hello", repr(bytes)
+      doAssert frames(bytes)[0].payload == "ping", repr(bytes)
+      echo "  Ping between fragments: one Pong, message still completes"
     finally:
       socket.close()
 
@@ -95,9 +95,9 @@ proc requesterProc() =
         clientFrame(0x0, "lo", fin = true)
       )
       let bytes = socket.readFor()
-      xfail("a Pong between fragments ends the connection",
-        "correctness 5 (segment 5)",
-        countFrames(bytes, 0x1) != 1)
+      doAssert countFrames(bytes, 0x1) == 1, repr(bytes)
+      doAssert frames(bytes)[^1].payload == "Hello", repr(bytes)
+      echo "  Pong between fragments: message still completes"
     finally:
       socket.close()
 

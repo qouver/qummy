@@ -3,11 +3,15 @@
 ## picks the last route the request to different vhosts, which is the routing
 ## half of the request-smuggling class (CVE-2021-22960).
 
-import qummy, ./raw_tcp, ./corpus
+import qummy, ./raw_tcp
+import std/atomics, std/os
 
 const port = Port(8104)
 
+var handlerCalls: Atomic[int]
+
 proc handler(request: Request) =
+  discard handlerCalls.fetchAdd(1, moRelaxed)
   request.respond(200, body = request.headers["Host"])
 
 let server = newServer(handler)
@@ -35,26 +39,49 @@ proc requesterProc() =
 
   block:
     # An empty value is a field the client sent and the router has nothing to
-    # route on, so it is not "one Host" either.
+    # route on, so it is not "one Host" either. RFC 9110 4.2.3 permits an empty
+    # reg-name in uri-host; refusing it is our policy choice, stated on purpose.
+    let before = handlerCalls.load(moRelaxed)
     let response = exchange(port,
       "GET /x HTTP/1.1\r\nHost: \r\nConnection: close\r\n\r\n"
     )
-    echo "  empty Host: ", response.splitLines()[0],
-      ", body ", repr(bodyOf(response))
-    xfail("an empty Host value is accepted",
-      "correctness 7",
-      not response.startsWith("HTTP/1.1 400"))
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    doAssert "Content-Length: 0" in response, repr(response)
+    doAssert "Connection: close" in response, repr(response)
+    doAssert bodyOf(response) == "", repr(response)
+    sleep(50)
+    doAssert handlerCalls.load(moRelaxed) == before,
+      "a request with an empty Host reached the handler"
+    echo "  empty Host: 400, handler not called"
 
   block:
-    # Host is not a list-valued field (RFC 9112 3.2, not 5.3).
+    # Host is not a list-valued field (RFC 9112 3.2, not 5.3): the SP is what
+    # makes this two values, and a space is not in a reg-name.
+    let before = handlerCalls.load(moRelaxed)
     let response = exchange(port,
       "GET /x HTTP/1.1\r\nHost: a, b\r\nConnection: close\r\n\r\n"
     )
-    echo "  comma-joined Host: ", response.splitLines()[0],
-      ", body ", repr(bodyOf(response))
-    xfail("a comma-separated Host is accepted as one host",
-      "correctness 7",
-      not response.startsWith("HTTP/1.1 400"))
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    doAssert "Content-Length: 0" in response, repr(response)
+    doAssert "Connection: close" in response, repr(response)
+    doAssert bodyOf(response) == "", repr(response)
+    sleep(50)
+    doAssert handlerCalls.load(moRelaxed) == before,
+      "a comma-joined Host reached the handler"
+    echo "  comma-joined Host \"a, b\": 400, handler not called"
+
+  block:
+    # The comma alone is a legal sub-delim inside a reg-name (RFC 3986 3.2.2),
+    # so this must keep working: the reject above is about the SP, not commas.
+    let before = handlerCalls.load(moRelaxed)
+    let response = exchange(port,
+      "GET /x HTTP/1.1\r\nHost: a,b\r\nConnection: close\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert bodyOf(response) == "a,b", repr(response)
+    doAssert handlerCalls.load(moRelaxed) == before + 1,
+      "a Host whose comma is part of the reg-name did not reach the handler"
+    echo "  Host: a,b (one reg-name): 200, value intact"
 
   block:
     # HTTP/1.0 has no Host requirement and no virtual hosting.
@@ -72,7 +99,6 @@ proc requesterProc() =
     doAssert bodyOf(response) == "localhost", repr(response)
     echo "  one Host on HTTP/1.1: 200, value intact"
 
-  summarize()
   echo "Done, shut down the server"
   server.close()
 
