@@ -352,8 +352,8 @@ tree=clean
     echo "above 100% used more than one core, which on this machine means it was"
     echo "measuring partly itself."
     echo
-    echo "| Server | Workload | Server cpu | wrk cpu |"
-    echo "| --- | --- | --- | --- |"
+    echo "| Server | Server cpu | wrk cpu |"
+    echo "| --- | --- | --- |"
     awk -F'|' '
       {
         server[$1] += $3
