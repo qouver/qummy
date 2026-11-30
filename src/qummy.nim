@@ -13,6 +13,18 @@ import qummy/common, qummy/internal, std/atomics, std/base64,
 
 from std/strutils import find, cmpIgnoreCase, toLowerAscii
 
+type
+  WebSocketVersionError* = object of QummyError
+    ## A WebSocket handshake that offered a version other than 13 (RFC 6455
+    ## 4.2.2). workerProc answers 426 with the version the server speaks, so
+    ## this deliberate rejection never becomes a 500 with a stack trace. It is
+    ## a QummyError, so a caller that catches QummyError keeps working.
+
+  BadRequestError* = object of QummyError
+    ## A request the library refuses as malformed before a handler can make
+    ## sense of it (multipart bounds today). workerProc answers 400, quietly:
+    ## a client's broken request is not a server error.
+
 when defined(linux):
   when defined(nimdoc):
     # Why am I doing this?
@@ -808,8 +820,8 @@ proc upgradeToWebSocket*(
   let websocketVersion = request.headers["Sec-WebSocket-Version"]
   if websocketVersion != "13":
     raise newException(
-      QummyError,
-      "Invalid request to upgade, missing Sec-WebSocket-Version header"
+      WebSocketVersionError,
+      "Unsupported Sec-WebSocket-Version: " & websocketVersion
     )
 
   # Looks good to upgrade
@@ -896,6 +908,19 @@ proc workerProc(server: Server) {.raises: [].} =
     if task.request != nil:
       try:
         server.handler(task.request)
+      except WebSocketVersionError:
+        # RFC 6455 4.2.2: name the version we speak instead of a 500. A
+        # deliberate rejection is not a server error, so no stack trace.
+        if not task.request.responded:
+          var headers: HttpHeaders
+          headers["Sec-WebSocket-Version"] = "13"
+          headers["Connection"] = "close"
+          task.request.respond(426, headers)
+      except BadRequestError:
+        # A request the library refused as malformed, answered 400 for the same
+        # reason: no stack trace for a client's mistake.
+        if not task.request.responded:
+          task.request.respond(400)
       except Exception as e:
         server.log(
           ErrorLevel,
@@ -1145,13 +1170,10 @@ proc sendCloseFrame(
   server: Server,
   clientSocket: SocketHandle,
   dataEntry: DataEntry,
-  closeConnection: bool
+  closeConnection: bool,
+  code = 0
 ) {.raises: [IOSelectorsException].} =
-  let outgoingBuffer = OutgoingBuffer()
-  outgoingBuffer.clientSocket = clientSocket
-  outgoingBuffer.clientId = dataEntry.clientId
-  outgoingBuffer.buffer1 = encodeFrameHeader(0x8, 0)
-  outgoingBuffer.isCloseFrame = true
+  var outgoingBuffer = closeFrame(clientSocket, dataEntry.clientId, code)
   outgoingBuffer.closeConnection = closeConnection
   dataEntry.outgoingBuffers.addLast(outgoingBuffer)
   server.noteCloseQueued(dataEntry)
@@ -1348,6 +1370,15 @@ proc afterRecvWebSocket(
 
       case frameOpcode:
       of 0x1: # Text
+        # RFC 6455 8.1: a Text message must be valid UTF-8. The check is here,
+        # on the assembled message: a multi-byte character may straddle a
+        # fragment boundary, so per-fragment validation would reject text that
+        # is legal on the wire. Invalid text is closed with 1007 (5.5.1) and
+        # never reaches the handler.
+        if not validUtf8(message.data):
+          server.log(DebugLevel, "Dropped WebSocket, invalid UTF-8 in text")
+          server.sendCloseFrame(clientSocket, dataEntry, true, 1007)
+          continue
         message.kind = TextMessage
       of 0x2: # Binary
         message.kind = BinaryMessage

@@ -3,9 +3,10 @@
 ## `Sec-WebSocket-Version: 13`; a version 8 handshake is the shape every
 ## pre-2012 client and some scanners still send.
 ##
-## The reject half is a known red: row correctness 6 (segment 5) owns the 426,
-## today the raise from upgradeToWebSocket becomes a 500. The accept half is a
-## guard that the upgrade itself keeps working.
+## The reject half used to answer 500, because the raise from
+## upgradeToWebSocket reached the generic handler-exception path. It is now a
+## 426 with the version the server speaks, and the accept half is the guard that
+## the upgrade itself keeps working.
 
 import qummy, ./raw_ws, ./corpus
 import std/nativesockets
@@ -49,12 +50,12 @@ proc requesterProc() =
     try:
       let head = socket.handshake(version = "8")
       # RFC 6455 4.2.2: 426 Upgrade Required plus the version we do speak.
-      xfail("a version 8 handshake is answered 500 instead of 426",
-        "correctness 6 (segment 5)",
-        not (head.startsWith("HTTP/1.1 426") and
-          "Sec-WebSocket-Version: 13" in head))
-      if head.startsWith("HTTP/1.1 500"):
-        echo "    version 8 answered ", repr(head.splitLines()[0])
+      doAssert head.startsWith("HTTP/1.1 426"), repr(head)
+      doAssert "Sec-WebSocket-Version: 13" in head, repr(head)
+      doAssert "Connection: close" in head, repr(head)
+      doAssert not head.startsWith("HTTP/1.1 101"), repr(head)
+      doAssert not head.startsWith("HTTP/1.1 500"), repr(head)
+      echo "  version 8: 426 with Sec-WebSocket-Version: 13, no 101, no 500"
     finally:
       socket.close()
 

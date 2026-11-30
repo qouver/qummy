@@ -29,6 +29,20 @@ release.
 
 ### Fixed
 
+- A WebSocket handshake that offers a version other than 13 is answered `426`
+  with `Sec-WebSocket-Version: 13` and `Connection: close` (RFC 6455 4.2.2)
+  instead of a `500` with a stack trace. `upgradeToWebSocket` still raises a
+  `QummyError` (the new `WebSocketVersionError` subtype), so a caller that
+  catches `QummyError` keeps working, and the worker answers this one quietly
+  because a client offering version 8 is not a server error.
+- A Text message that is not valid UTF-8 is closed with status `1007`
+  (RFC 6455 8.1, 5.5.1) and never reaches the handler. The check runs on the
+  assembled message, not per fragment, so a multi-byte character split across
+  two fragments still arrives; `std/unicode.validateUtf8` accepts encoded
+  surrogates and code points past U+10FFFF, so the validator here rejects
+  overlong forms, surrogates and anything above U+10FFFF explicitly.
+  `tests/test_rfc6455_5_6_utf8.nim` pins the valid 2-byte, 3-byte and
+  split-fragment cases and five invalid ones.
 - A Ping, Pong or Close that arrives between the fragments of a data message
   is processed where it lands instead of ending the message (RFC 6455 5.4). The
   fragment check closed the connection on any non-zero opcode while fragments

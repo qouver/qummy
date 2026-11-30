@@ -198,3 +198,50 @@ proc strictParseHex*(s: openarray[char]): int =
     integerOutOfRangeError()
 
   result = bits.int
+
+proc validUtf8*(s: string): bool {.raises: [].} =
+  ## RFC 3629 well-formed UTF-8. `std/unicode.validateUtf8` accepts both
+  ## encoded surrogates and code points past U+10FFFF, so RFC 6455 8.1 cannot
+  ## be served by it: this rejects overlong forms, surrogates and anything
+  ## above U+10FFFF.
+  var i = 0
+  while i < s.len:
+    let b = s[i].uint8
+    if b < 0x80:
+      inc i
+      continue
+    var
+      need: int
+      cp: uint32
+    case b shr 4
+    of 0xC, 0xD:
+      need = 1
+      cp = uint32(b and 0x1F)
+    of 0xE:
+      need = 2
+      cp = uint32(b and 0x0F)
+    of 0xF:
+      need = 3
+      cp = uint32(b and 0x07)
+    else:
+      return false # A continuation byte out of place, or 0xF8..0xFF
+    if b >= 0xF5:
+      return false # Above U+10FFFF
+    if i + need >= s.len:
+      return false # Truncated sequence
+    for k in 1 .. need:
+      let c = s[i + k].uint8
+      if (c and 0xC0) != 0x80:
+        return false
+      cp = (cp shl 6) or uint32(c and 0x3F)
+    if (need == 1 and cp < 0x80) or (need == 2 and cp < 0x800) or
+      (need == 3 and cp < 0x10000):
+      return false # Overlong
+    if cp >= 0xD800 and cp <= 0xDFFF:
+      return false # A UTF-16 surrogate is not a character
+    if cp > 0x10FFFF:
+      # 0xF4 with a continuation above 0x8F still encodes past the last code
+      # point (F4 90 80 80 is U+110000). The lead-byte check alone misses it.
+      return false
+    i += need + 1
+  true
