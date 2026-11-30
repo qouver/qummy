@@ -220,6 +220,8 @@ type
     recvErrorErrnos: Table[cint, int]
     rand: Rand
     workerThreads: seq[Thread[Server]]
+    threadsStarted: int
+    locksInitialized: bool
     serving: Atomic[bool]
     destroyCalled: bool
     socket: SocketHandle
@@ -2465,7 +2467,10 @@ proc drainPipelinedParse(
       needClosing.incl(clientSocket)
 
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
-  withLock server.taskQueueLock:
+  if server.locksInitialized:
+    withLock server.taskQueueLock:
+      server.destroyCalled = true
+  else:
     server.destroyCalled = true
   # Plan-performance row 4: whatever is still open when the server is torn down
   # is counted under the reason that got it here, or as a shutdown close.
@@ -2497,29 +2502,35 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
     server.listenerClosed = true
   for clientSocket in server.clientSockets:
     clientSocket.close()
-  broadcast(server.taskQueueCond)
+  if server.locksInitialized:
+    broadcast(server.taskQueueCond)
   if joinThreads:
-    joinThreads(server.workerThreads)
-    deinitLock(server.taskQueueLock)
-    deinitCond(server.taskQueueCond)
-    deinitLock(server.responseQueueLock)
-    deinitLock(server.sendQueueLock)
-    deinitLock(server.websocketQueuesLock)
-    try:
-      server.responseQueued.close()
-    except Exception as e:
-      # Tolerated: this event fd is already gone with the selector above.
-      discard
-    try:
-      server.sendQueued.close()
-    except Exception as e:
-      # Tolerated: this event fd is already gone with the selector above.
-      discard
-    try:
-      server.shutdown.close()
-    except Exception as e:
-      # Tolerated: this event fd is already gone with the selector above.
-      discard
+    for i in 0 ..< server.threadsStarted:
+      joinThread(server.workerThreads[i])
+    if server.locksInitialized:
+      deinitLock(server.taskQueueLock)
+      deinitCond(server.taskQueueCond)
+      deinitLock(server.responseQueueLock)
+      deinitLock(server.sendQueueLock)
+      deinitLock(server.websocketQueuesLock)
+    if server.responseQueued != nil:
+      try:
+        server.responseQueued.close()
+      except Exception as e:
+        # Tolerated: this event fd is already gone with the selector above.
+        discard
+    if server.sendQueued != nil:
+      try:
+        server.sendQueued.close()
+      except Exception as e:
+        # Tolerated: this event fd is already gone with the selector above.
+        discard
+    if server.shutdown != nil:
+      try:
+        server.shutdown.close()
+      except Exception as e:
+        # Tolerated: this event fd is already gone with the selector above.
+        discard
     `=destroy`(server[])
     deallocShared(server)
   else:
@@ -3387,9 +3398,11 @@ proc newServer*(
     initLock(result.responseQueueLock)
     initLock(result.sendQueueLock)
     initLock(result.websocketQueuesLock)
+    result.locksInitialized = true
 
     for i in 0 ..< workerThreads:
       createThread(result.workerThreads[i], workerProc, result)
+      inc result.threadsStarted
   except Exception as e:
     # Defect included: whatever was initialised is torn down before the
     # failure is reported, so a half-built server is never handed back.
