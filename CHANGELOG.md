@@ -50,6 +50,15 @@ release.
 
 ### Fixed
 
+- A keep-alive connection no longer keeps the receive buffer a large body grew
+  on it. `recvBuf` doubles whenever it is full and is reset to its initial
+  length only on a new connection, so a connection that carried one 200 KB POST
+  held the grown buffer for the rest of its life: 263 KB per connection in the
+  row's own 50-connection probe. When a body is copied out and the remainder
+  fits in one initial buffer, the remainder is copied into a fresh buffer of
+  that size, which measures 31 KB per connection. A request that fits in the
+  buffer never enters the branch, so the steady-state path copies nothing.
+
 - A log handler that raises no longer loses its lines silently. The logging
   path caught every exception from the caller's handler with a bare `discard`,
   so a broken handler dropped each line with no signal at all. The first
