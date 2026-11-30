@@ -36,9 +36,9 @@ when defined(linux):
     {.importc: "SOCK_NONBLOCK", header: "<sys/socket.h>".}: cint
 
 when defined(windows):
-  from std/winlean import TCP_NODELAY
+  from std/winlean import TCP_NODELAY, WSAEWOULDBLOCK
 elif defined(posix):
-  from std/posix import TCP_NODELAY
+  from std/posix import TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR
 
 import std/locks
 
@@ -356,6 +356,11 @@ type
     prWaitForData ## Nothing complete: wait for the next Read
     prClose ## The parser refused this connection; close it
     prRejected ## A 400 is queued and the connection closes after it is sent
+
+  SendResult = enum
+    srSent
+    srWouldBlock
+    srError
 
   IncomingRequestState = object
     headersParsed: bool
@@ -2254,17 +2259,14 @@ proc trySendHead(
   server: Server,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
-): int {.raises: [].} =
+): SendResult {.raises: [].} =
   ## Sends from the head outgoing buffer without blocking, advancing its
-  ## `bytesSent` by exactly what the kernel accepted, and returns that count.
-  ## A non-positive return means nothing could be written now: the caller arms
-  ## Write and the Write-event path decides whether that is a slow peer or a
-  ## dead connection, exactly as it did before.
-  ##
-  ## This is the only place the buffer1/buffer2 split is computed, so the Write
-  ## event and the same-pass fast path cannot disagree about `bytesSent`.
+  ## `bytesSent` by exactly what the kernel accepted. Distinguishes progress
+  ## (`srSent`), transient backpressure (`srWouldBlock`), and fatal errors
+  ## (`srError`) so the Write-event path retries on EAGAIN/EWOULDBLOCK/EINTR
+  ## and `writeQueuedNow` closes dead sockets immediately.
   let outgoingBuffer = dataEntry.outgoingBuffers.peekFirst()
-  result =
+  let bytesSent =
     if outgoingBuffer.bytesSent < outgoingBuffer.buffer1.len:
       clientSocket.send(
         outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
@@ -2278,9 +2280,20 @@ proc trySendHead(
         (outgoingBuffer.buffer2.len - buffer2Pos).cint,
         when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
       )
-  if result > 0:
-    outgoingBuffer.bytesSent += result
+  if bytesSent > 0:
+    outgoingBuffer.bytesSent += bytesSent
     dataEntry.lastActivityAt = getMonoTime().ticks
+    return srSent
+  if bytesSent == 0:
+    return srError
+  let err = osLastError()
+  when defined(windows):
+    if err.cint == WSAEWOULDBLOCK:
+      return srWouldBlock
+  elif defined(posix):
+    if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
+      return srWouldBlock
+  srError
 
 proc headIsSent(dataEntry: DataEntry): bool {.inline.} =
   let outgoingBuffer = dataEntry.outgoingBuffers.peekFirst()
@@ -2391,8 +2404,14 @@ proc writeQueuedNow(
         # afterSend re-armed Read for a connection that has nothing left.
         return false
       continue
-    if server.trySendHead(clientSocket, dataEntry) <= 0:
+    case server.trySendHead(clientSocket, dataEntry)
+    of srSent:
+      discard
+    of srWouldBlock:
       break
+    of srError:
+      dataEntry.markClose(crSendError)
+      return true
   if dataEntry.outgoingBuffers.len > 0:
     server.selector.updateHandle2(
       clientSocket, readableEvents(server, dataEntry) + {Write}
@@ -2989,11 +3008,13 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             continue
 
         if Write in readyKey.events and dataEntry.outgoingBuffers.len > 0:
-          if server.trySendHead(readyKey.fd.SocketHandle, dataEntry) > 0:
+          case server.trySendHead(readyKey.fd.SocketHandle, dataEntry)
+          of srSent:
             sentTo.add(readyKey.fd.SocketHandle)
-          else:
-            # Nothing the kernel will take, or the socket is gone. Both used to
-            # close here; a slow peer still closes, the Write event reports it.
+          of srWouldBlock:
+            # Transient backpressure or spurious readiness: keep Write armed.
+            discard
+          of srError:
             dataEntry.markClose(crSendError)
             needClosing.incl(readyKey.fd.SocketHandle)
             continue
