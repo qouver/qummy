@@ -27,7 +27,45 @@ release.
   in. Before this, 250 silent or half-sent connections held 250 sockets until
   the client closed them, and a keep-alive socket stayed open indefinitely.
 
+- The gzip threshold is now 2,048 bytes instead of 860, and it is a measured
+  number rather than a round one. Compressing a 860-byte body at `BestSpeed`
+  costs ~2.9 µs (gzip) and saves ~14%, while 2 KB costs about the same ~5 µs and
+  halves the body; past 3 KB the cost jumps to 39-50 µs for a slowly improving
+  ratio. The measurement, its command and the table are in `docs/benchmarks.md`
+  ("Gzip threshold"). It also notes that Caddy in front of the server sets
+  `encode zstd gzip`, so a body above both thresholds is compressed twice.
+
 ### Fixed
+
+- A pipelined request is still answered when the peer half-closes. A peer that
+  sends two coalesced GETs and then `shutdown(SHUT_WR)` got one response: the
+  first response emptied the outgoing queue, and the EOF path closed the
+  connection without parsing the request already sitting in the receive buffer.
+  Rows 4+5 make a half-close the end of the peer's requests, not an abort, so
+  the buffered request is parsed before the close; bytes that cannot complete a
+  request still close the connection immediately instead of waiting for the
+  idle deadline. The pipelined-parse list now carries `clientId` next to the
+  socket, so a reused descriptor cannot drain another connection's bytes.
+  `tests/test_pipelined_half_close.nim` pins both directions.
+
+- A response that states its own `Content-Length` is never compressed. The
+  compression block ran before the `Content-Length` block, so a caller who set
+  the header for a body over 860 bytes got a gzipped body under the old length:
+  the client read the wrong number of bytes and the next response on that
+  connection started mid-body. Compression now skips a response whose length
+  the caller set, and still adds the header itself when the caller did not.
+  `tests/test_response_compression.nim` pins both directions and HEAD.
+
+- Requests that arrive together are answered together. The parser used to stop
+  after dispatching the first request in the receive buffer, so two coalesced
+  GETs got one response and a GET behind a POST body waited for a byte the
+  client had already sent; a client that pipelines hung instead of being slow.
+  One request per connection is still in flight at a time, which is what keeps
+  the responses in request order (RFC 9112 9.3.2): the next buffered request is
+  parsed when the previous response is queued, at most 16 per select pass.
+  Every parser close path and both smuggling cases are unchanged, and
+  `tests/test_pipelined_parse.nim` pins two coalesced GETs, a POST with a
+  pipelined GET and 20 pipelined GETs across more than one pass.
 
 - `bench/run.sh` produces a table again on a tree where `tests/config.nims`
   defines `useMalloc`. The benchmark build opts out with `--undef:useMalloc`:

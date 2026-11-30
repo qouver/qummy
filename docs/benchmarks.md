@@ -77,3 +77,87 @@ instead of this machine's default of 10x cores.
 Numbers measured before the fork on different hardware are not carried over
 here: they were not reproducible from this repository and would be read as this
 project's performance.
+
+## Gzip threshold
+
+`respond` compresses a body with `zippy` at `BestSpeed` when the client accepts
+`gzip` or `deflate` and the body is at least `responseCompressionThreshold`
+(2,048 bytes). The number comes from the measurement below, run on the same
+machine as the tables in `bench/results/` (Apple M2, 8 cores, Darwin 27.2.0
+arm64, Nim 2.4.2, `-d:release`), three rounds per size, at most 20,000,000
+bytes compressed per point:
+
+```sh
+cat > /tmp/gzip_cost.nim <<'NIM'
+import zippy
+import std/[monotimes, strutils, times]
+
+var source: string
+for line in readFile("/Users/sachiel/Projects/qummy/README.md").splitLines():
+  source.add line & "\n"
+
+proc makeBody(size: int): string =
+  result = newStringOfCap(size + source.len)
+  while result.len < size:
+    result.add source
+  result.setLen size
+
+proc bench(body: string, format: CompressedDataFormat, iters: int):
+    tuple[us: float, size: int] =
+  discard compress(body.cstring, body.len, BestSpeed, format)
+  let start = getMonoTime()
+  var total = 0
+  for i in 0 ..< iters:
+    total += compress(body.cstring, body.len, BestSpeed, format).len
+  result.us = (getMonoTime() - start).inMicroseconds.float64 / iters.float64
+  result.size = total div iters
+
+for size in [512, 860, 1024, 1536, 2048, 3072, 4096, 8192]:
+  let body = makeBody(size)
+  let iters = max(1000, 20_000_000 div size)
+  let (gt, gl) = bench(body, dfGzip, iters)
+  let (dt, dl) = bench(body, dfDeflate, iters)
+  echo size, " gzip ", formatFloat(gt, ffDecimal, 3), " us ", gl,
+    " B (", formatFloat(gl.float64 / size.float64 * 100, ffDecimal, 1),
+    "%) deflate ", formatFloat(dt, ffDecimal, 3), " us ", dl,
+    " B (", formatFloat(dl.float64 / size.float64 * 100, ffDecimal, 1), "%)"
+NIM
+nim c -r --hints:off -d:release \
+  --path:$HOME/.nimble/pkgs2/zippy-0.10.20-fae5430d597432ea2916a6d45dee53542784d51e \
+  /tmp/gzip_cost.nim
+```
+
+Medians of the three rounds, body is README text (real prose, not a repeated
+fragment), size after compression in brackets:
+
+| Body | gzip | deflate |
+| --- | --- | --- |
+| 512 B | 2.0 µs (93%) | 1.7 µs (87%) |
+| 860 B | 2.9 µs (86%) | 2.6 µs (83%) |
+| 1,024 B | 3.3 µs (83%) | 2.9 µs (80%) |
+| 1,536 B | 4.2 µs (68%) | 3.8 µs (66%) |
+| 2,048 B | 4.9 µs (59%) | 4.4 µs (57%) |
+| 3,072 B | 39.0 µs (47%) | 38.9 µs (46%) |
+| 4,096 B | 45.7 µs (48%) | 44.6 µs (47%) |
+| 8,192 B | 49.6 µs (30%) | 46.8 µs (30%) |
+
+Below 2 KB the cost is nearly flat while the saving is small: paying 2.9 µs to
+send a 860-byte body as 743 bytes is worse for throughput than sending it
+whole. At 2 KB the body halves for about the same 5 µs (59% gzip, 57% deflate).
+Past 3 KB the cost jumps by roughly an order of magnitude (39-50 µs) for a
+ratio that improves slowly, so everything above the threshold compresses at
+roughly one price. 2,048 is the last cheap point before that jump.
+
+This body is prose; JSON with repeated keys and HTML with repeated markup
+compress better at every size, so 2,048 is the conservative end of the same
+measurement, not a per-content guarantee.
+
+The edge matters as much as the number: Caddy in front of this server sets
+`encode zstd gzip` (`ops/caddy/Caddyfile.qouver.com:17`), so a body above the
+proxy's own compression threshold is compressed by Qummy and again by Caddy.
+Between a Qummy instance and its own proxy on the same host the second
+compression buys nothing on the wire and costs both sides CPU.
+
+The `plain` row in `bench/results/*.md` serves 26 bytes, so it never enters this
+block: the threshold cannot move that table, and a run that does is a
+regression, not a threshold effect.
