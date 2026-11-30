@@ -114,6 +114,7 @@ const
   # How long `destroy(true)` waits for workers to exit after signaling shutdown
   # before logging stuck workers and returning without hanging indefinitely.
   workerJoinGraceNs = 1_000_000_000'i64 # 1 second
+  requestPoolCap = 256
 
 let
   http10 = "HTTP/1.0"
@@ -245,6 +246,8 @@ type
     taskQueueLock: Lock
     taskQueueCond: Cond
     taskQueue: Deque[WorkerTask]
+    requestPool: array[requestPoolCap, Request]
+    requestPoolLen: int
     responseQueue: Deque[OutgoingBuffer]
     responseQueueLock: Lock
     sendQueue: Deque[OutgoingBuffer]
@@ -397,7 +400,7 @@ type
     buffer: string
     frameLen: int
 
-  OutgoingBuffer {.acyclic.} = ref object
+  OutgoingBuffer = object
     clientSocket: SocketHandle
     clientId: uint64
     closeConnection, isWebSocketUpgrade, isCloseFrame: bool
@@ -1266,7 +1269,7 @@ proc workerProc(server: Server) {.raises: [].} =
   defer:
     discard server.exitedWorkers.fetchAdd(1, moRelease)
 
-  proc runTask(task: WorkerTask) =
+  proc runTask(task: WorkerTask): Request =
     if task.request != nil:
       try:
         server.handler(task.request)
@@ -1305,8 +1308,9 @@ proc workerProc(server: Server) {.raises: [].} =
         var headers: HttpHeaders
         headers["Connection"] = "close"
         task.request.respond(500, headers)
-      `=destroy`(task.request[])
-      deallocShared(task.request)
+      {.gcsafe.}:
+        `=destroy`(task.request[])
+      return task.request
     else: # WebSocket
       withLock server.websocketQueuesLock:
         if server.websocketClaimed.getOrDefault(task.websocket, true):
@@ -1359,20 +1363,38 @@ proc workerProc(server: Server) {.raises: [].} =
   when defined(qummyCheck22398):
     var loggedExceptionLeak: bool
 
+  var finishedRequest: Request = nil
   while true:
     acquire(server.taskQueueLock)
+    if finishedRequest != nil:
+      if server.requestPoolLen < server.requestPool.len:
+        server.requestPool[server.requestPoolLen] = finishedRequest
+        inc server.requestPoolLen
+        finishedRequest = nil
 
     while server.taskQueue.len == 0 and not server.destroyCalled:
+      if finishedRequest != nil:
+        release(server.taskQueueLock)
+        deallocShared(finishedRequest)
+        finishedRequest = nil
+        acquire(server.taskQueueLock)
+        continue
       wait(server.taskQueueCond, server.taskQueueLock)
 
     if server.destroyCalled:
       release(server.taskQueueLock)
+      if finishedRequest != nil:
+        deallocShared(finishedRequest)
       return
 
     let task = server.taskQueue.popFirst()
     release(server.taskQueueLock)
 
-    runTask(task)
+    if finishedRequest != nil:
+      deallocShared(finishedRequest)
+      finishedRequest = nil
+
+    finishedRequest = runTask(task)
 
     when defined(qummyCheck22398):
       # https://github.com/nim-lang/Nim/issues/22398
@@ -1560,7 +1582,7 @@ proc sendCloseFrame(
 ) {.raises: [IOSelectorsException].} =
   var outgoingBuffer = closeFrame(clientSocket, dataEntry.clientId, code)
   outgoingBuffer.closeConnection = closeConnection
-  dataEntry.outgoingBuffers.addLast(outgoingBuffer)
+  dataEntry.outgoingBuffers.addLast(move outgoingBuffer)
   server.noteCloseQueued(dataEntry)
   server.selector.updateHandle2(clientSocket, readableEvents(server, dataEntry) + {Write})
 
@@ -1911,13 +1933,23 @@ proc dispatchPendingWebSockets(server: Server) {.raises: [].} =
           server.websocketsAwaitingDispatch.len, moRelaxed
         )
 
+proc acquireRequest(server: Server): Request {.inline, raises: [].} =
+  withLock server.taskQueueLock:
+    if server.requestPoolLen > 0:
+      dec server.requestPoolLen
+      result = server.requestPool[server.requestPoolLen]
+  if result != nil:
+    zeroMem(result, sizeof(RequestObj))
+  else:
+    result = cast[Request](allocShared0(sizeof(RequestObj)))
+
 proc popRequest(
   server: Server,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
 ): Request {.raises: [].} =
   ## Pops the completed HttpRequest from the socket and resets the parse state.
-  result = cast[Request](allocShared0(sizeof(RequestObj)))
+  result = server.acquireRequest()
   result.server = server
   result.clientSocket = clientSocket
   result.clientId = dataEntry.clientId
@@ -2503,7 +2535,7 @@ proc trySendHead(
   ## (`srSent`), transient backpressure (`srWouldBlock`), and fatal errors
   ## (`srError`) so the Write-event path retries on EAGAIN/EWOULDBLOCK/EINTR
   ## and `writeQueuedNow` closes dead sockets immediately.
-  let outgoingBuffer = dataEntry.outgoingBuffers.peekFirst()
+  let outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
   let bytesSent =
     if outgoingBuffer.bytesSent < outgoingBuffer.buffer1.len:
       when defined(posix) and not defined(nimdoc):
@@ -2550,7 +2582,7 @@ proc trySendHead(
   srError
 
 proc headIsSent(dataEntry: DataEntry): bool {.inline.} =
-  let outgoingBuffer = dataEntry.outgoingBuffers.peekFirst()
+  let outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
   outgoingBuffer.bytesSent == outgoingBuffer.buffer1.len +
     outgoingBuffer.buffer2.len
 
@@ -2591,27 +2623,32 @@ proc afterSend(
   dataEntry: DataEntry
 ): bool {.raises: [IOSelectorsException].} =
   let
-    outgoingBuffer = dataEntry.outgoingBuffers.peekFirst()
+    outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
     totalBytes = outgoingBuffer.buffer1.len + outgoingBuffer.buffer2.len
   if outgoingBuffer.bytesSent == totalBytes:
+    let
+      countedBytes = outgoingBuffer.countedBytes
+      frameSocket = outgoingBuffer.clientSocket
+      frameClientId = outgoingBuffer.clientId
+      isCloseFrame = outgoingBuffer.isCloseFrame
+      closeConnection = outgoingBuffer.closeConnection
     # The current outgoing buffer for this socket has been fully sent
     # Remove it from the outgoing buffer queue
     dataEntry.outgoingBuffers.shrink(fromFirst = 1)
-    if outgoingBuffer.countedBytes > 0:
+    if countedBytes > 0:
       withLock server.sendQueueLock:
         let
           key = WebSocket(
             server: server,
-            clientSocket: outgoingBuffer.clientSocket,
-            clientId: outgoingBuffer.clientId
+            clientSocket: frameSocket,
+            clientId: frameClientId
           )
-          left = server.queuedBytes.getOrDefault(key) -
-            outgoingBuffer.countedBytes
+          left = server.queuedBytes.getOrDefault(key) - countedBytes
         if left > 0:
           server.queuedBytes[key] = left
         else:
           server.queuedBytes.del(key)
-    if outgoingBuffer.isCloseFrame:
+    if isCloseFrame:
       # The dance is "we sent Close, the peer has to answer", timed from when
       # the frame went out: a peer whose kernel buffer was full is still being
       # written to, so its clock starts at the last byte. It is counted as
@@ -2619,7 +2656,7 @@ proc afterSend(
       # can still fire when the frame never leaves.
       dataEntry.closeFrameSent = true
       dataEntry.closeFrameSentAt = epochTime()
-    if outgoingBuffer.closeConnection:
+    if closeConnection:
       dataEntry.markClose(crAfterSendClose)
       return true
   # If we don't have any more outgoing buffers, update the selector. A peer
@@ -2776,6 +2813,9 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
       return
     for i in 0 ..< server.threadsStarted:
       joinThread(server.workerThreads[i])
+    for i in 0 ..< server.requestPoolLen:
+      deallocShared(server.requestPool[i])
+    server.requestPoolLen = 0
     if server.locksInitialized:
       deinitLock(server.taskQueueLock)
       deinitCond(server.taskQueueCond)
@@ -2967,7 +3007,7 @@ proc beginShutdownDrain(server: Server) {.raises: [IOSelectorsException].} =
           clientSocket, dataEntry.clientId, webSocketGoingAwayCloseCode
         )
         close.closeConnection = true
-        dataEntry.outgoingBuffers.addLast(close)
+        dataEntry.outgoingBuffers.addLast(move close)
         server.noteCloseQueued(dataEntry)
       # No new request is dispatched from here on. A queued write still needs
       # Write to drain; everything else is dropped from the mask so a peer that
@@ -3036,24 +3076,28 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         while server.responseQueue.len > 0:
           encodedResponses.add(server.responseQueue.popFirst())
 
-      for encodedResponse in encodedResponses:
-        if encodedResponse.clientSocket in server.selector:
+      for encodedResponse in encodedResponses.mitems:
+        let
+          clientSocket = encodedResponse.clientSocket
+          clientId = encodedResponse.clientId
+          isWebSocketUpgrade = encodedResponse.isWebSocketUpgrade
+        if clientSocket in server.selector:
           let clientDataEntry =
-            server.selector.getData(encodedResponse.clientSocket)
-          if encodedResponse.clientId == clientDataEntry.clientId:
+            server.selector.getData(clientSocket)
+          if clientId == clientDataEntry.clientId:
             if clientDataEntry.outgoingBuffers.len == 0:
               clientDataEntry.lastActivityAt = getMonoTime().ticks
-            clientDataEntry.outgoingBuffers.addLast(encodedResponse)
+            clientDataEntry.outgoingBuffers.addLast(move encodedResponse)
 
             clientDataEntry.requestCounter =
               max(clientDataEntry.requestCounter - 1, 0)
 
-            if encodedResponse.isWebSocketUpgrade:
+            if isWebSocketUpgrade:
               clientDataEntry.upgradedToWebSocket = true
               let websocket = WebSocket(
                 server: server,
-                clientSocket: encodedResponse.clientSocket,
-                clientId: encodedResponse.clientId
+                clientSocket: clientSocket,
+                clientId: clientId
               )
               withLock server.websocketQueuesLock:
                 server.websocketQueues[websocket] = initDeque[WebSocketUpdate]()
@@ -3061,28 +3105,29 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
               websocket.postWebSocketUpdate(WebSocketUpdate(event: OpenEvent))
               # Are there any sends that were waiting for this response?
               if clientDataEntry.sendsWaitingForUpgrade.len > 0:
-                for encodedFrame in clientDataEntry.sendsWaitingForUpgrade:
+                for encodedFrame in clientDataEntry.sendsWaitingForUpgrade.mitems:
                   if clientDataEntry.closeFrameQueuedAt > 0:
                     server.log(DebugLevel, "Dropped message after WebSocket close")
                     server.forgetQueuedBytes(encodedFrame)
                   else:
-                    clientDataEntry.outgoingBuffers.addLast(encodedFrame)
-                    if encodedFrame.isCloseFrame:
+                    let frameIsClose = encodedFrame.isCloseFrame
+                    clientDataEntry.outgoingBuffers.addLast(move encodedFrame)
+                    if frameIsClose:
                       server.noteCloseQueued(clientDataEntry)
                 clientDataEntry.sendsWaitingForUpgrade.setLen(0)
             # Performance row 3: write it now, in this pass, instead of waking
             # the loop again for a Write event. Anything the socket does not
             # take stays queued with Write armed.
             if server.writeQueuedNow(
-              encodedResponse.clientSocket, clientDataEntry
+              clientSocket, clientDataEntry
             ):
-              needClosing.incl(encodedResponse.clientSocket)
+              needClosing.incl(clientSocket)
             else:
               # The next pipelined request, if the buffer already holds a
               # complete one, is parsed in this pass: no Read event is coming
               # for bytes the kernel already handed over.
               server.schedulePipelinedParse(
-                encodedResponse.clientSocket, clientDataEntry
+                clientSocket, clientDataEntry
               )
           else:
             # Was this file descriptor reused for a different client?
@@ -3098,27 +3143,31 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         while server.sendQueue.len > 0:
           encodedFrames.add(server.sendQueue.popFirst())
 
-      for encodedFrame in encodedFrames:
-        if encodedFrame.clientSocket in server.selector:
+      for encodedFrame in encodedFrames.mitems:
+        let
+          clientSocket = encodedFrame.clientSocket
+          clientId = encodedFrame.clientId
+          isCloseFrame = encodedFrame.isCloseFrame
+        if clientSocket in server.selector:
           let clientDataEntry =
-            server.selector.getData(encodedFrame.clientSocket)
-          if encodedFrame.clientId == clientDataEntry.clientId:
+            server.selector.getData(clientSocket)
+          if clientId == clientDataEntry.clientId:
             # Have we sent the upgrade response yet?
             if clientDataEntry.upgradedToWebSocket:
               if clientDataEntry.closeFrameQueuedAt > 0:
                 server.log(DebugLevel, "Dropped message after WebSocket close")
                 server.forgetQueuedBytes(encodedFrame)
               else:
-                clientDataEntry.outgoingBuffers.addLast(encodedFrame)
-                if encodedFrame.isCloseFrame:
+                clientDataEntry.outgoingBuffers.addLast(move encodedFrame)
+                if isCloseFrame:
                   server.noteCloseQueued(clientDataEntry)
                 server.selector.updateHandle2(
-                  encodedFrame.clientSocket,
+                  clientSocket,
                   readableEvents(server, clientDataEntry) + {Write}
                 )
             else:
               # If we haven't, queue this to wait for the upgrade response
-              clientDataEntry.sendsWaitingForUpgrade.add(encodedFrame)
+              clientDataEntry.sendsWaitingForUpgrade.add(move encodedFrame)
           else:
             # Was this file descriptor reused for a different client?
             server.log(DebugLevel, "Dropped message to disconnected client")

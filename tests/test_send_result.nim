@@ -58,27 +58,28 @@ block:
     let entry = DataEntry(kind: ClientSocketEntry)
     var buf = OutgoingBuffer()
     buf.buffer1 = repeat('a', 4 * 1024 * 1024)
-    entry.outgoingBuffers.addLast(buf)
+    entry.outgoingBuffers.addLast(move buf)
 
     # First send makes progress (srSent).
     let first = trySendHead(nil, writer, entry)
     doAssert first == srSent, "expected srSent, got " & $first
-    doAssert buf.bytesSent > 0
+    doAssert entry.outgoingBuffers.peekFirst().bytesSent > 0
 
     # Keep sending without reading until the kernel send buffer fills -> srWouldBlock.
     var sawWouldBlock = false
-    var prevSent = buf.bytesSent
+    var prevSent = entry.outgoingBuffers.peekFirst().bytesSent
     for _ in 0 ..< 1000:
       let r = trySendHead(nil, writer, entry)
       if r == srWouldBlock:
         sawWouldBlock = true
-        doAssert buf.bytesSent == prevSent,
+        doAssert entry.outgoingBuffers.peekFirst().bytesSent == prevSent,
           "bytesSent must not advance on srWouldBlock"
         break
       doAssert r == srSent, "unexpected result while filling buffer: " & $r
-      prevSent = buf.bytesSent
-      if buf.bytesSent == buf.buffer1.len:
-        buf.bytesSent = 0
+      prevSent = entry.outgoingBuffers.peekFirst().bytesSent
+      if entry.outgoingBuffers.peekFirst().bytesSent ==
+        entry.outgoingBuffers.peekFirst().buffer1.len:
+        entry.outgoingBuffers.peekFirst().bytesSent = 0
         prevSent = 0
     doAssert sawWouldBlock, "failed to trigger srWouldBlock on full send buffer"
     echo "  full send buffer: srWouldBlock without advancing bytesSent"
@@ -88,8 +89,9 @@ block:
     sleep(20)
     var sawError = false
     for _ in 0 ..< 1000:
-      if buf.bytesSent == buf.buffer1.len:
-        buf.bytesSent = 0
+      if entry.outgoingBuffers.peekFirst().bytesSent ==
+        entry.outgoingBuffers.peekFirst().buffer1.len:
+        entry.outgoingBuffers.peekFirst().bytesSent = 0
       let r = trySendHead(nil, writer, entry)
       if r == srError:
         sawError = true
