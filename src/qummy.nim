@@ -1472,6 +1472,12 @@ proc noteCloseQueued(
     dataEntry.closeDanceCounted = true
     inc server.closeDancesPending
 
+proc validCloseCode(code: int): bool {.inline, raises: [].} =
+  ## RFC 6455 7.4.1: status codes valid on the wire.
+  (code >= 1000 and code <= 1003) or
+    (code >= 1007 and code <= 1014) or
+    (code >= 3000 and code <= 4999)
+
 proc sendCloseFrame(
   server: Server,
   clientSocket: SocketHandle,
@@ -1613,9 +1619,22 @@ proc afterRecvWebSocket(
         # If we already queued a close, just close the connection
         if dataEntry.closeFrameQueuedAt > 0:
           return true # Close the connection
-        # Otherwise send a Close in response then close the connection
-        server.sendCloseFrame(clientSocket, dataEntry, true)
-        continue
+        # RFC 6455 5.5.1, 7.4.1, 8.1: validate Close payload length, wire
+        # status code, and UTF-8 reason text before replying and closing.
+        var replyCode = 0
+        if payloadLen == 1:
+          replyCode = 1002
+        elif payloadLen >= 2:
+          let code =
+            (message.data[0].uint8.int shl 8) or message.data[1].uint8.int
+          if not validCloseCode(code):
+            replyCode = 1002
+          elif payloadLen > 2 and not validUtf8(message.data[2 .. ^1]):
+            replyCode = 1007
+          else:
+            replyCode = code
+        server.sendCloseFrame(clientSocket, dataEntry, true, replyCode)
+        return false
 
       # Ping and Pong reach the handler as their own message. The library does
       # not answer a Ping on its own: the application sends the Pong (RFC 6455
