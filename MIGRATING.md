@@ -29,7 +29,7 @@ grep -rn "import mummy\|requires \"mummy\"" .
 
 ## One release at a time
 
-Nothing else in the API changed between 0.4.8 and 0.6.x beyond the items in
+Nothing else in the API changed between 0.4.8 and 0.7.x beyond the items in
 [CHANGELOG.md](CHANGELOG.md). If you were running a vendored 0.4.8 with the
 `copyMem` -> `moveMem` patches copied in by hand, delete the vendor directory
 and depend on a Qummy tag instead: Qummy carries those patches with a

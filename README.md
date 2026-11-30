@@ -10,7 +10,7 @@ server.
 ## Install
 
 ```sh
-nimble install "https://github.com/qouver/qummy@0.6.1"
+nimble install "https://github.com/qouver/qummy@0.7.0"
 ```
 
 ```nim
