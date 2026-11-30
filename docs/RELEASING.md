@@ -18,13 +18,14 @@ All true before the tag exists:
 
 ## API reference
 
-`gh-pages` holds the generated reference, not a hand-written copy. From a
-`gh-pages` worktree at the commit being tagged:
+`gh-pages` holds the generated reference, not a hand-written copy. It has no
+`src/`, so run the loop from the checkout being tagged and point `--outdir` at
+the `gh-pages` worktree:
 
 ```sh
 for m in src/qummy.nim src/qummy/routers.nim src/qummy/multipart.nim \
          src/qummy/fileloggers.nim src/qummy/common.nim src/qummy/internal.nim; do
-  nim doc --outdir:<worktree> --path:src --hints:off --warnings:off "$m"
+  nim doc --outdir:<gh-pages worktree> --path:src --hints:off --warnings:off "$m"
 done
 ```
 
