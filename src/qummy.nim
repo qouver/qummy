@@ -162,6 +162,9 @@ type
     draining: bool # Select loop only
     drainDeadlineAt: float64 # epochTime(), valid while draining
     listenerClosed: bool # The listening socket is already gone
+    # Connections whose previous response was just queued while more complete
+    # requests were already in their receive buffer. Select loop only.
+    pipelinedPending: seq[SocketHandle]
     rand: Rand
     workerThreads: seq[Thread[Server]]
     serving: Atomic[bool]
@@ -284,11 +287,19 @@ type
       requestCounter: int # Incoming request incs, outgoing response decs
       lastActivityAt: int64 # Monotonic ticks of the last recv or send
 
+  ParseResult = enum
+    ## What `parseRequests` did with the bytes in `recvBuf`. `afterRecvHttp`
+    ## loops only on `prDispatched`: a request that is complete is answered by
+    ## a worker and the next one in the same buffer is parsed now.
+    prDispatched
+    prWaitForData ## Nothing complete: wait for the next Read
+    prClose ## The parser refused this connection; close it
+    prRejected ## A 400 is queued and the connection closes after it is sent
+
   IncomingRequestState = object
     headersParsed: bool
     chunked: bool
     inTrailer: bool
-    loggedUnexpectedData: bool
     contentLength: int
     httpVersion: HttpVersion
     httpMethod: string
@@ -1533,8 +1544,6 @@ proc popRequest(
   result.body.setLen(dataEntry.requestState.contentLength)
   dataEntry.requestState = IncomingRequestState()
   inc dataEntry.requestCounter
-  if dataEntry.bytesReceived > 0:
-    server.log(DebugLevel, "Receive buffer not empty after request")
 
 proc dispatch(
   server: Server,
@@ -1556,26 +1565,20 @@ proc dispatch(
   `=destroy`(request[])
   deallocShared(request)
 
-proc afterRecvHttp(
+proc parseRequests(
   server: Server,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
-): bool {.raises: [].} =
+): ParseResult {.raises: [].} =
+  ## Parses at most one request out of `recvBuf` and dispatches it when it is
+  ## complete. `afterRecvHttp` calls this again while it returns
+  ## `prDispatched`, so bytes that arrived in one Read and carry several
+  ## requests are answered in the same pass.
   if dataEntry.httpRejected:
     # The 400 is queued; anything else this client sends is dropped until the
     # response is sent and the connection is closed.
     dataEntry.bytesReceived = 0
-    return false
-
-  # We do not expect pipelined requests so log if any new data is received
-  # while a request is outstanding
-  if dataEntry.requestCounter > 0 and
-    not dataEntry.requestState.loggedUnexpectedData:
-    server.log(
-      DebugLevel,
-      "Received data before the previous request has been responded to"
-    )
-    dataEntry.requestState.loggedUnexpectedData = true
+    return prWaitForData
 
   # Have we completed parsing the headers?
   if not dataEntry.requestState.headersParsed:
@@ -1588,8 +1591,8 @@ proc afterRecvHttp(
     if headersEnd < 0: # Headers end not found
       if dataEntry.bytesReceived > server.maxHeadersLen:
         server.log(DebugLevel, "Dropped connection, headers too long")
-        return true # Headers too long or malformed, close the connection
-      return false # Try again after receiving more bytes
+        return prClose # Headers too long or malformed, close the connection
+      return prWaitForData # Try again after receiving more bytes
 
     # We have the headers, now to parse them (avoiding excess allocations)
 
@@ -1610,7 +1613,8 @@ proc afterRecvHttp(
         # the message or replace the fold with SP. A parser that trims instead
         # invents a field of its own, which is neither.
         server.log(DebugLevel, "Dropped connection, obs-fold in headers")
-        return server.rejectHttp(clientSocket, dataEntry, 400)
+        discard server.rejectHttp(clientSocket, dataEntry, 400)
+        return prRejected
       while lineLen > 0 and dataEntry.recvBuf[lineStart] in whitespace:
         inc lineStart
         dec lineLen
@@ -1625,7 +1629,7 @@ proc afterRecvHttp(
           lineStart + lineLen - 1
         )
         if space1 == -1:
-          return true # Invalid request line, close the connection
+          return prClose # Invalid request line, close the connection
         dataEntry.requestState.httpMethod = dataEntry.recvBuf[lineStart ..< space1]
         let
           remainingLen = lineLen - (space1 + 1 - lineStart)
@@ -1635,7 +1639,7 @@ proc afterRecvHttp(
             space1 + 1 + remainingLen - 1
           )
         if space2 == -1:
-          return true # Invalid request line, close the connection
+          return prClose # Invalid request line, close the connection
         dataEntry.requestState.uri = dataEntry.recvBuf[space1 + 1 ..< space2]
         try:
           var url = parseUrl(dataEntry.requestState.uri)
@@ -1647,16 +1651,16 @@ proc afterRecvHttp(
             "Dropped connection, invalid request URI: " &
             dataEntry.requestState.uri
           )
-          return true # Invalid request URI, close the connection
+          return prClose # Invalid request URI, close the connection
         if dataEntry.recvBuf.find(
           ' ',
           space2 + 1,
           lineStart + lineLen - 1
         ) != -1:
-          return true # Invalid request line, close the connection
+          return prClose # Invalid request line, close the connection
         let httpVersionLen = lineLen - (space2 + 1 - lineStart)
         if httpVersionLen != 8:
-          return true # Invalid request line, close the connection
+          return prClose # Invalid request line, close the connection
         {.gcsafe.}:
           if equalMem(
             dataEntry.recvBuf[space2 + 1].addr,
@@ -1671,7 +1675,7 @@ proc afterRecvHttp(
           ):
             dataEntry.requestState.httpVersion = Http10
           else:
-            return true # Unsupported HTTP version, close the connection
+            return prClose # Unsupported HTTP version, close the connection
       else: # This is a header
         let splitAt = dataEntry.recvBuf.find(
           ':',
@@ -1695,7 +1699,8 @@ proc afterRecvHttp(
                 break
           if not nameOk:
             server.log(DebugLevel, "Dropped connection, invalid field name")
-            return server.rejectHttp(clientSocket, dataEntry, 400)
+            discard server.rejectHttp(clientSocket, dataEntry, 400)
+            return prRejected
 
           var
             leftStart = lineStart
@@ -1727,7 +1732,8 @@ proc afterRecvHttp(
                 DebugLevel,
                 "Dropped connection, control character in header value"
               )
-              return server.rejectHttp(clientSocket, dataEntry, 400)
+              discard server.rejectHttp(clientSocket, dataEntry, 400)
+              return prRejected
 
           dataEntry.requestState.headers.add((
             dataEntry.recvBuf[leftStart ..< leftStart + leftLen],
@@ -1748,16 +1754,16 @@ proc afterRecvHttp(
       elif cmpIgnoreCase(k, "Content-Length") == 0:
         if foundContentLength:
           # This is a second Content-Length header, not valid
-          return true # Close the connection
+          return prClose # Close the connection
         foundContentLength = true
         try:
           dataEntry.requestState.contentLength = strictParseInt(v)
         except Exception as e:
-          return true # Parsing Content-Length failed, close the connection
+          return prClose # Parsing Content-Length failed, close the connection
       elif cmpIgnoreCase(k, "Transfer-Encoding") == 0:
         if foundTransferEncoding:
           # This is a second Transfer-Encoding header, not valid
-          return true # Close the connection
+          return prClose # Close the connection
         foundTransferEncoding = true
         if not transferEncodingIsChunkedOnly(v):
           # RFC 9112 6.1: reading a coding we do not decode as identity framing
@@ -1766,27 +1772,30 @@ proc afterRecvHttp(
             DebugLevel,
             "Dropped connection, unsupported Transfer-Encoding: ", v
           )
-          return server.rejectHttp(clientSocket, dataEntry, 400)
+          discard server.rejectHttp(clientSocket, dataEntry, 400)
+          return prRejected
         dataEntry.requestState.chunked = true
 
     if foundContentLength and foundTransferEncoding:
       # Found both Transfer-Encoding and Content-Length headers
-      return true # Close the connection
+      return prClose # Close the connection
 
     if dataEntry.requestState.httpVersion == Http11 and hostCount != 1:
       # RFC 9112 3.2: an HTTP/1.1 request has exactly one Host
       server.log(DebugLevel, "Dropped connection, Host count is ", $hostCount)
-      return server.rejectHttp(clientSocket, dataEntry, 400)
+      discard server.rejectHttp(clientSocket, dataEntry, 400)
+      return prRejected
 
     if hostCount == 1 and not validHost(hostValue):
       # RFC 9112 3.2: Host is uri-host[:port] (RFC 3986 3.2.2). An empty value
       # is a legal empty reg-name to RFC 9110 4.2.3, but there is nothing to
       # route on, so it is refused here on purpose.
       server.log(DebugLevel, "Dropped connection, malformed Host: ", hostValue)
-      return server.rejectHttp(clientSocket, dataEntry, 400)
+      discard server.rejectHttp(clientSocket, dataEntry, 400)
+      return prRejected
 
     if dataEntry.requestState.contentLength < 0:
-      return true # Invalid Content-Length, close the connection
+      return prClose # Invalid Content-Length, close the connection
 
     # Remove the headers from the receive buffer
     # We do this so we can hopefully just move the receive buffer at the end
@@ -1823,7 +1832,7 @@ proc afterRecvHttp(
         # The trailer-section after the last-chunk is zero or more field lines
         # ended by an empty line, which ends the request body (RFC 9112 7.1.1)
         if dataEntry.bytesReceived < 2:
-          return false # Need to receive more bytes
+          return prWaitForData # Need to receive more bytes
         let trailerLineEnd = dataEntry.recvBuf.find(
           "\r\n",
           0,
@@ -1832,8 +1841,8 @@ proc afterRecvHttp(
         if trailerLineEnd < 0:
           if dataEntry.bytesReceived > server.maxHeadersLen:
             server.log(DebugLevel, "Dropped connection, trailer too long")
-            return true # Trailer-section too long, close the connection
-          return false # Try again after receiving more bytes
+            return prClose # Trailer-section too long, close the connection
+          return prWaitForData # Try again after receiving more bytes
 
         let
           consumed = trailerLineEnd + 2
@@ -1847,11 +1856,11 @@ proc afterRecvHttp(
 
         if trailerLineEnd == 0: # Empty line, the request is complete
           server.dispatch(clientSocket, dataEntry)
-          return false
+          return prDispatched
         continue
 
       if dataEntry.bytesReceived < 3:
-        return false # Need to receive more bytes
+        return prWaitForData # Need to receive more bytes
 
       # Look for the end of the chunk-size line. A chunk extension may follow
       # the size, separated by ';', and is skipped (RFC 9112 7.1.1)
@@ -1863,15 +1872,15 @@ proc afterRecvHttp(
       if chunkLenEnd < 0: # Chunk length end not found
         if dataEntry.bytesReceived > server.maxHeadersLen:
           server.log(DebugLevel, "Dropped connection, chunk size line too long")
-          return true # We should have found it, close the connection
-        return false # Try again after receiving more bytes
+          return prClose # We should have found it, close the connection
+        return prWaitForData # Try again after receiving more bytes
 
       # After we know we've seen the end of the chunk length, parse it
       var sizeEnd = dataEntry.recvBuf.find(';', 0, chunkLenEnd - 1)
       if sizeEnd < 0:
         sizeEnd = chunkLenEnd
       if sizeEnd == 0:
-        return true # No chunk size before the extension, close the connection
+        return prClose # No chunk size before the extension, close the connection
 
       # Leading zeros are legal in chunk-size (RFC 9112 7.1: 1*HEXDIG)
       var sizeStart = 0
@@ -1883,11 +1892,11 @@ proc afterRecvHttp(
         chunkLen =
           strictParseHex(dataEntry.recvBuf.toOpenArray(sizeStart, sizeEnd - 1))
       except Exception as e:
-        return true # Parsing chunk length failed, close the connection
+        return prClose # Parsing chunk length failed, close the connection
 
       if dataEntry.requestState.contentLength + chunkLen > server.maxBodyLen:
         server.log(DebugLevel, "Dropped connection, body too long")
-        return true # Body is too large, close the connection
+        return prClose # Body is too large, close the connection
 
       let chunkStart = chunkLenEnd + 2
       if chunkLen == 0: # A chunk of len 0 marks the end of the request body
@@ -1903,7 +1912,7 @@ proc afterRecvHttp(
         continue
 
       if dataEntry.bytesReceived < chunkStart + chunkLen + 2:
-        return false # Need to receive more bytes
+        return prWaitForData # Need to receive more bytes
 
       # Make room in the body buffer for this chunk
       let newContentLength = dataEntry.requestState.contentLength + chunkLen
@@ -1931,10 +1940,10 @@ proc afterRecvHttp(
   else:
     if dataEntry.requestState.contentLength > server.maxBodyLen:
       server.log(DebugLevel, "Dropped connection, body too long")
-      return true # Body is too large, close the connection
+      return prClose # Body is too large, close the connection
 
     if dataEntry.bytesReceived < dataEntry.requestState.contentLength:
-      return false # Need to receive more bytes
+      return prWaitForData # Need to receive more bytes
 
     # We have the entire request body
 
@@ -1965,6 +1974,28 @@ proc afterRecvHttp(
         dataEntry.bytesReceived = bytesRemaining
 
     server.dispatch(clientSocket, dataEntry)
+    return prDispatched
+
+const maxRequestsPerRecvEvent = 16
+  ## Upper bound on the pipelined requests the select loop parses in one pass
+  ## from bytes it has already received. The loop costs no syscall; the bound
+  ## only keeps one connection from holding the pass while a batch is served.
+
+proc afterRecvHttp(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+): bool {.raises: [].} =
+  ## Parses one request out of `recvBuf`. Bytes that arrived in the same Read
+  ## and carry more than one request are parsed from `drainPipelinedParse`,
+  ## called by the response-queue path once the previous response is queued:
+  ## one request per connection is in flight at a time, which is what keeps
+  ## the responses in the order the requests arrived (RFC 9112 9.3.2).
+  case server.parseRequests(clientSocket, dataEntry)
+  of prClose:
+    true
+  of prDispatched, prWaitForData, prRejected:
+    false
 
 proc afterRecv(
   server: Server,
@@ -2088,6 +2119,44 @@ proc writeQueuedNow(
     server.selector.updateHandle2(
       clientSocket, readableEvents(server, dataEntry) + {Write}
     )
+
+proc schedulePipelinedParse(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+) {.raises: [].} =
+  ## A response for this connection has just been queued, so the next request
+  ## already sitting in `recvBuf` can be parsed now. No Read event will report
+  ## those bytes: the kernel handed them over in an earlier `recv`, and the
+  ## socket has nothing left to wake the selector for. `drainPipelinedParse`
+  ## runs the parse after the ready sockets of the pass have had their turn.
+  if dataEntry.requestCounter == 0 and dataEntry.bytesReceived > 0 and
+    not dataEntry.httpRejected and not dataEntry.upgradedToWebSocket and
+    clientSocket notin server.pipelinedPending:
+    server.pipelinedPending.add clientSocket
+
+proc drainPipelinedParse(
+  server: Server,
+  needClosing: var HashSet[SocketHandle]
+) {.raises: [IOSelectorsException].} =
+  ## Parses requests that were already in `recvBuf` when their connection's
+  ## previous response got queued. Bounded by `maxRequestsPerRecvEvent` per
+  ## pass, and only one request per connection is in flight, so a pipelined
+  ## burst is answered one response cycle at a time, in the order the requests
+  ## arrived.
+  var parsed = 0
+  while server.pipelinedPending.len > 0 and parsed < maxRequestsPerRecvEvent:
+    inc parsed
+    let clientSocket = server.pipelinedPending[^1]
+    server.pipelinedPending.setLen(server.pipelinedPending.len - 1)
+    if clientSocket in needClosing or clientSocket notin server.selector:
+      continue
+    let dataEntry = server.selector.getData(clientSocket)
+    if dataEntry.upgradedToWebSocket or dataEntry.httpRejected or
+      dataEntry.requestCounter > 0 or dataEntry.bytesReceived == 0:
+      continue
+    if server.afterRecvHttp(clientSocket, dataEntry):
+      needClosing.incl(clientSocket)
 
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   withLock server.taskQueueLock:
@@ -2273,7 +2342,11 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
     encodedFrames.setLen(0)
 
     let readyCount = server.selector.selectInto(
-      if server.idleTimeout > 0 or server.headerTimeout > 0 or
+      if server.pipelinedPending.len > 0:
+        # A pipelined request is waiting to be parsed with bytes already in its
+        # buffer: there is no new event to wait for, so make this pass.
+        0
+      elif server.idleTimeout > 0 or server.headerTimeout > 0 or
         server.bodyTimeout > 0 or server.closeDancesPending > 0 or
         server.goneEventQueuesPending > 0 or server.draining or
         server.awaitingDispatchPending.load(moRelaxed) > 0:
@@ -2345,6 +2418,13 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
               encodedResponse.clientSocket, clientDataEntry
             ):
               needClosing.incl(encodedResponse.clientSocket)
+            else:
+              # The next pipelined request, if the buffer already holds a
+              # complete one, is parsed in this pass: no Read event is coming
+              # for bytes the kernel already handed over.
+              server.schedulePipelinedParse(
+                encodedResponse.clientSocket, clientDataEntry
+              )
           else:
             # Was this file descriptor reused for a different client?
             server.log(DebugLevel, "Dropped response to disconnected client")
@@ -2586,6 +2666,9 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         needsClosing = server.afterSend(clientSocket, dataEntry)
       if needsClosing:
         needClosing.incl(clientSocket)
+
+    if not server.draining:
+      server.drainPipelinedParse(needClosing)
 
     # Activity above has refreshed the stamps of sockets that did something, so
     # this only closes the ones that stayed silent past their deadline. The scan

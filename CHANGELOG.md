@@ -29,6 +29,17 @@ release.
 
 ### Fixed
 
+- Requests that arrive together are answered together. The parser used to stop
+  after dispatching the first request in the receive buffer, so two coalesced
+  GETs got one response and a GET behind a POST body waited for a byte the
+  client had already sent; a client that pipelines hung instead of being slow.
+  One request per connection is still in flight at a time, which is what keeps
+  the responses in request order (RFC 9112 9.3.2): the next buffered request is
+  parsed when the previous response is queued, at most 16 per select pass.
+  Every parser close path and both smuggling cases are unchanged, and
+  `tests/test_pipelined_parse.nim` pins two coalesced GETs, a POST with a
+  pipelined GET and 20 pipelined GETs across more than one pass.
+
 - `bench/run.sh` produces a table again on a tree where `tests/config.nims`
   defines `useMalloc`. The benchmark build opts out with `--undef:useMalloc`:
   httpbeast 0.4.1 SIGSEGVs at startup under that allocator, and the harness was
