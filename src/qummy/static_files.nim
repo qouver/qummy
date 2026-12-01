@@ -6,7 +6,7 @@
 ## after is a TOCTOU race a symlink swap wins; this direction closes it.
 
 import ./common, ./server_types, ./response_io, std/[
-  nativesockets, os, strutils, times, uri
+  os, strutils, times, uri
 ], webby/httpheaders
 export times
 
@@ -98,21 +98,23 @@ when defined(posix) and not defined(nimdoc):
     rootDir: string,
     relativePath: string,
     config: StaticDirConfig
-  ): tuple[fd: cint, size: int64, mtime: int64, canonical: string] {.raises: [].} =
+  ): tuple[fd: cint, size: int64, mtime: int64, canonical: string, fdExhausted: bool] {.
+    raises: [].} =
     ## Opens `relativePath` under `rootDir` and validates it on the descriptor.
     ## Returns `fd = -1` for anything that must not be served, including a
     ## directory without an index file, a non-regular file, and a path that
-    ## escapes the root.
+    ## escapes the root. Sets `fdExhausted = true` on `EMFILE`/`ENFILE`.
     result.fd = -1
     # realpath resolves symlinks in the root itself, so a root that *is* a
     # symlink still matches the descriptors under it.
     var rootBuffer = newString(maxResolvedPathLen)
     if realpath(rootDir.cstring, rootBuffer.cstring) == nil:
       return
-    rootBuffer.setLen(rootBuffer.find('\0'))
-    let root = rootBuffer
-    if root.len == 0:
+    let nulPos = rootBuffer.find('\0')
+    if nulPos <= 0:
       return
+    rootBuffer.setLen(nulPos)
+    let root = rootBuffer
     var canonicalRoot = root
     if canonicalRoot[^1] != DirSep:
       canonicalRoot.add DirSep
@@ -122,6 +124,9 @@ when defined(posix) and not defined(nimdoc):
       candidate.cstring, O_RDONLY or O_CLOEXEC or O_NONBLOCK, 0.Mode
     )
     if fd < 0:
+      let err = osLastError().cint
+      if err == EMFILE or err == ENFILE:
+        result.fdExhausted = true
       return
     var statBuf: Stat
     if fstat(fd, statBuf) < 0:
@@ -136,6 +141,9 @@ when defined(posix) and not defined(nimdoc):
         candidate.cstring, O_RDONLY or O_CLOEXEC or O_NONBLOCK, 0.Mode
       )
       if fd < 0:
+        let err = osLastError().cint
+        if err == EMFILE or err == ENFILE:
+          result.fdExhausted = true
         return
       if fstat(fd, statBuf) < 0:
         closeFd(fd)
@@ -165,12 +173,14 @@ proc utcZone(): Timezone {.inline.} =
 template gmtZone: Timezone = utcZone()
 
 proc httpDateOf(epochSeconds: int64): string {.raises: [], gcsafe.} =
-  ## Formats an `Last-Modified`/`If-Modified-Since` timestamp.
+  ## Formats an RFC 9110 IMF-fixdate `Last-Modified` timestamp.
   let t = fromUnix(epochSeconds).utc
   const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
     "Oct", "Nov", "Dec"]
-  result = days[t.weekday.ord] & ", " & $t.monthday.int & " " &
+  let md = t.monthday.int
+  result = days[(ord(t.weekday) + 1) mod 7] & ", " &
+    (if md < 10: "0" else: "") & $md & " " &
     months[t.month.ord - 1] & " " & $t.year & " " &
     (if t.hour < 10: "0" else: "") & $t.hour & ":" &
     (if t.minute < 10: "0" else: "") & $t.minute & ":" &
@@ -189,13 +199,21 @@ proc parseHttpDate(value: string): int64 {.raises: [].} =
 proc weakEtag(size, mtime: int64): string {.raises: [], gcsafe.} =
   ## A weak validator built from the size and mtime: cheap, and correct for a
   ## file that is replaced rather than edited in place.
-  "\"" & toHex(mtime, 16) & "-" & toHex(size, 16) & "\""
+  "W/\"" & toHex(mtime, 16) & "-" & toHex(size, 16) & "\""
 
 proc unquoteEtag(value: string): string {.raises: [], gcsafe.} =
   if value.startsWith("W/"):
     value[2 .. ^1]
   else:
     value
+
+proc matchesIfNoneMatch(headerValue, etag: string): bool {.raises: [], gcsafe.} =
+  let target = unquoteEtag(etag)
+  for part in headerValue.split(','):
+    let candidate = part.strip()
+    if candidate == "*" or (candidate.len > 0 and unquoteEtag(candidate) == target):
+      return true
+  false
 
 proc parseRange(
   header: string,
@@ -243,42 +261,32 @@ proc parseRange(
     return (416, 0'i64, 0'i64)
   result = (206, first, last)
 
-proc respondFile*(
-  request: Request,
-  filePath: string,
-  headers: sink HttpHeaders = emptyHttpHeaders(),
-  enableEtag = true,
-  enableRange = true
-) {.raises: [], gcsafe.} =
-  ## Serves one file. `filePath` is opened as given: callers that build it from
-  ## a request must go through `staticDirHandler` (or validate containment
-  ## themselves), because this proc has no root to compare against.
-  when defined(posix) and not defined(nimdoc):
-    var fd = posix.open(
-      filePath.cstring, O_RDONLY or O_CLOEXEC or O_NONBLOCK, 0.Mode
-    )
-    if fd < 0:
-      let err = osLastError()
-      if err.cint == EMFILE or err.cint == ENFILE:
-        # PERF-3: out of descriptors is the server's condition, not a 404.
-        headers["Retry-After"] = "1"
-        request.respond(503, headers)
-        return
-      request.respond(404)
-      return
-    var statBuf: Stat
-    if fstat(fd, statBuf) < 0 or not S_ISREG(statBuf.st_mode):
-      closeFd(fd)
-      request.respond(404)
-      return
-    let
-      size = statBuf.st_size.int64
-      mtime = statBuf.st_mtim.tv_sec.int64
+when defined(posix) and not defined(nimdoc):
+  proc respondFdExhausted(
+    request: Request,
+    headers: sink HttpHeaders = emptyHttpHeaders()
+  ) {.raises: [], gcsafe.} =
+    # PERF-3: out of descriptors is the server's condition, not a 404.
+    if request.server.overloadRetryAfter > 0:
+      headers["Retry-After"] = $request.server.overloadRetryAfter
+    request.respond(503, headers)
 
+  proc serveOpenedFile(
+    request: Request,
+    fd: cint,
+    size: int64,
+    mtime: int64,
+    filePathForMime: string,
+    headers: sink HttpHeaders,
+    defaultCacheControl: string,
+    enableEtag: bool,
+    enableRange: bool
+  ) {.raises: [], gcsafe.} =
     if headers["Content-Type"].len == 0:
-      headers["Content-Type"] = mimeTypeForExt(splitFile(filePath).ext.toLowerAscii)
-    if headers["Cache-Control"].len == 0:
-      headers["Cache-Control"] = "public, max-age=3600"
+      headers["Content-Type"] =
+        mimeTypeForExt(splitFile(filePathForMime).ext.toLowerAscii)
+    if headers["Cache-Control"].len == 0 and defaultCacheControl.len > 0:
+      headers["Cache-Control"] = defaultCacheControl
     headers["Accept-Ranges"] = if enableRange: "bytes" else: "none"
 
     var etag = ""
@@ -287,14 +295,15 @@ proc respondFile*(
       headers["ETag"] = etag
       headers["Last-Modified"] = httpDateOf(mtime)
 
-    # RFC 9110 13.1.2: If-None-Match takes precedence over If-Modified-Since.
+    # RFC 9110 13.1.2 / 13.1.3: If-None-Match takes precedence over
+    # If-Modified-Since; evaluate If-Modified-Since whenever If-None-Match is absent.
     let ifNoneMatch = request.headers["If-None-Match"]
     if etag.len > 0 and ifNoneMatch.len > 0 and
-      (ifNoneMatch == "*" or unquoteEtag(ifNoneMatch.strip()) == etag):
+      matchesIfNoneMatch(ifNoneMatch, etag):
       closeFd(fd)
       request.respond(304, headers)
       return
-    if etag.len == 0 and request.headers["If-Modified-Since"].len > 0:
+    if ifNoneMatch.len == 0 and request.headers["If-Modified-Since"].len > 0:
       let since = parseHttpDate(request.headers["If-Modified-Since"])
       if since >= 0 and mtime <= since:
         closeFd(fd)
@@ -307,14 +316,17 @@ proc respondFile*(
       last = size - 1
     let rangeHeader = request.headers["Range"]
     if enableRange and rangeHeader.len > 0:
-      # RFC 9110 13.1.5: If-Range pins the range to the version the client
-      # has. A weak ETag never matches, so the range is dropped.
-      let ifRange = request.headers["If-Range"]
+      # RFC 9110 13.1.5: If-Range uses strong comparison for entity-tags; a
+      # weak ETag never matches, so the range is dropped.
+      let ifRange = request.headers["If-Range"].strip()
       let useRange =
         if ifRange.len == 0: true
         elif ifRange.startsWith("W/"): false
-        elif ifRange.startsWith("\""): etag.len > 0 and ifRange == etag
-        else: parseHttpDate(ifRange) == mtime
+        elif ifRange.startsWith("\""):
+          etag.len > 0 and not etag.startsWith("W/") and ifRange == etag
+        else:
+          let parsedDate = parseHttpDate(ifRange)
+          parsedDate >= 0 and parsedDate == mtime
       if useRange:
         let parsed = parseRange(rangeHeader, size)
         status = parsed.status
@@ -341,6 +353,37 @@ proc respondFile*(
       return
 
     request.respondFileFd(status, headers, fd, first, bodyLength)
+
+proc respondFile*(
+  request: Request,
+  filePath: string,
+  headers: sink HttpHeaders = emptyHttpHeaders(),
+  enableEtag = true,
+  enableRange = true
+) {.raises: [], gcsafe.} =
+  ## Serves one file. `filePath` is opened as given: callers that build it from
+  ## a request must go through `staticDirHandler` (or validate containment
+  ## themselves), because this proc has no root to compare against.
+  when defined(posix) and not defined(nimdoc):
+    let fd = posix.open(
+      filePath.cstring, O_RDONLY or O_CLOEXEC or O_NONBLOCK, 0.Mode
+    )
+    if fd < 0:
+      let err = osLastError()
+      if err.cint == EMFILE or err.cint == ENFILE:
+        request.respondFdExhausted(headers)
+        return
+      request.respond(404)
+      return
+    var statBuf: Stat
+    if fstat(fd, statBuf) < 0 or not S_ISREG(statBuf.st_mode):
+      closeFd(fd)
+      request.respond(404)
+      return
+    request.serveOpenedFile(
+      fd, statBuf.st_size.int64, statBuf.st_mtim.tv_sec.int64,
+      filePath, headers, "public, max-age=3600", enableEtag, enableRange
+    )
   else:
     # Windows has no sendfile path here; read the file and answer normally.
     try:
@@ -374,11 +417,14 @@ proc staticDirHandler*(
           urlPrefix
     result = proc(request: Request) {.gcsafe.} =
       if request.httpMethod notin ["GET", "HEAD"]:
-        request.respond(405)
+        var allowHeaders: HttpHeaders
+        allowHeaders["Allow"] = "GET, HEAD"
+        request.respond(405, allowHeaders)
         return
       var path = request.path
       if prefix.len > 1:
-        if not path.startsWith(prefix):
+        if not path.startsWith(prefix) or
+          (path.len > prefix.len and path[prefix.len] != '/'):
           request.respond(404)
           return
         path = path[prefix.len .. ^1]
@@ -389,7 +435,7 @@ proc staticDirHandler*(
       # descriptor path is what gets validated below.
       var decoded: string
       try:
-        decoded = decodeUrl(path)
+        decoded = decodeUrl(path, decodePlus = false)
       except ValueError:
         request.respond(400)
         return
@@ -409,50 +455,17 @@ proc staticDirHandler*(
           segment != "..":
           request.respond(404)
           return
-      let resolved = resolveStaticFile(root, if relative.len > 0: relative else: ".", cfg)
+      let resolved = resolveStaticFile(
+        root, if relative.len > 0: relative else: ".", cfg
+      )
       if resolved.fd < 0:
-        request.respond(404)
+        if resolved.fdExhausted:
+          request.respondFdExhausted()
+        else:
+          request.respond(404)
         return
       var headers: HttpHeaders
-      headers["Content-Type"] =
-        mimeTypeForExt(splitFile(resolved.canonical).ext.toLowerAscii)
-      headers["Cache-Control"] = cfg.cacheControl
-      headers["Accept-Ranges"] = if cfg.enableRange: "bytes" else: "none"
-      if cfg.enableEtag:
-        let etag = weakEtag(resolved.size, resolved.mtime)
-        headers["ETag"] = etag
-        headers["Last-Modified"] = httpDateOf(resolved.mtime)
-        let ifNoneMatch = request.headers["If-None-Match"]
-        if ifNoneMatch.len > 0 and
-          (ifNoneMatch == "*" or unquoteEtag(ifNoneMatch.strip()) == etag):
-          closeFd(resolved.fd)
-          request.respond(304, headers)
-          return
-
-      var
-        status = 200
-        first = 0'i64
-        last = resolved.size - 1
-      let rangeHeader = request.headers["Range"]
-      if cfg.enableRange and rangeHeader.len > 0:
-        let parsed = parseRange(rangeHeader, resolved.size)
-        status = parsed.status
-        first = parsed.first
-        last = parsed.last
-        if status == 416:
-          headers["Content-Range"] = "bytes */" & $resolved.size
-          headers["Content-Length"] = "0"
-          closeFd(resolved.fd)
-          request.respond(416, headers)
-          return
-        if status == 206:
-          headers["Content-Range"] =
-            "bytes " & $first & "-" & $last & "/" & $resolved.size
-      let bodyLength =
-        if resolved.size == 0: 0'i64 else: last - first + 1
-      headers["Content-Length"] = $bodyLength
-      if request.httpMethod == "HEAD" or bodyLength == 0:
-        closeFd(resolved.fd)
-        request.respondFileFd(status, headers, -1, 0, 0)
-        return
-      request.respondFileFd(status, headers, resolved.fd, first, bodyLength)
+      request.serveOpenedFile(
+        resolved.fd, resolved.size, resolved.mtime, resolved.canonical,
+        headers, cfg.cacheControl, cfg.enableEtag, cfg.enableRange
+      )

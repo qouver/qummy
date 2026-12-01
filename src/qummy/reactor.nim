@@ -596,7 +596,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
         0
       elif server.idleTimeout > 0 or server.headerTimeout > 0 or
         server.bodyTimeout > 0 or server.writeTimeout > 0 or
-        server.websocketIdleTimeout > 0 or
+        server.fileTransferTimeout > 0 or server.websocketIdleTimeout > 0 or
         reactor.closeDancesPending > 0 or
         reactor.goneEventQueuesPending > 0 or reactor.draining or
         server.awaitingDispatchPending.load(moRelaxed) > 0:
