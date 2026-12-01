@@ -245,12 +245,6 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
   var i: int
   while true:
     # Decodes one entry per iteration
-    if result.len >= defaultMaxParts:
-      raise newException(
-        BadRequestError,
-        "Multipart body has more than " & $defaultMaxParts & " parts"
-      )
-    var entry: MultipartEntry
 
     # Ensure we have room for a boundary line
     if i + realBoundary.len + 2 > request.body.len:
@@ -285,7 +279,15 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
     if request.body[i] != '\r' or request.body[i + 1] != '\n':
       raiseInvalidBody("boundary line does not end with \\r\\n")
 
+    if result.len >= defaultMaxParts:
+      raise newException(
+        BadRequestError,
+        "Multipart body has more than " & $defaultMaxParts & " parts"
+      )
+
     i += 2
+
+    var entry: MultipartEntry
 
     block: # Entry headers
       var headerBytes = 0

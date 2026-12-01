@@ -52,6 +52,19 @@ proc requesterProc() =
     doAssert "Connection: close" in response, repr(response)
     echo "  an 8192-character boundary: 400, Connection: close"
   block:
+    # Exact part limit (256 parts) succeeds, matching MultipartStreamParser.
+    let response = exchange(port, request("B", safeBody("B", 256)))
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    let names = bodyOf(response).split(',')
+    doAssert names.len == 256 and names[0] == "p0" and names[^1] == "p255", repr(response)
+    echo "  256 parts: 200, all parts intact"
+  block:
+    # One over the part limit (257 parts) raises BadRequestError -> 400.
+    let response = exchange(port, request("B", safeBody("B", 257)))
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    doAssert "Connection: close" in response, repr(response)
+    echo "  257 parts: 400, Connection: close"
+  block:
     # A form has a handful of parts. A thousand is a body built to make the
     # decoder walk every one of them.
     let response = exchange(port, request("B", safeBody("B", 1000)))
