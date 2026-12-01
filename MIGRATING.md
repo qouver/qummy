@@ -74,10 +74,11 @@ responses now include the RFC 9110 §15.5.6 `Allow` header, and custom
 that compiles against 0.8.0 compiles unchanged. The things worth knowing about:
 
 - **New config fields.** `serverConfig(...)` gained `trustedProxies`,
-  `maxConnectionsPerPeer`, and `overloadRetryAfter`. Their defaults keep the
-  0.8.0 behaviour: no proxy is trusted, there is no per-peer cap, and `503`s do
-  carry the new `Retry-After: 1`. Set `overloadRetryAfter = 0` to keep the old
-  header-less `503`.
+  `maxConnectionsPerPeer`, `overloadRetryAfter`, and `fileTransferTimeout`.
+  Their defaults keep the 0.8.0 behaviour: no proxy is trusted, there is no
+  per-peer cap, `fileTransferTimeout` defaults to `300.0` seconds for
+  `sendfile` transfers, and `503`s do carry the new `Retry-After: 1`. Set
+  `overloadRetryAfter = 0` to keep the old header-less `503`.
 - **`retainedEventBytes` is still a `proc` with the same signature** and now
   reads an atomic. Nothing to change.
 - **`respond()` gained no new required arguments.** Headers added through
@@ -98,7 +99,7 @@ vendored 0.4.8 with the `copyMem` -> `moveMem` patches copied in by hand, delete
 the vendor directory and install the package through Nimble:
 
 ```sh
-nimble install qummy@0.8.0
+nimble install qummy@0.9.0
 ```
 
 Qummy carries those patches with regression and mutation gates that upstream's
