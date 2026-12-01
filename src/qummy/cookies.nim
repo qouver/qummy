@@ -46,6 +46,15 @@ proc validCookieValue(value: string): bool {.raises: [].} =
       return false
   true
 
+proc validCookieAttrValue(value: string): bool {.raises: [].} =
+  ## Rejects CTLs (`< 0x20`, `0x7F`) and `;` so Path/Domain cannot inject
+  ## extra attributes or split the `Set-Cookie` header line.
+  for c in value:
+    let o = ord(c)
+    if o < 0x20 or o == 0x7F or c == ';':
+      return false
+  true
+
 proc parseCookies*(cookieHeader: string): seq[(string, string)] {.raises: [], gcsafe.} =
   ## Parses a `Cookie` header into name-value pairs. RFC 6265 5.2 is written to
   ## find the cookies a user agent should send, not to judge the sender, so a
@@ -96,6 +105,16 @@ proc formatSetCookie*(cookie: Cookie): string {.raises: [ValueError], gcsafe.} =
     raise newException(
       ValueError,
       "Cookie value contains a character outside RFC 6265 cookie-octet"
+    )
+  if not validCookieAttrValue(cookie.path):
+    raise newException(
+      ValueError,
+      "Cookie path contains a control character or ';'"
+    )
+  if not validCookieAttrValue(cookie.domain):
+    raise newException(
+      ValueError,
+      "Cookie domain contains a control character or ';'"
     )
   if cookie.sameSite == ssNone and not cookie.secure:
     # RFC 6265bis 4.1.2.7: browsers reject SameSite=None without Secure.
@@ -168,10 +187,14 @@ proc deleteCookie*(
   headers: var HttpHeaders,
   name: string,
   path = "/",
-  domain = ""
+  domain = "",
+  secure = false
 ) {.raises: [ValueError], gcsafe.} =
   ## Expires a cookie immediately: `Max-Age=0` plus the epoch `Expires` from
-  ## RFC 6265 5.3.
+  ## RFC 6265 5.3. Automatically enables `Secure` for `__Host-` and `__Secure-`
+  ## cookie prefixes so deleting them satisfies RFC 6265bis.
+  let needsSecure =
+    secure or name.startsWith("__Host-") or name.startsWith("__Secure-")
   headers.setCookie(Cookie(
     name: name,
     value: "",
@@ -179,6 +202,6 @@ proc deleteCookie*(
     domain: domain,
     maxAge: 0,
     httpOnly: true,
-    secure: false,
+    secure: needsSecure,
     sameSite: ssLax
   ))

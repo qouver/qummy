@@ -69,6 +69,23 @@ block headerInjectionIsRejected:
   raisesValueError(proc() = discard formatSetCookie(newCookie("", "1")))
   raisesValueError(proc() = discard formatSetCookie(newCookie("a", "v\nlue")))
   raisesValueError(proc() = discard formatSetCookie(newCookie("a", "va\x00lue")))
+  # Path and Domain must reject CTLs (< 0x20, 0x7F) and ';'.
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("a", "1", path = "/\r\nSet-Cookie: evil=1")))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("a", "1", path = "/; Secure")))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("a", "1", path = "/\x7f")))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("a", "1", path = "/\x00")))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("a", "1", domain = "example.test\r\nX-Inject: 1")))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("a", "1", domain = "example.test; HttpOnly")))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("a", "1", domain = "example.test\x7f")))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("a", "1", domain = "example.test\t")))
 
 block repeatedSetCookieIsSeparateLinesAndParsesBack:
   var headers: HttpHeaders
@@ -90,6 +107,33 @@ block deleteCookieExpiresImmediately:
   headers.deleteCookie("session")
   doAssert headers["Set-Cookie"].contains("Max-Age=0")
   doAssert headers["Set-Cookie"].contains("Expires=Thu, 01 Jan 1970")
+  doAssert not headers["Set-Cookie"].contains("; Secure")
+
+  var secureHeaders: HttpHeaders
+  secureHeaders.deleteCookie("session", secure = true)
+  doAssert secureHeaders["Set-Cookie"].contains("; Secure")
+
+  # __Host- and __Secure- prefixes automatically get Secure so deletion works.
+  var hostHeaders: HttpHeaders
+  hostHeaders.deleteCookie("__Host-session")
+  doAssert hostHeaders["Set-Cookie"].startsWith("__Host-session=; Path=/")
+  doAssert hostHeaders["Set-Cookie"].contains("; Secure")
+  doAssert hostHeaders["Set-Cookie"].contains("Max-Age=0")
+
+  var prefixedSecure: HttpHeaders
+  prefixedSecure.deleteCookie("__Secure-token", path = "/app")
+  doAssert prefixedSecure["Set-Cookie"].startsWith("__Secure-token=; Path=/app")
+  doAssert prefixedSecure["Set-Cookie"].contains("; Secure")
+
+  # __Host- still rejects non-root path or Domain.
+  raisesValueError(proc() =
+    var bad: HttpHeaders
+    bad.deleteCookie("__Host-session", domain = "example.test")
+  )
+  raisesValueError(proc() =
+    var bad: HttpHeaders
+    bad.deleteCookie("__Host-session", path = "/sub")
+  )
 
 const port = Port(8143)
 
