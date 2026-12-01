@@ -47,22 +47,21 @@ proc enqueueResponse*(
   if shouldTrigger:
     reactor.server.trigger(reactor.responseQueued)
 
-when not defined(linux) or defined(nimdoc):
-  proc enqueueIncoming*(
-    reactor: Reactor,
-    clientSocket: SocketHandle,
-    remoteAddress: sink string
-  ) {.inline, raises: [], gcsafe.} =
-    var shouldTrigger = false
-    withLock reactor.incomingLock:
-      reactor.incomingQueue.add((clientSocket, move remoteAddress))
-      reactor.incomingQueueNonEmpty.store(true, moSequentiallyConsistent)
-      if reactor.ioInSelect.load(moSequentiallyConsistent) and
-        not reactor.incomingEventArmed:
-        reactor.incomingEventArmed = true
-        shouldTrigger = true
-    if shouldTrigger:
-      reactor.server.trigger(reactor.incomingEvent)
+proc enqueueIncoming*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  remoteAddress: sink string
+) {.inline, raises: [], gcsafe.} =
+  var shouldTrigger = false
+  withLock reactor.incomingLock:
+    reactor.incomingQueue.add((clientSocket, move remoteAddress))
+    reactor.incomingQueueNonEmpty.store(true, moSequentiallyConsistent)
+    if reactor.ioInSelect.load(moSequentiallyConsistent) and
+      not reactor.incomingEventArmed:
+      reactor.incomingEventArmed = true
+      shouldTrigger = true
+  if shouldTrigger:
+    reactor.server.trigger(reactor.incomingEvent)
 
 proc closeFrame*(
   clientSocket: SocketHandle,

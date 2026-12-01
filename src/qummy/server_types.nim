@@ -6,9 +6,6 @@ import common, std/[
   sets, tables
 ], webby/[httpheaders, queryparams]
 
-when defined(posix) and not defined(nimdoc):
-  import std/posix
-
 const
   listenBacklogLen* =
     when defined(posix): 4096'i32
@@ -285,7 +282,7 @@ type
     ioRequestPool*: seq[Request] # IO-thread-local batch cache refilled from requestPool
     selector*: Selector[DataEntry]
     responseQueued*, sendQueued*, shutdown*: SelectEvent
-    incomingEvent*: SelectEvent # Non-nil on non-Linux secondary reactors (id > 0)
+    incomingEvent*: SelectEvent # Non-nil on secondary reactors (id > 0)
     clientSockets*: HashSet[SocketHandle]
     locksInitialized*: bool
     responseQueue*: seq[OutgoingBuffer]
@@ -334,8 +331,8 @@ type
       ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).
     closeReasonsPrinted*: bool
     unixSocketPath*: string # Empty unless `serveUnix` bound this server
-    unixSocketDev*: Dev
-    unixSocketIno*: Ino
+    unixSocketDev*: uint64
+    unixSocketIno*: uint64
     unixSocketOwned*: bool
     unixListener*: bool # Accepts on AF_UNIX: no TCP options, peer is "unix"
     trustedCidrs*: seq[CidrBlock]

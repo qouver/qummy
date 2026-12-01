@@ -4,19 +4,13 @@ import common, server_types, std/[nativesockets, os]
 
 when defined(posix) and not defined(nimdoc):
   import std/posix
-
-when defined(linux) and not defined(nimdoc):
-  import std/posix
-  when not declared(SO_REUSEPORT):
+  when defined(linux) and not declared(SO_REUSEPORT):
     let SO_REUSEPORT
       {.importc: "SO_REUSEPORT", header: "<sys/socket.h>".}: cint
 elif defined(windows):
   from std/winlean import TCP_NODELAY
 elif defined(posix):
-  when defined(macosx) and not defined(nimdoc):
-    from std/posix import TCP_NODELAY, SO_NOSIGPIPE, IPPROTO_IPV6, IPV6_V6ONLY
-  else:
-    from std/posix import TCP_NODELAY, IPPROTO_IPV6, IPV6_V6ONLY
+  from std/posix import TCP_NODELAY
 
 proc setNoDelay*(
   server: Server,
@@ -40,10 +34,10 @@ proc setNoSigPipe*(
     try:
       socket.setSockOptInt(SOL_SOCKET, SO_NOSIGPIPE, 1)
     except Exception as e:
-      server.log(
-        ErrorLevel,
-        "Error setting SO_NOSIGPIPE: ", e.msg
-      )
+      let level =
+        if osLastError().cint == EINVAL: DebugLevel
+        else: ErrorLevel
+      server.log(level, "Error setting SO_NOSIGPIPE: ", e.msg)
 
 proc listenerBindTarget*(
   address: string
@@ -92,10 +86,10 @@ proc createUnixListenerSocket*(
       if probe == osInvalidSocket:
         raise newException(QummyError, "Unable to create a probe socket")
       try:
-        probe.setBlocking(false)
-      except OSError:
-        raise newException(QummyError, "Unable to make the probe socket non-blocking")
-      try:
+        try:
+          probe.setBlocking(false)
+        except OSError:
+          raise newException(QummyError, "Unable to make the probe socket non-blocking")
         var address: Sockaddr_un
         try:
           address = makeUnixAddr(socketPath)
@@ -145,6 +139,7 @@ proc createUnixListenerSocket*(
       raise newException(
         QummyError, "Unable to create a Unix socket: " & osErrorMsg(osLastError())
       )
+    var bound = false
     try:
       var address: Sockaddr_un
       try:
@@ -158,6 +153,7 @@ proc createUnixListenerSocket*(
           QummyError, "Unable to bind " & socketPath & ": " &
           osErrorMsg(osLastError())
         )
+      bound = true
       if chmod(socketPath.cstring, permissions.Mode) != 0:
         raise newException(
           QummyError, "Unable to chmod " & socketPath & ": " &
@@ -168,19 +164,23 @@ proc createUnixListenerSocket*(
           QummyError, "Unable to listen on " & socketPath & ": " &
           osErrorMsg(osLastError())
         )
-    except QummyError:
+    except QummyError as e:
       result.close()
       result = osInvalidSocket
-      raise
+      if bound:
+        discard unlink(socketPath.cstring) # Remove newly bound socket on setup failure
+      raise e
     except OSError as e:
       result.close()
       result = osInvalidSocket
+      if bound:
+        discard unlink(socketPath.cstring) # Remove newly bound socket on setup failure
       raise newException(QummyError, "Unix listener setup failed: " & e.msg)
 
 proc unlinkUnixSocketIfOwned*(
   socketPath: string,
-  dev: Dev,
-  ino: Ino
+  dev: uint64,
+  ino: uint64
 ) {.raises: [].} =
   ## Removes the socket file only while it is still the one this server bound:
   ## a `(st_dev, st_ino)` mismatch means another server replaced it, and its
@@ -188,7 +188,7 @@ proc unlinkUnixSocketIfOwned*(
   when defined(posix) and not defined(nimdoc):
     var current: Stat
     if lstat(socketPath.cstring, current) == 0 and
-      current.st_dev == dev and current.st_ino == ino:
+      current.st_dev.uint64 == dev and current.st_ino.uint64 == ino:
       discard unlink(socketPath.cstring) # A failed unlink leaves the file, nothing to report
 
 proc createListenerSocket*(

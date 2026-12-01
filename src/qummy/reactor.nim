@@ -798,13 +798,13 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
                       addrLen.addr
                     )
                 let sockAddrStr =
-                  if socket != osInvalidSocket:
+                  if socket == osInvalidSocket: ""
+                  elif server.unixListener: "unix"
+                  else:
                     try:
                       getAddrString(cast[ptr SockAddr](sockAddr.addr))
                     except Exception:
                       ""
-                  else:
-                    ""
                 (socket, sockAddrStr)
               else:
                 reactor.socket.accept()
@@ -833,10 +833,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
               when declared(setInheritable):
                 discard setInheritable(clientSocket, false)
               clientSocket.setBlocking(false)
-            if not server.unixListener:
-              # An AF_UNIX peer has no TCP stack: TCP_NODELAY and SO_NOSIGPIPE
-              # both fail with EINVAL/ENOTSUP and would log per connection.
-              server.setNoSigPipe(clientSocket)
+            server.setNoSigPipe(clientSocket)
 
             if not server.tryAcquireConnectionSlot():
               # Past the global cap: register the socket on this reactor only
@@ -879,29 +876,28 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
             if server.tcpNoDelay and not server.unixListener:
               server.setNoDelay(clientSocket)
 
-            when defined(linux) and not defined(nimdoc):
+            let useLocalAccept =
+              when defined(linux) and not defined(nimdoc):
+                not server.unixListener or server.ioThreads == 1
+              else:
+                server.ioThreads == 1
+            if useLocalAccept:
               discard reactor.registerAcceptedClient(
                 clientSocket, remoteAddress, countedInActive = true,
                 countedInPeerTable = true
               )
             else:
-              if server.ioThreads == 1:
+              let targetIdx = reactor.rrNextReactor mod server.ioThreads
+              inc reactor.rrNextReactor
+              if targetIdx == 0:
                 discard reactor.registerAcceptedClient(
                   clientSocket, remoteAddress, countedInActive = true,
                   countedInPeerTable = true
                 )
               else:
-                let targetIdx = reactor.rrNextReactor mod server.ioThreads
-                inc reactor.rrNextReactor
-                if targetIdx == 0:
-                  discard reactor.registerAcceptedClient(
-                    clientSocket, remoteAddress, countedInActive = true,
-                    countedInPeerTable = true
-                  )
-                else:
-                  server.reactors[targetIdx].enqueueIncoming(
-                    clientSocket, remoteAddress
-                  )
+                server.reactors[targetIdx].enqueueIncoming(
+                  clientSocket, remoteAddress
+                )
       else: # Client socket
         if readyKey.fd.SocketHandle in needClosing:
           # A same-pass write earlier in this loop already decided this
@@ -1145,12 +1141,11 @@ proc initReactor*(
   shutdownData.event = result.shutdown
   result.selector.registerEvent(result.shutdown, shutdownData)
 
-  when not defined(linux) or defined(nimdoc):
-    if id > 0:
-      result.incomingEvent = newSelectEvent()
-      let incomingData = DataEntry(kind: EventEntry)
-      incomingData.event = result.incomingEvent
-      result.selector.registerEvent(result.incomingEvent, incomingData)
+  if id > 0:
+    result.incomingEvent = newSelectEvent()
+    let incomingData = DataEntry(kind: EventEntry)
+    incomingData.event = result.incomingEvent
+    result.selector.registerEvent(result.incomingEvent, incomingData)
 
   initLock(result.responseQueueLock)
   initLock(result.sendQueueLock)

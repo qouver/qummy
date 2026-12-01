@@ -179,10 +179,26 @@ block replacedSocketFileIsNotUnlinkedByTheOldOwner:
   bindStaleSocketFile()
   var after: Stat
   doAssert lstat(socketPath.cstring, after) == 0
-  unlinkUnixSocketIfOwned(socketPath, before.st_dev, before.st_ino)
+  unlinkUnixSocketIfOwned(socketPath, before.st_dev.uint64, before.st_ino.uint64)
   doAssert socketFileExists(socketPath), "a stale (dev, ino) must not unlink"
-  unlinkUnixSocketIfOwned(socketPath, after.st_dev, after.st_ino)
+  unlinkUnixSocketIfOwned(socketPath, after.st_dev.uint64, after.st_ino.uint64)
   doAssert not socketFileExists(socketPath), "the owning (dev, ino) must unlink"
+
+block multiReactorServeUnixHandlesRequests:
+  let mrServer = newServer(handler, config = serverConfig(ioThreads = 2))
+  var mrThread: Thread[void]
+  proc serveMr() {.thread.} =
+    mrServer.serveUnix(socketPath)
+  createThread(mrThread, serveMr)
+  mrServer.waitUntilReady()
+  for i in 0 ..< 8:
+    let response = ask(socketPath,
+      "GET /unix HTTP/1.1\r\nHost: unix\r\nConnection: close\r\n\r\n")
+    doAssert response.contains("200"), "mr req " & $i & ": " & response
+    doAssert response.contains("over unix: unix"), "mr req " & $i & ": " & response
+  mrServer.close()
+  joinThread(mrThread)
+  doAssert not socketFileExists(socketPath), "multi-reactor close() must unlink socket"
 
 second.close()
 cleanup()

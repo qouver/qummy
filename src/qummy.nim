@@ -136,6 +136,46 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
     else:
       return
 
+proc stopStartedReactors(server: Server) {.raises: [].} =
+  for i in 1 ..< server.reactorThreadsStarted + 1:
+    server.trigger(server.reactors[i].shutdown)
+  for i in 0 ..< server.reactorThreadsStarted:
+    joinThread(server.reactorThreads[i])
+
+proc runReactors(server: Server) {.raises: [QummyError].} =
+  when defined(linux) and not defined(nimdoc):
+    discard posix.signal(SIGPIPE, SIG_IGN)
+  server.serving.store(true, moRelease)
+
+  var loopFailed = false
+  try:
+    server.reactors[0].loopForever()
+  except Exception as e:
+    loopFailed = true
+    server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
+    for i in 1 ..< server.ioThreads:
+      server.trigger(server.reactors[i].shutdown)
+    let joinDeadline = getMonoTime().ticks + workerJoinGraceNs
+    while server.exitedReactors.load(moAcquire) < server.reactorThreadsStarted:
+      if getMonoTime().ticks >= joinDeadline:
+        break
+      sleep(5)
+    if server.exitedReactors.load(moAcquire) == server.reactorThreadsStarted:
+      for i in 0 ..< server.reactorThreadsStarted:
+        joinThread(server.reactorThreads[i])
+    server.waitCloseSignaling()
+    server.destroy(false)
+    raise currentExceptionAsQummyError()
+
+  if not loopFailed:
+    for i in 0 ..< server.reactorThreadsStarted:
+      joinThread(server.reactorThreads[i])
+    server.waitCloseSignaling()
+    if server.reactorFailed.load(moAcquire):
+      server.destroy(false)
+      raise newException(QummyError, "Reactor loop failed")
+    server.destroy(true)
+
 proc serve*(
   server: Server,
   port: Port,
@@ -185,46 +225,12 @@ proc serve*(
       inc server.reactorThreadsStarted
   except Exception:
     # Stop any secondary reactors already spawned before destroying shared state.
-    for i in 1 ..< server.reactorThreadsStarted + 1:
-      server.trigger(server.reactors[i].shutdown)
-    for i in 0 ..< server.reactorThreadsStarted:
-      joinThread(server.reactorThreads[i])
+    server.stopStartedReactors()
     server.waitCloseSignaling()
     server.destroy(true)
     raise currentExceptionAsQummyError()
 
-  when defined(linux) and not defined(nimdoc):
-    discard posix.signal(SIGPIPE, SIG_IGN)
-  server.serving.store(true, moRelease)
-
-  var loopFailed = false
-  try:
-    server.reactors[0].loopForever()
-  except Exception as e:
-    loopFailed = true
-    server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
-    for i in 1 ..< server.ioThreads:
-      server.trigger(server.reactors[i].shutdown)
-    let joinDeadline = getMonoTime().ticks + workerJoinGraceNs
-    while server.exitedReactors.load(moAcquire) < server.reactorThreadsStarted:
-      if getMonoTime().ticks >= joinDeadline:
-        break
-      sleep(5)
-    if server.exitedReactors.load(moAcquire) == server.reactorThreadsStarted:
-      for i in 0 ..< server.reactorThreadsStarted:
-        joinThread(server.reactorThreads[i])
-    server.waitCloseSignaling()
-    server.destroy(false)
-    raise currentExceptionAsQummyError()
-
-  if not loopFailed:
-    for i in 0 ..< server.reactorThreadsStarted:
-      joinThread(server.reactorThreads[i])
-    server.waitCloseSignaling()
-    if server.reactorFailed.load(moAcquire):
-      server.destroy(false)
-      raise newException(QummyError, "Reactor loop failed")
-    server.destroy(true)
+  server.runReactors()
 
 proc serveUnix*(
   server: Server,
@@ -250,41 +256,32 @@ proc serveUnix*(
       let socket = createUnixListenerSocket(socketPath, permissions)
       server.reactors[0].socket = socket
       server.unixListener = true
+      var bound: Stat
+      if lstat(socketPath.cstring, bound) == 0:
+        server.unixSocketPath = socketPath
+        server.unixSocketDev = bound.st_dev.uint64
+        server.unixSocketIno = bound.st_ino.uint64
+        server.unixSocketOwned = true
       try:
         server.reactors[0].selector.registerHandle2(
           socket, {Read}, DataEntry(kind: ServerSocketEntry)
         )
       except IOSelectorsException:
+        server.reactors[0].socket = osInvalidSocket
         socket.close()
+        if not server.unixSocketOwned:
+          discard unlink(socketPath.cstring)
         raise newException(QummyError, "Unable to register the Unix listener")
-      var bound: Stat
-      if lstat(socketPath.cstring, bound) == 0:
-        server.unixSocketPath = socketPath
-        server.unixSocketDev = bound.st_dev
-        server.unixSocketIno = bound.st_ino
-        server.unixSocketOwned = true
+      for i in 1 ..< server.ioThreads:
+        createThread(server.reactorThreads[i - 1], reactorProc, server.reactors[i])
+        inc server.reactorThreadsStarted
     except Exception:
+      server.stopStartedReactors()
       server.waitCloseSignaling()
       server.destroy(true)
       raise currentExceptionAsQummyError()
 
-    when defined(linux) and not defined(nimdoc):
-      discard posix.signal(SIGPIPE, SIG_IGN)
-    server.serving.store(true, moRelease)
-
-    var loopFailed = false
-    try:
-      server.reactors[0].loopForever()
-    except Exception as e:
-      loopFailed = true
-      server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
-      server.waitCloseSignaling()
-      server.destroy(false)
-      raise currentExceptionAsQummyError()
-
-    if not loopFailed:
-      server.waitCloseSignaling()
-      server.destroy(true)
+    server.runReactors()
 
 proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
   ## Returns the default `ServerConfig` with production bounds and deadlines.
