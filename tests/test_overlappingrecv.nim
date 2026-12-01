@@ -69,8 +69,14 @@ proc websocketHandler(
   event: WebSocketEvent,
   message: qummy.Message
 ) {.gcsafe.} =
-  if event == MessageEvent and message.kind == TextMessage:
-    websocket.send(replyFor(message.data.len))
+  if event == MessageEvent:
+    case message.kind
+    of TextMessage:
+      websocket.send(replyFor(message.data.len))
+    of Ping:
+      websocket.send("ping=" & message.data)
+    else:
+      discard
 
 let server = newServer(handler, websocketHandler)
 
@@ -241,6 +247,72 @@ proc requesterProc() =
       pipelinedSecondSize, " bytes: ok"
 
   block:
+    # Chunked request with trailers followed in the same write by a larger
+    # pipelined request: shifting past the zero-chunk line, each trailer line,
+    # and the terminating empty line must overlap the trailing pipelined bytes.
+    let
+      socket = openTcpSocket()
+      firstBody = pattern(pipelinedFirstSize)
+      first =
+        "POST /" & $pipelinedFirstSize & " HTTP/1.1\r\n" &
+        "Host: localhost\r\n" &
+        "Transfer-Encoding: chunked\r\n" &
+        "Connection: keep-alive\r\n\r\n" &
+        noLeadingZerosHex(pipelinedFirstSize) & "\r\n" &
+        firstBody & "\r\n" &
+        "0\r\n" &
+        "X-Trailer-A: one\r\n" &
+        "X-Trailer-B: two\r\n" &
+        "\r\n"
+      second = contentLengthRequest(pipelinedSecondSize, false)
+      splitAt = second.len div 2
+
+    try:
+      sendAll(socket, first & second[0 ..< splitAt])
+
+      let firstResponse = recvUntil(socket, "\r\n\r\nok")
+      doAssert firstResponse.startsWith("HTTP/1.1 200"), firstResponse.splitLines()[0]
+
+      sendAll(socket, second[splitAt ..^ 1])
+
+      let secondResponse = recvUntil(socket, "\r\n\r\nok")
+      doAssert secondResponse.startsWith("HTTP/1.1 200"), secondResponse.splitLines()[0]
+    finally:
+      socket.close()
+
+    echo "  chunked trailer + pipelined body of ", pipelinedSecondSize, " bytes: ok"
+
+  block:
+    # Zero-chunk request (no trailers) followed in the same write by a larger
+    # pipelined request: removing the `0\r\n` line overlaps the buffered
+    # pipelined request bytes.
+    let
+      socket = openTcpSocket()
+      first =
+        "POST /0 HTTP/1.1\r\n" &
+        "Host: localhost\r\n" &
+        "Transfer-Encoding: chunked\r\n" &
+        "Connection: keep-alive\r\n\r\n" &
+        "0\r\n\r\n"
+      second = contentLengthRequest(pipelinedSecondSize, false)
+      splitAt = second.len div 2
+
+    try:
+      sendAll(socket, first & second[0 ..< splitAt])
+
+      let firstResponse = recvUntil(socket, "\r\n\r\nok")
+      doAssert firstResponse.startsWith("HTTP/1.1 200"), firstResponse.splitLines()[0]
+
+      sendAll(socket, second[splitAt ..^ 1])
+
+      let secondResponse = recvUntil(socket, "\r\n\r\nok")
+      doAssert secondResponse.startsWith("HTTP/1.1 200"), secondResponse.splitLines()[0]
+    finally:
+      socket.close()
+
+    echo "  zero-chunk + pipelined body of ", pipelinedSecondSize, " bytes: ok"
+
+  block:
     # Two client frames in a single write where the second is much larger than
     # the first, so removing the first frame from the receive buffer shifts the
     # second frame down over itself.
@@ -276,11 +348,31 @@ proc requesterProc() =
       doAssert frames.len == 2, "expected 2 replies, got " & $frames.len
       doAssert frames[0] == firstReply, "first frame corrupted: " & frames[0]
       doAssert frames[1] == secondReply, "second frame corrupted: " & frames[1]
+
+      # Coalesced control frame (Ping) followed immediately by a much larger
+      # Text frame in one write so removing the control frame overlaps the
+      # remaining Text frame in recvBuf.
+      sendAll(socket,
+        maskedFrame(0x9, "p") &
+        maskedFrame(0x1, pattern(websocketSecondSize))
+      )
+
+      var controlReceived: string
+      while serverFrames(controlReceived).len < 2:
+        recvMore(socket, controlReceived)
+
+      let controlFrames = serverFrames(controlReceived)
+      doAssert controlFrames.len == 2,
+        "expected 2 coalesced replies, got " & $controlFrames.len
+      doAssert controlFrames[0] == "ping=p",
+        "coalesced ping corrupted: " & controlFrames[0]
+      doAssert controlFrames[1] == secondReply,
+        "frame after coalesced ping corrupted: " & controlFrames[1]
     finally:
       socket.close()
 
     echo "  websocket frames of ", websocketFirstSize, " and ",
-      websocketSecondSize, " bytes in one write: ok"
+      websocketSecondSize, " bytes in one write (plus coalesced ping): ok"
 
   echo "Done, shut down the server"
   server.close()

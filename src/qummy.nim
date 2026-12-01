@@ -1866,7 +1866,7 @@ proc afterRecvWebSocket(
       if dataEntry.bytesReceived == controlFrameLen:
         dataEntry.bytesReceived = 0
       else:
-        moveMem(
+        moveMem( # overlap-shift-guard
           dataEntry.recvBuf[0].addr,
           dataEntry.recvBuf[controlFrameLen].addr,
           dataEntry.bytesReceived - controlFrameLen
@@ -2616,7 +2616,7 @@ proc parseRequests(
           consumed = trailerLineEnd + 2
           bytesRemaining = dataEntry.bytesReceived - consumed
         if bytesRemaining > 0:
-          moveMem(
+          moveMem( # overlap-shift-guard
             dataEntry.recvBuf[0].addr,
             dataEntry.recvBuf[consumed].addr,
             bytesRemaining
@@ -2679,7 +2679,7 @@ proc parseRequests(
         # Only the chunk-size line is consumed: the trailer-section follows
         let bytesRemaining = dataEntry.bytesReceived - chunkStart
         if bytesRemaining > 0:
-          moveMem(
+          moveMem( # overlap-shift-guard
             dataEntry.recvBuf[0].addr,
             dataEntry.recvBuf[chunkStart].addr,
             bytesRemaining
