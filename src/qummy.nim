@@ -39,7 +39,10 @@ when defined(windows):
   from std/winlean import TCP_NODELAY, WSAEWOULDBLOCK
 elif defined(posix):
   from std/posix import
-    TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR, IOVec, writev, accept
+    TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg,
+    MSG_NOSIGNAL, accept
+  when defined(macosx):
+    from std/posix import SO_NOSIGPIPE
 
 import std/locks
 
@@ -259,10 +262,17 @@ type
     requestPool: array[requestPoolCap, Request]
     requestPoolLen: int
     ioRequestPool: seq[Request] # IO-thread-local batch cache refilled from requestPool
-    responseQueue: Deque[OutgoingBuffer]
+    responseQueue: seq[OutgoingBuffer]
     responseQueueLock: Lock
-    sendQueue: Deque[OutgoingBuffer]
+    responseEventArmed: bool # Protected by responseQueueLock
+    sendQueue: seq[OutgoingBuffer]
     sendQueueLock: Lock
+    sendEventArmed: bool # Protected by sendQueueLock
+    # Dekker pair with responseQueueNonEmpty/sendQueueNonEmpty (seq-cst):
+    # workers skip kernel SelectEvent.trigger() while the IO thread is awake.
+    ioInSelect: Atomic[bool]
+    responseQueueNonEmpty: Atomic[bool]
+    sendQueueNonEmpty: Atomic[bool]
     # WebSocket bytes queued for a connection and not yet written to its socket,
     # keyed by `WebSocket` under `sendQueueLock`. A connection past
     # `maxQueuedBytes` is in `closingWebSockets`: its close frame is already
@@ -342,6 +352,11 @@ type
   WorkerTask = object
     request: Request
     websocket: WebSocket
+
+  PendingRequest = object
+    clientSocket: SocketHandle
+    dataEntry: DataEntry
+    request: Request
 
   DataEntryKind = enum
     ServerSocketEntry, ClientSocketEntry, EventEntry
@@ -902,6 +917,43 @@ proc setNoDelay(
       "Error setting TCP_NODELAY: ", e.msg
     )
 
+proc setNoSigPipe(
+  server: Server,
+  socket: SocketHandle
+) {.inline, raises: [].} =
+  when defined(macosx) and not defined(nimdoc):
+    try:
+      socket.setSockOptInt(SOL_SOCKET, SO_NOSIGPIPE, 1)
+    except Exception as e:
+      server.log(
+        ErrorLevel,
+        "Error setting SO_NOSIGPIPE: ", e.msg
+      )
+
+proc markSendQueued(server: Server): bool {.inline, raises: [], gcsafe.} =
+  ## Caller must hold `sendQueueLock`. Triggers `sendQueued` only if the IO
+  ## thread is entering/in `selectInto` and no wakeup token is already armed.
+  server.sendQueueNonEmpty.store(true, moSequentiallyConsistent)
+  if server.ioInSelect.load(moSequentiallyConsistent) and
+    not server.sendEventArmed:
+    server.sendEventArmed = true
+    return true
+
+proc enqueueResponse(
+  server: Server,
+  encodedResponse: sink OutgoingBuffer
+) {.inline, raises: [], gcsafe.} =
+  var shouldTrigger = false
+  withLock server.responseQueueLock:
+    server.responseQueue.add(move encodedResponse)
+    server.responseQueueNonEmpty.store(true, moSequentiallyConsistent)
+    if server.ioInSelect.load(moSequentiallyConsistent) and
+      not server.responseEventArmed:
+      server.responseEventArmed = true
+      shouldTrigger = true
+  if shouldTrigger:
+    server.trigger(server.responseQueued)
+
 proc closeFrame(
   clientSocket: SocketHandle,
   clientId: uint64,
@@ -958,7 +1010,7 @@ proc send*(
   encodedFrame.buffer2 = move data
 
   var
-    queueWasEmpty: bool
+    shouldTrigger: bool
     refused: bool
 
   withLock websocket.server.sendQueueLock:
@@ -971,7 +1023,6 @@ proc send*(
       let
         queued = websocket.server.queuedBytes.getOrDefault(websocket)
         frameLen = encodedFrame.buffer1.len + encodedFrame.buffer2.len
-      queueWasEmpty = websocket.server.sendQueue.len == 0
       if websocket.server.maxQueuedBytes > 0 and
         queued + frameLen > websocket.server.maxQueuedBytes:
         refused = true
@@ -984,13 +1035,14 @@ proc send*(
         close.countedBytes = close.buffer1.len + close.buffer2.len
         websocket.server.queuedBytes[websocket] =
           queued + close.countedBytes
-        websocket.server.sendQueue.addLast(move close)
+        websocket.server.sendQueue.add(move close)
       else:
         encodedFrame.countedBytes = frameLen
         websocket.server.queuedBytes[websocket] = queued + frameLen
-        websocket.server.sendQueue.addLast(move encodedFrame)
+        websocket.server.sendQueue.add(move encodedFrame)
+      shouldTrigger = websocket.server.markSendQueued()
 
-  if queueWasEmpty:
+  if shouldTrigger:
     websocket.server.trigger(websocket.server.sendQueued)
 
   if refused:
@@ -1012,7 +1064,7 @@ proc enqueueClose(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.} 
   ## `webSocketCloseDeadline` from the moment the frame was queued. For
   ## `close()` (code 0) the queued messages drain first, and the frame is
   ## closed the same way when it cannot be written within the deadline.
-  var queueWasEmpty: bool
+  var shouldTrigger: bool
   withLock websocket.server.sendQueueLock:
     if websocket notin websocket.server.activeWebSockets:
       return
@@ -1020,15 +1072,15 @@ proc enqueueClose(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.} 
       result = true
       if code != 0:
         websocket.server.closingWebSockets.incl(websocket)
-      queueWasEmpty = websocket.server.sendQueue.len == 0
       let queued = websocket.server.queuedBytes.getOrDefault(websocket)
       var close = closeFrame(websocket.clientSocket, websocket.clientId, code)
       close.countedBytes = close.buffer1.len + close.buffer2.len
       websocket.server.queuedBytes[websocket] =
         queued + close.countedBytes
-      websocket.server.sendQueue.addLast(move close)
+      websocket.server.sendQueue.add(move close)
+      shouldTrigger = websocket.server.markSendQueued()
 
-  if result and queueWasEmpty:
+  if result and shouldTrigger:
     websocket.server.trigger(websocket.server.sendQueued)
 
 proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
@@ -1229,13 +1281,7 @@ proc respond*(
     # 101 Switching Protocols ends the HTTP response cycle for this request
     request.upgraded = true
 
-  var queueWasEmpty: bool
-  withLock request.server.responseQueueLock:
-    queueWasEmpty = request.server.responseQueue.len == 0
-    request.server.responseQueue.addLast(move encodedResponse)
-
-  if queueWasEmpty:
-    request.server.trigger(request.server.responseQueued)
+  request.server.enqueueResponse(move encodedResponse)
 
 const hostChars = {
   'a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~', '!', '$', '&', '\'',
@@ -1396,13 +1442,7 @@ proc rejectHttp(
   dataEntry.phaseStartedAt = 0
   server.releaseRecvBuf(dataEntry)
 
-  var queueWasEmpty: bool
-  withLock server.responseQueueLock:
-    queueWasEmpty = server.responseQueue.len == 0
-    server.responseQueue.addLast(move encodedResponse)
-
-  if queueWasEmpty:
-    server.trigger(server.responseQueued)
+  server.enqueueResponse(move encodedResponse)
 
 proc upgradeToWebSocket*(
   request: Request
@@ -2251,17 +2291,12 @@ proc popRequest(
     if dataEntry.bytesReceived > 0: server.loopNow() else: 0
   inc dataEntry.requestCounter
 
-proc dispatch(
+proc rejectTaskRequest(
   server: Server,
   clientSocket: SocketHandle,
-  dataEntry: DataEntry
+  dataEntry: DataEntry,
+  request: Request
 ) {.raises: [].} =
-  ## Hands a parsed request to a worker thread, or answers 503 and closes when
-  ## the task queue is full. The request is freed either way: a rejected one
-  ## never reaches a handler, so nothing else would free it.
-  let request = server.popRequest(clientSocket, dataEntry)
-  if server.postTask(WorkerTask(request: request)):
-    return
   server.rejectForCapacity(
     clientSocket,
     dataEntry,
@@ -2276,10 +2311,71 @@ proc dispatch(
     `=destroy`(request[])
   deallocShared(request)
 
+proc dispatch(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  request: Request
+) {.raises: [].} =
+  ## Hands a parsed request to a worker thread, or answers 503 and closes when
+  ## the task queue is full. The request is freed either way: a rejected one
+  ## never reaches a handler, so nothing else would free it.
+  if server.postTask(WorkerTask(request: request)):
+    return
+  server.rejectTaskRequest(clientSocket, dataEntry, request)
+
+proc flushPendingTasks(
+  server: Server,
+  pendingTasks: var seq[PendingRequest]
+) {.raises: [].} =
+  ## Enqueues all parsed requests collected in this select pass under a single
+  ## `taskQueueLock` acquire, rejecting any excess past `maxQueuedTasks` with
+  ## 503 and refilling `ioRequestPool` under the same lock.
+  if pendingTasks.len == 0:
+    return
+  var
+    enqueued = 0
+    toSignal = 0
+    wakeAllWaiting = false
+    rejectedStart = pendingTasks.len
+  withLock server.taskQueueLock:
+    for i in 0 ..< pendingTasks.len:
+      if server.maxQueuedTasks <= 0 or
+        server.taskQueue.len < server.maxQueuedTasks:
+        server.taskQueue.addLast(WorkerTask(request: pendingTasks[i].request))
+        inc enqueued
+      else:
+        rejectedStart = i
+        break
+    if enqueued > 0 and server.waitingWorkers > 0:
+      toSignal = min(enqueued, server.waitingWorkers)
+      wakeAllWaiting = toSignal == server.waitingWorkers
+    if server.ioRequestPool.len < 64 and server.requestPoolLen > 0:
+      let take = min(server.requestPoolLen, 64 - server.ioRequestPool.len)
+      for _ in 0 ..< take:
+        dec server.requestPoolLen
+        server.ioRequestPool.add(server.requestPool[server.requestPoolLen])
+  if toSignal == 1:
+    signal(server.taskQueueCond)
+  elif toSignal > 1:
+    if wakeAllWaiting:
+      broadcast(server.taskQueueCond)
+    else:
+      for _ in 0 ..< toSignal:
+        signal(server.taskQueueCond)
+  for i in rejectedStart ..< pendingTasks.len:
+    server.rejectTaskRequest(
+      pendingTasks[i].clientSocket,
+      pendingTasks[i].dataEntry,
+      pendingTasks[i].request
+    )
+  pendingTasks.setLen(0)
+
 proc parseRequests(
   server: Server,
   clientSocket: SocketHandle,
-  dataEntry: DataEntry
+  dataEntry: DataEntry,
+  parsedRequest: var Request
 ): ParseResult {.raises: [].} =
   ## Parses at most one request out of `recvBuf` and dispatches it when it is
   ## complete. `afterRecvHttp` calls this again while it returns
@@ -2640,7 +2736,7 @@ proc parseRequests(
         dataEntry.requestState.trailerBytes += consumed
 
         if trailerLineEnd == 0: # Empty line, the request is complete
-          server.dispatch(clientSocket, dataEntry)
+          parsedRequest = server.popRequest(clientSocket, dataEntry)
           return prDispatched
         continue
 
@@ -2786,7 +2882,7 @@ proc parseRequests(
           else:
             dataEntry.recvBuf = ""
 
-    server.dispatch(clientSocket, dataEntry)
+    parsedRequest = server.popRequest(clientSocket, dataEntry)
     return prDispatched
 
 const maxRequestsPerRecvEvent = 16
@@ -2797,31 +2893,55 @@ const maxRequestsPerRecvEvent = 16
 proc afterRecvHttp(
   server: Server,
   clientSocket: SocketHandle,
-  dataEntry: DataEntry
+  dataEntry: DataEntry,
+  pendingTasks: var seq[PendingRequest]
 ): bool {.raises: [].} =
-  ## Parses one request out of `recvBuf`. Bytes that arrived in the same Read
-  ## and carry more than one request are parsed from `drainPipelinedParse`,
-  ## called by the response-queue path once the previous response is queued:
-  ## one request per connection is in flight at a time, which is what keeps
-  ## the responses in the order the requests arrived (RFC 9112 9.3.2).
-  case server.parseRequests(clientSocket, dataEntry)
+  ## Parses one request out of `recvBuf` and appends it to `pendingTasks` for
+  ## batched enqueueing at the end of the pass.
+  var parsedRequest: Request
+  case server.parseRequests(clientSocket, dataEntry, parsedRequest)
   of prClose:
     dataEntry.markClose(crParserClose)
     true
-  of prDispatched, prWaitForData, prRejected:
+  of prDispatched:
+    pendingTasks.add(PendingRequest(
+      clientSocket: clientSocket,
+      dataEntry: dataEntry,
+      request: parsedRequest
+    ))
+    false
+  of prWaitForData, prRejected:
+    false
+
+proc afterRecvHttp(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+): bool {.raises: [].} =
+  ## Immediate-dispatch overload used by direct parser tests/fuzzers.
+  var parsedRequest: Request
+  case server.parseRequests(clientSocket, dataEntry, parsedRequest)
+  of prClose:
+    dataEntry.markClose(crParserClose)
+    true
+  of prDispatched:
+    server.dispatch(clientSocket, dataEntry, parsedRequest)
+    false
+  of prWaitForData, prRejected:
     false
 
 proc afterRecv(
   server: Server,
   clientSocket: SocketHandle,
-  dataEntry: DataEntry
+  dataEntry: DataEntry,
+  pendingTasks: var seq[PendingRequest]
 ): bool {.raises: [IOSelectorsException].} =
   # Have we upgraded this connection to a websocket?
   # If not, treat incoming bytes as part of HTTP requests.
   if dataEntry.upgradedToWebSocket:
     server.afterRecvWebSocket(clientSocket, dataEntry)
   else:
-    server.afterRecvHttp(clientSocket, dataEntry)
+    server.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
 
 proc trySendHead(
   server: Server,
@@ -2834,6 +2954,11 @@ proc trySendHead(
   ## (`srError`) so the Write-event path retries on EAGAIN/EWOULDBLOCK/EINTR
   ## and `writeQueuedNow` closes dead sockets immediately.
   let outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
+  let sendFlags =
+    when defined(posix) and not defined(nimdoc):
+      when declared(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0'i32
+    else:
+      0'i32
   let bytesSent =
     if outgoingBuffer.bytesSent < outgoingBuffer.buffer1.len:
       when defined(posix) and not defined(nimdoc):
@@ -2844,25 +2969,28 @@ proc trySendHead(
             (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).csize_t
           iov[1].iov_base = outgoingBuffer.buffer2[0].addr
           iov[1].iov_len = outgoingBuffer.buffer2.len.csize_t
-          writev(clientSocket.cint, iov[0].addr, 2.cint)
+          var msg: Tmsghdr
+          msg.msg_iov = iov[0].addr
+          msg.msg_iovlen = 2
+          sendmsg(clientSocket, msg.addr, sendFlags)
         else:
           clientSocket.send(
             outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
             (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
-            when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
+            sendFlags
           ).int
       else:
         clientSocket.send(
           outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
           (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
-          when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
+          sendFlags
         ).int
     else:
       let buffer2Pos = outgoingBuffer.bytesSent - outgoingBuffer.buffer1.len
       clientSocket.send(
         outgoingBuffer.buffer2[buffer2Pos].addr,
         (outgoingBuffer.buffer2.len - buffer2Pos).cint,
-        when defined(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0
+        sendFlags
       ).int
   if bytesSent > 0:
     outgoingBuffer.bytesSent += bytesSent
@@ -2903,10 +3031,14 @@ proc closeReadClosedOrParse(
     dataEntry.upgradedToWebSocket or dataEntry.httpRejected:
     dataEntry.markClose(crRecvEof)
     return true
-  case server.parseRequests(clientSocket, dataEntry)
-  of prDispatched, prRejected:
-    # A request reached a worker, or a 400 was queued: the connection is still
-    # owed that response before it can close.
+  var parsedRequest: Request
+  case server.parseRequests(clientSocket, dataEntry, parsedRequest)
+  of prDispatched:
+    server.dispatch(clientSocket, dataEntry, parsedRequest)
+    false
+  of prRejected:
+    # A 400 was queued: the connection is still owed that response before it
+    # can close.
     false
   of prClose:
     dataEntry.markClose(crParserClose)
@@ -3029,7 +3161,8 @@ proc schedulePipelinedParse(
 
 proc drainPipelinedParse(
   server: Server,
-  needClosing: var HashSet[SocketHandle]
+  needClosing: var HashSet[SocketHandle],
+  pendingTasks: var seq[PendingRequest]
 ) {.raises: [IOSelectorsException].} =
   ## Parses requests that were already in `recvBuf` when their connection's
   ## previous response got queued. Bounded by `maxRequestsPerRecvEvent` per
@@ -3051,7 +3184,7 @@ proc drainPipelinedParse(
       dataEntry.httpRejected or dataEntry.requestCounter > 0 or
       dataEntry.bytesReceived == 0:
       continue
-    if server.afterRecvHttp(clientSocket, dataEntry):
+    if server.afterRecvHttp(clientSocket, dataEntry, pendingTasks):
       needClosing.incl(clientSocket)
     else:
       server.releaseRecvBuf(dataEntry)
@@ -3330,6 +3463,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
   var
     readyKeys: array[maxEventsPerSelectLoop, ReadyKey]
     receivedFrom, sentTo: seq[SocketHandle]
+    pendingTasks: seq[PendingRequest]
     needClosing: HashSet[SocketHandle]
     encodedResponses: seq[OutgoingBuffer]
     encodedFrames: seq[OutgoingBuffer]
@@ -3337,11 +3471,12 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
   while true:
     receivedFrom.setLen(0)
     sentTo.setLen(0)
+    pendingTasks.setLen(0)
     needClosing.clear()
     encodedResponses.setLen(0)
     encodedFrames.setLen(0)
 
-    let readyCount = server.selector.selectInto(
+    var selectTimeout =
       if server.pipelinedPending.len > 0:
         # A pipelined request is waiting to be parsed with bytes already in its
         # buffer: there is no new event to wait for, so make this pass.
@@ -3354,9 +3489,24 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         server.awaitingDispatchPending.load(moRelaxed) > 0:
         timeoutSweepIntervalMs
       else:
-        -1,
-      readyKeys
-    )
+        -1
+    var armedSelect = false
+    if selectTimeout != 0:
+      if server.responseQueueNonEmpty.load(moAcquire) or
+        server.sendQueueNonEmpty.load(moAcquire):
+        selectTimeout = 0
+      else:
+        server.ioInSelect.store(true, moSequentiallyConsistent)
+        if server.responseQueueNonEmpty.load(moSequentiallyConsistent) or
+          server.sendQueueNonEmpty.load(moSequentiallyConsistent):
+          server.ioInSelect.store(false, moSequentiallyConsistent)
+          selectTimeout = 0
+        else:
+          armedSelect = true
+
+    let readyCount = server.selector.selectInto(selectTimeout, readyKeys)
+    if armedSelect:
+      server.ioInSelect.store(false, moSequentiallyConsistent)
     let passNow = getMonoTime().ticks
     server.passNow = passNow
 
@@ -3368,20 +3518,20 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         let eventDataEntry = server.selector.getData(readyKey.fd)
         if eventDataEntry.event == server.responseQueued:
           responseQueuedTriggered = true
-        if eventDataEntry.event == server.sendQueued:
+        elif eventDataEntry.event == server.sendQueued:
           sendQueuedTriggered = true
         elif eventDataEntry.event == server.shutdown:
           shutdownTriggered = true
-        else:
-          discard
 
-    if responseQueuedTriggered:
+    if responseQueuedTriggered or server.responseQueueNonEmpty.load(moAcquire):
       # If we have responses queued move them to the outgoing buffer queue of
       # the appropriate socket and update the socket selector to include Write
 
       withLock server.responseQueueLock:
-        while server.responseQueue.len > 0:
-          encodedResponses.add(server.responseQueue.popFirst())
+        if responseQueuedTriggered:
+          server.responseEventArmed = false
+        server.responseQueueNonEmpty.store(false, moSequentiallyConsistent)
+        swap(server.responseQueue, encodedResponses)
 
       for encodedResponse in encodedResponses.mitems:
         let
@@ -3442,13 +3592,15 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         else:
           server.log(DebugLevel, "Dropped response to disconnected client")
 
-    if sendQueuedTriggered:
+    if sendQueuedTriggered or server.sendQueueNonEmpty.load(moAcquire):
       # If we have any sends queued move them to the outgoing buffer queue of
       # the appropriate socket and update the socket selector to include Write
 
       withLock server.sendQueueLock:
-        while server.sendQueue.len > 0:
-          encodedFrames.add(server.sendQueue.popFirst())
+        if sendQueuedTriggered:
+          server.sendEventArmed = false
+        server.sendQueueNonEmpty.store(false, moSequentiallyConsistent)
+        swap(server.sendQueue, encodedFrames)
 
       for encodedFrame in encodedFrames.mitems:
         let
@@ -3570,6 +3722,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
               when declared(setInheritable):
                 discard setInheritable(clientSocket, false)
               clientSocket.setBlocking(false)
+            server.setNoSigPipe(clientSocket)
 
             if server.maxConnections > 0 and
               server.clientSockets.len >= server.maxConnections:
@@ -3714,7 +3867,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         continue
       let
         dataEntry = server.selector.getData(clientSocket)
-        needsClosing = server.afterRecv(clientSocket, dataEntry)
+        needsClosing = server.afterRecv(clientSocket, dataEntry, pendingTasks)
       if needsClosing:
         needClosing.incl(clientSocket)
       else:
@@ -3730,7 +3883,9 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         needClosing.incl(clientSocket)
 
     if not server.draining:
-      server.drainPipelinedParse(needClosing)
+      server.drainPipelinedParse(needClosing, pendingTasks)
+
+    server.flushPendingTasks(pendingTasks)
 
     # Activity above has refreshed the stamps of sockets that did something, so
     # this only closes the ones that stayed silent past their deadline. The scan
