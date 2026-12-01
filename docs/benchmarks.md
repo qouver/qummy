@@ -1,9 +1,10 @@
 # Benchmarks
 
 Every table produced by `bench/run.sh` is stored next to the commit that
-produced it, and nothing in it is typed by hand. The one measurement whose
-script is inline rather than in `bench/run.sh` is the gzip micro-benchmark in
-"Gzip threshold"; it names the tree it ran on.
+produced it, and nothing in it is typed by hand. Two targeted measurements live
+in this document instead of `bench/run.sh`: the Linux container allocator
+comparison below and the gzip micro-benchmark in "Gzip threshold"; each records
+its exact environment and command conditions.
 
 ## Where the numbers live
 
@@ -128,6 +129,48 @@ wrk -t10 -c4000 -d10s http://127.0.0.1:$PORT/
 
 The table is still the 14 rows it always was; the CPU and socket-error blocks
 are additive, so a reader can tell a server number from a client-limited one.
+
+## Linux glibc, Alpine musl, and allocator findings
+
+Multi-reactor scaling (`ioThreads > 1`, using `SO_REUSEPORT` on Linux) and
+allocator choice were measured inside 4-vCPU arm64 Linux containers running on a
+Colima VM (`Ubuntu 24.04.4 LTS aarch64`, Linux 6.8, 4 vCPU / 4 GB RAM):
+
+- **glibc container**: `ubuntu:24.04` (glibc 2.39, GCC 13.3.0) + Nim 2.4.2
+- **Alpine/musl container**: `nimlang/nim:2.2.6-alpine-regular` (musl 1.2.5,
+  GCC 13.2.1, Nim 2.2.6; tested with default Nim TLSF, `-d:useMalloc`, and
+  `-d:useMalloc` with `LD_PRELOAD=libmimalloc.so.2`)
+- **Go baseline**: Go 1.22.2 `net/http`, `GOMAXPROCS=4`
+- **Workload**: `wrk -t4 -c100 -d5s --latency` against `GET /` returning the
+  same 26-byte body; **single 5 s run after a 1 s warmup** per row (not a
+  3-run median sweep like `bench/run.sh`, and on different hardware than the
+  macOS files in `bench/results/`). Peak RSS is Linux `VmHWM`.
+
+| Config | Req/s | p50 | p99 | Peak RSS (`VmHWM`) |
+| --- | --- | --- | --- | --- |
+| Qummy glibc (`-d:useMalloc`) `io=1 w=2` | 282,720 | 298 us | 7.83 ms | 2.4 MB |
+| Qummy glibc (`-d:useMalloc`) `io=4 w=8` | 242,351 | 371 us | 2.38 ms | 3.0 MB |
+| Qummy glibc (`-d:useMalloc`) `io=4 w=0 inline=true` | 544,874 | 62 us | 6.54 ms | 2.6 MB |
+| Qummy glibc (Nim TLSF) `io=4 w=0 inline=true` | 539,144 | 52 us | 7.15 ms | 3.4 MB |
+| Qummy musl (`-d:useMalloc`) `io=1 w=2` | 244,133 | 318 us | 11.77 ms | 1.7 MB |
+| Qummy musl (`-d:useMalloc`) `io=4 w=8` | 237,763 | 329 us | 14.69 ms | 2.0 MB |
+| Qummy musl (`-d:useMalloc`) `io=4 w=0 inline=true` | 256,246 | 245 us | 35.40 ms | 1.8 MB |
+| Qummy musl+`mimalloc2` (`-d:useMalloc`) `io=1 w=2` | 313,725 (+28%) | 291 us | 4.00 ms | 3.5 MB |
+| Qummy musl+`mimalloc2` (`-d:useMalloc`) `io=4 w=8` | 431,806 (+82%) | 181 us | 1.08 ms | 7.8 MB |
+| Qummy musl+`mimalloc2` (`-d:useMalloc`) `io=4 w=0 inline=true` | 508,161 (+98%) | 94 us | 4.68 ms | 4.4 MB |
+| Qummy musl (Nim TLSF) `io=4 w=0 inline=true` | 571,850 (+123%) | 51 us | 5.71 ms | 2.3 MB |
+| Go `net/http` (`GOMAXPROCS=4`, Go 1.22.2) | 264,775 | 285 us | 7.05 ms | 14.3 MB |
+
+**Alpine/musl production takeaway:** do not ship multithreaded Alpine/musl
+binaries built with `-d:useMalloc` on musl's stock `mallocng`. Contention inside
+`mallocng` stalls multi-reactor scaling around 238k–256k req/s and pushes p99
+latency to 11.8–35.4 ms. Either leave `-d:useMalloc` off so Nim uses its
+default per-thread TLSF allocator (571,850 req/s, 51 us p50, 2.3 MB RSS inline)
+or preload `mimalloc2` via `LD_PRELOAD=libmimalloc.so.2` (431,806 req/s and
+1.08 ms p99 with worker threads `io=4 w=8`; 508,161 req/s inline) — both clear
+Go `net/http` (264,775 req/s, 14.3 MB RSS) on the same 4-vCPU container. Use
+`inlineHandler=true` only for fast, non-blocking handlers; blocking workloads
+should keep worker threads (`w > 0`).
 
 ## Gzip threshold
 
