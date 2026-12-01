@@ -1,0 +1,710 @@
+## Internal HTTP response encoding, chunked streaming, and WebSocket send I/O.
+
+import common, compression, http_parse, internal, server_types,
+  crunchy, std/[atomics, base64, deques, locks, monotimes, nativesockets, os,
+  sets, tables], webby/httpheaders
+
+from std/strutils import cmpIgnoreCase
+
+when defined(linux):
+  when defined(nimdoc):
+    from std/posix import EAGAIN
+  else:
+    import std/posix
+elif defined(windows):
+  from std/winlean import WSAEWOULDBLOCK
+elif defined(posix):
+  from std/posix import
+    EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg, MSG_NOSIGNAL
+
+proc markSendQueued*(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
+  ## Caller must hold `reactor.sendQueueLock`. Triggers `sendQueued` only if
+  ## this reactor is entering/in `selectInto` and no wakeup token is armed.
+  reactor.sendQueueNonEmpty.store(true, moSequentiallyConsistent)
+  if reactor.ioInSelect.load(moSequentiallyConsistent) and
+    not reactor.sendEventArmed:
+    reactor.sendEventArmed = true
+    return true
+
+proc enqueueResponse*(
+  reactor: Reactor,
+  encodedResponse: sink OutgoingBuffer
+) {.inline, raises: [], gcsafe.} =
+  var shouldTrigger = false
+  withLock reactor.responseQueueLock:
+    reactor.responseQueue.add(move encodedResponse)
+    reactor.responseQueueNonEmpty.store(true, moSequentiallyConsistent)
+    if reactor.ioInSelect.load(moSequentiallyConsistent) and
+      not reactor.responseEventArmed:
+      reactor.responseEventArmed = true
+      shouldTrigger = true
+  if shouldTrigger:
+    reactor.server.trigger(reactor.responseQueued)
+
+when not defined(linux) or defined(nimdoc):
+  proc enqueueIncoming*(
+    reactor: Reactor,
+    clientSocket: SocketHandle,
+    remoteAddress: sink string
+  ) {.inline, raises: [], gcsafe.} =
+    var shouldTrigger = false
+    withLock reactor.incomingLock:
+      reactor.incomingQueue.add((clientSocket, move remoteAddress))
+      reactor.incomingQueueNonEmpty.store(true, moSequentiallyConsistent)
+      if reactor.ioInSelect.load(moSequentiallyConsistent) and
+        not reactor.incomingEventArmed:
+        reactor.incomingEventArmed = true
+        shouldTrigger = true
+    if shouldTrigger:
+      reactor.server.trigger(reactor.incomingEvent)
+
+proc closeFrame*(
+  clientSocket: SocketHandle,
+  clientId: uint64,
+  code: int
+): OutgoingBuffer {.raises: [].} =
+  ## A Close frame, with the 2-byte status code from RFC 6455 5.5.1 when one is
+  ## given. A code of 0 sends the empty Close frame Qummy has always sent.
+  result = OutgoingBuffer()
+  result.clientSocket = clientSocket
+  result.clientId = clientId
+  result.isCloseFrame = true
+  if code == 0:
+    result.buffer1 = encodeFrameHeader(0x8, 0)
+  else:
+    result.buffer1 = encodeFrameHeader(0x8, 2)
+    result.buffer2 = newString(2)
+    result.buffer2[0] = char((code shr 8) and 0xFF)
+    result.buffer2[1] = char(code and 0xFF)
+
+proc send*(
+  websocket: WebSocket,
+  data: sink string,
+  kind = TextMessage,
+) {.raises: [], gcsafe.} =
+  ## Enqueues the message to be sent over the WebSocket connection.
+  ##
+  ## A peer that stops reading cannot make this queue grow without bound: once
+  ## the bytes queued for this connection would pass `maxQueuedBytes`, the
+  ## connection is closed with code 1013 (Try Again Later) instead, and later
+  ## sends are dropped. `server.slowConsumersClosed()` counts those closes.
+
+  if kind in {Ping, Pong} and data.len > 125:
+    # RFC 6455 5.5: control frames must have a payload length of 125 bytes or less.
+    websocket.server.log(
+      ErrorLevel,
+      "Dropped outbound WebSocket control frame exceeding 125 bytes"
+    )
+    return
+
+  var encodedFrame = OutgoingBuffer()
+  encodedFrame.clientSocket = websocket.clientSocket
+  encodedFrame.clientId = websocket.clientId
+
+  case kind:
+  of TextMessage:
+    encodedFrame.buffer1 = encodeFrameHeader(0x1, data.len)
+  of BinaryMessage:
+    encodedFrame.buffer1 = encodeFrameHeader(0x2, data.len)
+  of Ping:
+    encodedFrame.buffer1 = encodeFrameHeader(0x9, data.len)
+  of Pong:
+    encodedFrame.buffer1 = encodeFrameHeader(0xA, data.len)
+
+  encodedFrame.buffer2 = move data
+
+  var
+    shouldTrigger: bool
+    refused: bool
+  let reactor = websocket.server.owningReactor(websocket.reactorIdx)
+
+  withLock reactor.sendQueueLock:
+    # A handle kept past its connection (`WebSocket` is a copyable value) must
+    # be inert: it can neither queue bytes for, nor mute, nor mark the
+    # connection that reused its descriptor.
+    if websocket notin reactor.activeWebSockets:
+      return
+    if websocket notin reactor.closingWebSockets:
+      let
+        queued = reactor.queuedBytes.getOrDefault(websocket)
+        frameLen = encodedFrame.buffer1.len + encodedFrame.buffer2.len
+      if websocket.server.maxQueuedBytes > 0 and
+        queued + frameLen > websocket.server.maxQueuedBytes:
+        refused = true
+        reactor.closingWebSockets.incl(websocket)
+        var close = closeFrame(
+          websocket.clientSocket,
+          websocket.clientId,
+          webSocketOverloadedCloseCode
+        )
+        close.countedBytes = close.buffer1.len + close.buffer2.len
+        reactor.queuedBytes[websocket] =
+          queued + close.countedBytes
+        reactor.sendQueue.add(move close)
+      else:
+        encodedFrame.countedBytes = frameLen
+        reactor.queuedBytes[websocket] = queued + frameLen
+        reactor.sendQueue.add(move encodedFrame)
+      shouldTrigger = reactor.markSendQueued()
+
+  if shouldTrigger:
+    websocket.server.trigger(reactor.sendQueued)
+
+  if refused:
+    let count = websocket.server.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
+    let now = getMonoTime().ticks
+    if shouldLogRateLimited(websocket.server.lastRejectedLogAt, now):
+      websocket.server.log(
+        DebugLevel,
+        "Closed WebSocket, send queue past maxQueuedBytes ", $websocket.server.maxQueuedBytes,
+        " (", $count, " slow consumers closed so far)"
+      )
+
+proc enqueueClose*(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.} =
+  ## Queues one Close frame, with `code` when it is non-zero, unless this
+  ## connection is already closing. Returns true when the frame was queued.
+  ##
+  ## A protective close (`code != 0`, the server dropping a connection it can no
+  ## longer serve) marks the connection here, so the sweep enforces
+  ## `webSocketCloseDeadline` from the moment the frame was queued. For
+  ## `close()` (code 0) the queued messages drain first, and the frame is
+  ## closed the same way when it cannot be written within the deadline.
+  var shouldTrigger: bool
+  let reactor = websocket.server.owningReactor(websocket.reactorIdx)
+  withLock reactor.sendQueueLock:
+    if websocket notin reactor.activeWebSockets:
+      return
+    if websocket notin reactor.closingWebSockets:
+      result = true
+      if code != 0:
+        reactor.closingWebSockets.incl(websocket)
+      let queued = reactor.queuedBytes.getOrDefault(websocket)
+      var close = closeFrame(websocket.clientSocket, websocket.clientId, code)
+      close.countedBytes = close.buffer1.len + close.buffer2.len
+      reactor.queuedBytes[websocket] =
+        queued + close.countedBytes
+      reactor.sendQueue.add(move close)
+      shouldTrigger = reactor.markSendQueued()
+
+  if result and shouldTrigger:
+    websocket.server.trigger(reactor.sendQueued)
+
+proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
+  ## Begins the WebSocket closing handshake.
+  ## This does not discard previously queued messages before starting the
+  ## closing handshake; the handshake begins after they are sent, or the
+  ## connection closes when they cannot be written within `webSocketCloseDeadline`.
+  discard websocket.enqueueClose(0)
+
+
+proc respond*(
+  request: Request,
+  statusCode: int,
+  headers: sink HttpHeaders = emptyHttpHeaders(),
+  body: sink string = ""
+) {.raises: [], gcsafe.} =
+  ## Sends the response for the request.
+  ## A request produces at most one non-1xx response on the wire; duplicate
+  ## calls after responding, streaming, or upgrading log at `InfoLevel` and
+  ## return without writing.
+
+  if request.responseState != rsFresh:
+    case request.responseState
+    of rsStreaming:
+      request.server.log(
+        InfoLevel,
+        "Ignoring respond() on a request that has already started streaming"
+      )
+    of rsResponded:
+      request.server.log(
+        InfoLevel,
+        "Ignoring duplicate respond() on a request that has already received a non-1xx response"
+      )
+    of rsUpgraded:
+      request.server.log(
+        InfoLevel,
+        "Ignoring respond() on a request that has already upgraded to WebSocket"
+      )
+    of rsFresh:
+      discard
+    return
+
+  let isInformationalNonUpgrade =
+    statusCode >= 100 and statusCode < 200 and statusCode != 101
+
+  var encodedResponse = OutgoingBuffer()
+  encodedResponse.clientSocket = request.clientSocket
+  encodedResponse.clientId = request.clientId
+  if isInformationalNonUpgrade:
+    encodedResponse.isStreamContinuation = true
+    encodedResponse.closeConnection = false
+  else:
+    encodedResponse.closeConnection =
+      request.httpVersion == Http10 # Default behavior
+
+    # Override default behavior based on request Connection header (parsed once
+    # in parseRequests alongside Host/Content-Length/Transfer-Encoding).
+    if request.reqClose:
+      encodedResponse.closeConnection = true
+    elif request.reqKeepAlive:
+      encodedResponse.closeConnection = false
+
+  # Single pass over caller-supplied response headers instead of repeated scans.
+  var
+    respClose, hasDate, hasContentEncoding, hasContentLength, isWsUpgrade: bool
+    skipCompressionByType: bool
+  for (k, v) in headers:
+    if cmpIgnoreCase(k, "Connection") == 0:
+      if not respClose and valueContainsToken(v, "close"):
+        respClose = true
+    elif cmpIgnoreCase(k, "Date") == 0:
+      hasDate = true
+    elif cmpIgnoreCase(k, "Content-Encoding") == 0:
+      hasContentEncoding = true
+    elif cmpIgnoreCase(k, "Content-Length") == 0:
+      hasContentLength = true
+    elif cmpIgnoreCase(k, "Content-Type") == 0:
+      if not skipCompressionByType and isAlreadyCompressedContentType(v):
+        skipCompressionByType = true
+    elif cmpIgnoreCase(k, "Upgrade") == 0:
+      if not isWsUpgrade and valueContainsToken(v, "websocket"):
+        isWsUpgrade = true
+
+  # If we are not already going to close the connection based on the request
+  # headers, check if we should based on the response headers
+  if not isInformationalNonUpgrade:
+    if not encodedResponse.closeConnection and respClose:
+      encodedResponse.closeConnection = true
+
+    if encodedResponse.closeConnection:
+      headers["Connection"] = "close"
+    elif request.httpVersion == Http10:
+      headers["Connection"] = "keep-alive"
+
+  # RFC 9110 6.6.1: an origin server with a clock sends Date on 2xx, 3xx and
+  # 4xx responses. 1xx and 5xx are the two exceptions, and a Date the caller
+  # set always wins.
+  if not hasDate and statusCode >= 200 and statusCode < 500:
+    headers["Date"] = httpDate()
+
+  # If the body is big enough to justify compressing and not already compressed.
+  # A caller who set Content-Length has said how many bytes follow that header:
+  # compressing here would send a shorter body under the stated length, which
+  # desynchronises the connection. The caller's header wins and nothing is
+  # compressed; when the caller left it out, the length below is the compressed
+  # one.
+  if body.len > responseCompressionThreshold and
+    not hasContentEncoding and not hasContentLength and
+    not skipCompressionByType:
+    let encoding = negotiateEncoding(request.headers)
+    if encoding != ceNone:
+      try:
+        body = compressBody(body, encoding)
+        headers["Content-Encoding"] =
+          if encoding == ceGzip: "gzip" else: "deflate"
+        headers.ensureVaryAcceptEncoding()
+      except CatchableError as e:
+        request.server.log(
+          DebugLevel,
+          "Unexpected compression error: " & e.msg
+        )
+
+  # This is usually not set by the caller, however it needs to be for HEAD
+  # responses where there is a Content-Length but no body
+  if not hasContentLength:
+    let shouldAddContentLengthHeader =
+      statusCode != 204 and (statusCode < 100 or statusCode >= 200)
+    # Do not add a Content-Length header for a 204 or 1xx response
+    # See RFC 7230 3.3.2
+    if shouldAddContentLengthHeader or body.len > 0:
+      headers["Content-Length"] = $body.len
+
+  let isHeadRequest = request.httpMethod == "HEAD"
+
+  if isHeadRequest:
+    # RFC 9110 9.3.2: the headers are the ones the GET would get, the body is
+    # not sent.
+    encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
+  elif body.len < 32 * 1024:
+    # Assemble headers and small body in one buffer allocation.
+    encodedResponse.buffer1 = encodeResponse(statusCode, headers, body)
+  else:
+    encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
+    encodedResponse.buffer2 = move body
+  encodedResponse.isWebSocketUpgrade = isWsUpgrade
+
+  if statusCode < 100 or statusCode >= 200:
+    # Mark that this request has received a non-informational (non-1xx) response
+    request.responseStatus = statusCode
+    request.responseState = rsResponded
+  elif statusCode == 101:
+    # 101 Switching Protocols ends the HTTP response cycle for this request
+    request.responseStatus = 101
+    request.responseState = rsUpgraded
+
+  let reactor = request.server.owningReactor(request.reactorIdx)
+  if request.inlineDataEntry != nil:
+    if request.inlineNeedsClose != nil and request.inlineNeedsClose[]:
+      return
+    try:
+      doAssert reactor.deliverInline != nil
+      if reactor.deliverInline(
+        reactor,
+        request.clientSocket,
+        request.inlineDataEntry,
+        move encodedResponse
+      ):
+        if request.inlineNeedsClose != nil:
+          request.inlineNeedsClose[] = true
+    except Exception:
+      request.inlineDataEntry.markClose(crSelectorError)
+      if request.inlineNeedsClose != nil:
+        request.inlineNeedsClose[] = true
+  else:
+    reactor.enqueueResponse(move encodedResponse)
+
+proc dispatchStreamBuffer(
+  stream: ResponseStream,
+  encoded: sink OutgoingBuffer
+) {.inline, raises: [], gcsafe.} =
+  let reactor = stream.server.owningReactor(stream.reactorIdx)
+  if stream.inlineDataEntry != nil:
+    if stream.inlineNeedsClose != nil and stream.inlineNeedsClose[]:
+      return
+    try:
+      doAssert reactor.deliverInline != nil
+      if reactor.deliverInline(
+        reactor,
+        stream.clientSocket,
+        stream.inlineDataEntry,
+        move encoded
+      ):
+        if stream.inlineNeedsClose != nil:
+          stream.inlineNeedsClose[] = true
+    except Exception:
+      stream.inlineDataEntry.markClose(crSelectorError)
+      if stream.inlineNeedsClose != nil:
+        stream.inlineNeedsClose[] = true
+  else:
+    reactor.enqueueResponse(move encoded)
+
+proc startStream*(
+  request: Request,
+  statusCode: int,
+  headers: sink HttpHeaders = emptyHttpHeaders()
+): ResponseStream {.raises: [], gcsafe.} =
+  ## Begins a chunked HTTP/1.1 streaming response (such as Server-Sent Events)
+  ## by queuing the status line and headers with `Transfer-Encoding: chunked`.
+  ## Write chunks with `writeChunk` and end the response with `finish`.
+  if request.responseState != rsFresh:
+    request.server.log(
+      InfoLevel,
+      "Ignoring startStream() on a request that has already responded, started streaming, or upgraded"
+    )
+    return ResponseStream(closed: true)
+
+  var closeConnection = request.httpVersion == Http10
+  if request.reqClose:
+    closeConnection = true
+  elif request.reqKeepAlive:
+    closeConnection = false
+
+  # Strip caller Content-Length / Transfer-Encoding to keep chunked framing
+  # RFC 9112 compliant while scanning Connection and Date in one pass.
+  var
+    cleanedHeaders: HttpHeaders
+    respClose, hasDate: bool
+  for (k, v) in headers:
+    if cmpIgnoreCase(k, "Content-Length") == 0 or
+      cmpIgnoreCase(k, "Transfer-Encoding") == 0:
+      continue
+    if cmpIgnoreCase(k, "Connection") == 0:
+      if not respClose and valueContainsToken(v, "close"):
+        respClose = true
+    elif cmpIgnoreCase(k, "Date") == 0:
+      hasDate = true
+    cleanedHeaders.add((k, v))
+
+  if not closeConnection and respClose:
+    closeConnection = true
+
+  if closeConnection:
+    cleanedHeaders["Connection"] = "close"
+  elif request.httpVersion == Http10:
+    cleanedHeaders["Connection"] = "keep-alive"
+
+  if not hasDate and statusCode >= 200 and statusCode < 500:
+    cleanedHeaders["Date"] = httpDate()
+
+  cleanedHeaders["Transfer-Encoding"] = "chunked"
+
+  let isHead = request.httpMethod == "HEAD"
+  request.responseStatus = statusCode
+  request.responseState = rsStreaming
+
+  result = ResponseStream(
+    server: request.server,
+    clientSocket: request.clientSocket,
+    clientId: request.clientId,
+    reactorIdx: request.reactorIdx,
+    request: request,
+    inlineDataEntry: request.inlineDataEntry,
+    inlineNeedsClose: request.inlineNeedsClose,
+    closeConnection: closeConnection,
+    isHead: isHead,
+    closed: false
+  )
+
+  var encoded = OutgoingBuffer()
+  encoded.clientSocket = request.clientSocket
+  encoded.clientId = request.clientId
+  encoded.isStreamContinuation = true
+  encoded.buffer1 = encodeResponse(statusCode, cleanedHeaders, "")
+  result.dispatchStreamBuffer(move encoded)
+
+proc writeChunk*(
+  stream: var ResponseStream,
+  data: sink string
+) {.raises: [], gcsafe.} =
+  ## Encodes `data` as a single HTTP/1.1 chunk and queues it to the owning
+  ## reactor. No-op when `data` is empty, the stream is closed, or the request
+  ## method is `HEAD`.
+  if stream.closed or stream.isHead or data.len == 0:
+    return
+
+  var encoded = OutgoingBuffer()
+  encoded.clientSocket = stream.clientSocket
+  encoded.clientId = stream.clientId
+  encoded.isStreamContinuation = true
+  let hexLen = toHexWithoutLeadingZeroes(data.len)
+  if data.len < 32 * 1024:
+    var buf = newStringOfCap(hexLen.len + 2 + data.len + 2)
+    buf.add(hexLen)
+    buf.add("\r\n")
+    buf.add(data)
+    buf.add("\r\n")
+    encoded.buffer1 = move buf
+  else:
+    var head = newStringOfCap(hexLen.len + 2)
+    head.add(hexLen)
+    head.add("\r\n")
+    encoded.buffer1 = move head
+    var body = move data
+    body.add("\r\n")
+    encoded.buffer2 = move body
+  stream.dispatchStreamBuffer(move encoded)
+
+proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
+  ## Terminates the chunked stream (idempotent), releases the in-flight request
+  ## slot on the owning reactor, and closes or resumes keep-alive as negotiated.
+  if stream.closed:
+    return
+  stream.closed = true
+  if stream.request != nil and stream.request.responseState == rsStreaming:
+    stream.request.responseState = rsResponded
+
+  var encoded = OutgoingBuffer()
+  encoded.clientSocket = stream.clientSocket
+  encoded.clientId = stream.clientId
+  encoded.closeConnection = stream.closeConnection
+  if not stream.isHead:
+    encoded.buffer1 = "0\r\n\r\n"
+  stream.dispatchStreamBuffer(move encoded)
+
+proc rejectHttp*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  statusCode: int
+): bool {.raises: [], gcsafe.} =
+  ## Answers with statusCode and a `Connection: close`, for a request that is
+  ## rejected before or instead of reaching a handler: a request the parser
+  ## refuses (400) and a transfer the server has no room for (503). Further
+  ## bytes on the connection are discarded. Returns false: the connection is
+  ## closed by the select loop once the response has been sent.
+  var headers: HttpHeaders
+  headers["Content-Length"] = "0"
+  headers["Connection"] = "close"
+  # RFC 9110 6.6.1: the response carries Date too, so a rejected request is
+  # answered by a cacheable-looking message rather than a bare line.
+  headers["Date"] = httpDate()
+
+  var encodedResponse = OutgoingBuffer()
+  encodedResponse.clientSocket = clientSocket
+  encodedResponse.clientId = dataEntry.clientId
+  encodedResponse.closeConnection = true
+  encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
+
+  dataEntry.httpRejected = true
+  dataEntry.requestState = IncomingRequestState()
+  dataEntry.bytesReceived = 0
+  dataEntry.phaseStartedAt = 0
+  reactor.releaseRecvBuf(dataEntry)
+
+  reactor.enqueueResponse(move encodedResponse)
+
+proc upgradeToWebSocket*(
+  request: Request
+): WebSocket {.raises: [QummyError], gcsafe.} =
+  ## Upgrades the request to a WebSocket connection. You can immediately start
+  ## calling send().
+  ## Future updates for this WebSocket will be calls to the websocketHandler
+  ## provided to `newServer`. The first event will be onOpen.
+  ## Note: if the client disconnects before receiving this upgrade response,
+  ## no onOpen event will be received.
+  if request.responseState != rsFresh:
+    request.server.log(
+      InfoLevel,
+      "Ignoring upgradeToWebSocket() on a request that has already responded, started streaming, or upgraded"
+    )
+    raise newException(
+      QummyError,
+      "Cannot upgrade a request that has already responded, started streaming, or upgraded"
+    )
+
+  if request.httpMethod != "GET":
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, method must be GET"
+    )
+
+  if request.httpVersion != Http11:
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, HTTP/1.1 is required"
+    )
+
+  if not request.headers.headerContainsToken("Connection", "Upgrade"):
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, missing 'Connection: upgrade' header"
+    )
+
+  if not request.headers.headerContainsToken("Upgrade", "websocket"):
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, missing 'Upgrade: websocket' header"
+    )
+
+  let websocketKey = request.headers["Sec-WebSocket-Key"]
+  if websocketKey.len != 24:
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, invalid Sec-WebSocket-Key header"
+    )
+  var decodedKey: string
+  try:
+    decodedKey = base64.decode(websocketKey)
+  except ValueError:
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, invalid Sec-WebSocket-Key header"
+    )
+  if decodedKey.len != 16:
+    raise newException(
+      BadRequestError,
+      "Invalid request to upgrade, Sec-WebSocket-Key must decode to 16 bytes"
+    )
+
+  let websocketVersion = request.headers["Sec-WebSocket-Version"]
+  if websocketVersion != "13":
+    raise newException(
+      WebSocketVersionError,
+      "Unsupported Sec-WebSocket-Version: " & websocketVersion
+    )
+
+  # Looks good to upgrade
+
+  result = WebSocket(
+    server: request.server,
+    clientSocket: request.clientSocket,
+    clientId: request.clientId,
+    reactorIdx: request.reactorIdx
+  )
+
+  # Track the connection by identity from this moment: the handler may call
+  # `send()` before the 101 has even gone out, so the entry cannot wait for the
+  # select loop to process the upgrade response. Teardown removes it.
+  let reactor = request.server.owningReactor(request.reactorIdx)
+  withLock reactor.sendQueueLock:
+    reactor.activeWebSockets.incl(result)
+    reactor.activeWebSocketsLen.store(reactor.activeWebSockets.len, moRelease)
+
+  let hash = sha1(websocketKey & "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+
+  var headers: HttpHeaders
+  headers["Connection"] = "Upgrade"
+  headers["Upgrade"] = "websocket"
+  headers["Sec-WebSocket-Accept"] = base64.encode(hash)
+
+  request.respond(101, headers)
+
+
+proc trySendHead*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+): SendResult {.inline, raises: [], gcsafe.} =
+  ## Sends from the head outgoing buffer without blocking, advancing its
+  ## `bytesSent` by exactly what the kernel accepted. Distinguishes progress
+  ## (`srSent`), transient backpressure (`srWouldBlock`), and fatal errors
+  ## (`srError`) so the Write-event path retries on EAGAIN/EWOULDBLOCK/EINTR
+  ## and `writeQueuedNow` closes dead sockets immediately.
+  let outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
+  let sendFlags =
+    when defined(posix) and not defined(nimdoc):
+      when declared(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0'i32
+    else:
+      0'i32
+  let bytesSent =
+    if outgoingBuffer.bytesSent < outgoingBuffer.buffer1.len:
+      when defined(posix) and not defined(nimdoc):
+        if outgoingBuffer.buffer2.len > 0:
+          var iov: array[2, IOVec]
+          iov[0].iov_base = outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr
+          iov[0].iov_len =
+            (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).csize_t
+          iov[1].iov_base = outgoingBuffer.buffer2[0].addr
+          iov[1].iov_len = outgoingBuffer.buffer2.len.csize_t
+          var msg: Tmsghdr
+          msg.msg_iov = iov[0].addr
+          msg.msg_iovlen = 2
+          sendmsg(clientSocket, msg.addr, sendFlags)
+        else:
+          clientSocket.send(
+            outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
+            (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
+            sendFlags
+          ).int
+      else:
+        clientSocket.send(
+          outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
+          (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
+          sendFlags
+        ).int
+    else:
+      let buffer2Pos = outgoingBuffer.bytesSent - outgoingBuffer.buffer1.len
+      clientSocket.send(
+        outgoingBuffer.buffer2[buffer2Pos].addr,
+        (outgoingBuffer.buffer2.len - buffer2Pos).cint,
+        sendFlags
+      ).int
+  if bytesSent > 0:
+    outgoingBuffer.bytesSent += bytesSent
+    if reactor != nil and reactor.server != nil:
+      discard reactor.server.totalBytesWritten.fetchAdd(bytesSent.int, moRelaxed)
+    let now = reactor.loopNow()
+    dataEntry.lastActivityAt = now
+    dataEntry.lastWriteAt = now
+    return srSent
+  if bytesSent == 0:
+    return srError
+  let err = osLastError()
+  when defined(windows):
+    if err.cint == WSAEWOULDBLOCK:
+      return srWouldBlock
+  elif defined(posix):
+    if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
+      return srWouldBlock
+  srError
+

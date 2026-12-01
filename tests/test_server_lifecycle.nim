@@ -3,7 +3,7 @@
 ## grace window instead of hanging forever on a stuck worker thread.
 
 include qummy
-from std/strutils import startsWith, formatFloat, ffDecimal
+from std/strutils import startsWith, formatFloat, ffDecimal, find
 
 const port = Port(8143)
 
