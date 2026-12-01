@@ -75,6 +75,10 @@
   <li><a class="reference" href="#encodeHeaders%2Cint%2CHttpHeaders" title="encodeHeaders(statusCode: int; headers: HttpHeaders): string">encodeHeaders(statusCode: int; headers: HttpHeaders): string</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">encodeResponse
+  <li><a class="reference" href="#encodeResponse%2Cint%2CHttpHeaders%2CopenArray%5Bchar%5D" title="encodeResponse(statusCode: int; headers: HttpHeaders; body: openArray[char]): string">encodeResponse(statusCode: int; headers: HttpHeaders; body: openArray[char]): string</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">strictParseHex
   <li><a class="reference" href="#strictParseHex%2CopenArray%5Bchar%5D" title="strictParseHex(s: openArray[char]): int">strictParseHex(s: openArray[char]): int</a></li>
 
@@ -107,6 +111,9 @@
     </ul>
   </details>
 </li>
+<li>
+  <a class="reference reference-toplevel" href="#19" id="69">Exports</a>
+</li>
 
 </ul>
 
@@ -119,7 +126,7 @@
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="common.html">common</a>
+    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="ws_frames.html">ws_frames</a>
   </dl>
 </div>
 <div class="section" id="12">
@@ -144,6 +151,18 @@
   <dd>
     
     
+    
+  </dd>
+</div>
+
+</div>
+<div id="encodeResponse-procs-all">
+  <div id="encodeResponse,int,HttpHeaders,openArray[char]">
+  <dt><pre><span class="Keyword">proc</span> <a href="#encodeResponse%2Cint%2CHttpHeaders%2CopenArray%5Bchar%5D"><span class="Identifier">encodeResponse</span></a><span class="Other">(</span><span class="Identifier">statusCode</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">;</span> <span class="Identifier">headers</span><span class="Other">:</span> <span class="Identifier">HttpHeaders</span><span class="Other">;</span> <span class="Identifier">body</span><span class="Other">:</span> <span class="Identifier">openArray</span><span class="Other">[</span><span class="Identifier">char</span><span class="Other">]</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Encodes HTTP/1.1 status line, headers, and optional inline body into one pre-sized buffer. Common status lines avoid formatting allocations, and each header is scanned for CTL bytes once (RFC 9112 5.5).
     
   </dd>
 </div>
@@ -216,6 +235,12 @@
 
   </dl>
 </div>
+<div class="section" id="19">
+  <h1><a class="toc-backref" href="#19">Exports</a></h1>
+  <dl class="item">
+    <a href="ws_frames.html#unmaskPayload,openArray[char],array[,uint8]"><span class="Identifier">unmaskPayload</span></a>
+  </dl>
+</div>
 
   </div>
 </div>
@@ -223,7 +248,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-11-30 13:52:36 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-01 06:39:14 UTC</small>
       </div>
     </div>
   </div>

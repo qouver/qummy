@@ -84,6 +84,10 @@
   <li><a class="reference" href="#debug%2CFileLogger%2Cvarargs%5Bstring%2C%5D" title="debug(logger: FileLogger; args: varargs[string, `$`])">debug(logger: FileLogger; args: varargs[string, `$`])</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">droppedLines
+  <li><a class="reference" href="#droppedLines%2CFileLogger" title="droppedLines(logger: FileLogger): int">droppedLines(logger: FileLogger): int</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">error
   <li><a class="reference" href="#error%2CFileLogger%2Cvarargs%5Bstring%2C%5D" title="error(logger: FileLogger; args: varargs[string, `$`])">error(logger: FileLogger; args: varargs[string, `$`])</a></li>
 
@@ -97,8 +101,8 @@
 
 </ul>
 <ul class="simple nested-toc-section">newFileLogger
-  <li><a class="reference" href="#newFileLogger%2CFile" title="newFileLogger(file: File): FileLogger">newFileLogger(file: File): FileLogger</a></li>
-<li><a class="reference" href="#newFileLogger%2Cstring" title="newFileLogger(filePath: string): FileLogger">newFileLogger(filePath: string): FileLogger</a></li>
+  <li><a class="reference" href="#newFileLogger%2CFile%2Cint" title="newFileLogger(file: File; maxQueuedLines = 65536): FileLogger">newFileLogger(file: File; maxQueuedLines = 65536): FileLogger</a></li>
+<li><a class="reference" href="#newFileLogger%2Cstring%2Cint" title="newFileLogger(filePath: string; maxQueuedLines = 65536): FileLogger">newFileLogger(filePath: string; maxQueuedLines = 65536): FileLogger</a></li>
 
 </ul>
 
@@ -163,6 +167,18 @@
 </div>
 
 </div>
+<div id="droppedLines-procs-all">
+  <div id="droppedLines,FileLogger">
+  <dt><pre><span class="Keyword">proc</span> <a href="#droppedLines%2CFileLogger"><span class="Identifier">droppedLines</span></a><span class="Other">(</span><span class="Identifier">logger</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Number of non-error log lines dropped because the queue reached <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedLines</span></span></tt>.
+    
+  </dd>
+</div>
+
+</div>
 <div id="error-procs-all">
   <div id="error,FileLogger,varargs[string,]">
   <dt><pre><span class="Keyword">proc</span> <a href="#error%2CFileLogger%2Cvarargs%5Bstring%2C%5D"><span class="Identifier">error</span></a><span class="Other">(</span><span class="Identifier">logger</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a><span class="Other">;</span> <span class="Identifier">args</span><span class="Other">:</span> <span class="Identifier">varargs</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <span class="Other">`</span><span class="Operator">$</span><span class="Other">`</span><span class="Other">]</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> </span><span class="Identifier">inline</span><span class="Other">,</span>
@@ -200,8 +216,8 @@
 
 </div>
 <div id="newFileLogger-procs-all">
-  <div id="newFileLogger,File">
-  <dt><pre><span class="Keyword">proc</span> <a href="#newFileLogger%2CFile"><span class="Identifier">newFileLogger</span></a><span class="Other">(</span><span class="Identifier">file</span><span class="Other">:</span> <span class="Identifier">File</span><span class="Other">)</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a> {.
+  <div id="newFileLogger,File,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newFileLogger%2CFile%2Cint"><span class="Identifier">newFileLogger</span></a><span class="Other">(</span><span class="Identifier">file</span><span class="Other">:</span> <span class="Identifier">File</span><span class="Other">;</span> <span class="Identifier">maxQueuedLines</span> <span class="Other">=</span> <span class="DecNumber">65536</span><span class="Other">)</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">IOError</span><span class="Other">,</span> <span class="Identifier">ResourceExhaustedError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -209,8 +225,8 @@
     
   </dd>
 </div>
-<div id="newFileLogger,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#newFileLogger%2Cstring"><span class="Identifier">newFileLogger</span></a><span class="Other">(</span><span class="Identifier">filePath</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a> {.
+<div id="newFileLogger,string,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#newFileLogger%2Cstring%2Cint"><span class="Identifier">newFileLogger</span></a><span class="Other">(</span><span class="Identifier">filePath</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">maxQueuedLines</span> <span class="Other">=</span> <span class="DecNumber">65536</span><span class="Other">)</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">IOError</span><span class="Other">,</span> <span class="Identifier">ResourceExhaustedError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -230,7 +246,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-11-30 13:52:35 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-01 06:39:14 UTC</small>
       </div>
     </div>
   </div>
