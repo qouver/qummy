@@ -257,3 +257,17 @@ compression buys nothing on the wire and costs both sides CPU.
 The `plain` row in `bench/results/*.md` serves 26 bytes, so it never enters this
 block: the threshold cannot move that table, and a run that does is a
 regression, not a threshold effect.
+
+## Modular Split Verification (`0.8.0` vs `0.7.1`)
+
+Splitting the 4,523-line `src/qummy.nim` monolith into seven internal modules
+was gated with the alternating A/B protocol above (`wrk -t4 -c100 -d8s`, release
+build on macOS arm64, 3 alternating runs each against `0.7.1` `d89bbc3`):
+
+| Workload | `0.7.1` median (range) | `0.8.0` median (range) | Delta |
+| --- | ---: | ---: | ---: |
+| Plaintext worker (`workerThreads = 8`) | 100,642 req/s (99.6k–101.9k) | 101,012 req/s (100.4k–102.5k) | `+0.37%` |
+| Plaintext inline (`inlineHandler = true, workerThreads = 0`) | 105,033 req/s (102.4k–106.3k) | 105,705 req/s (104.7k–106.4k) | `+0.64%` |
+
+Both paths stay inside run-to-run noise with zero throughput regression across
+module boundaries or `deliverInline`.

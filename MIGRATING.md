@@ -27,16 +27,59 @@ Remove `mummy` from your dependencies in the same change, then before you ship:
 grep -rn "import mummy\|requires \"mummy\"" .
 ```
 
+## Upgrading from 0.7.x to 0.8.0
+
+Qummy `0.8.0` ships a modular internal core, composable `Router` middleware and
+route groups, `Request.locals`, and **three focused breaking API changes**:
+
+### 1. `newServer` tuning kwargs moved to `ServerConfig` (`BK-01`)
+
+Simple call sites (`newServer(handler)`, `newServer(handler, wsHandler)`,
+`newServer(handler, logHandler = logger)`) are **unchanged**. Call sites that
+passed tuning kwargs now pass `config = serverConfig(...)`:
+
+```nim
+# Before (0.7.x):
+let server = newServer(handler, workerThreads = 8, maxConnections = 2048, idleTimeout = 15.0)
+
+# After (0.8.0):
+let server = newServer(
+  handler,
+  config = serverConfig(workerThreads = 8, maxConnections = 2048, idleTimeout = 15.0)
+)
+```
+
+`validate(config)` now fails closed with `QummyError` on any negative, `NaN`,
+or `+Inf` timeout (`0.0` explicitly disables a timeout), invalid bounds, or
+`workerThreads = 0` when `inlineHandler = false` or `websocketHandler != nil`.
+
+### 2. Duplicate `respond()` is now a no-op (`BK-02`)
+
+Calling `request.respond(...)` a second time after a non-1xx response (or after
+`startStream` / `upgradeToWebSocket`) now logs at `InfoLevel` and returns
+immediately instead of writing a second response on the wire. This protects
+keep-alive pipelining in middleware chains.
+
+### 3. `Router.routes` is now private and `405` emits `Allow` (`BK-03`)
+
+`Router.routes` is no longer exported directly; use `router.routeCount()` to
+inspect how many routes are registered (for example, replace
+`router.routes.len` with `router.routeCount()`). Default `405 Method Not Allowed`
+responses now include the RFC 9110 §15.5.6 `Allow` header, and custom
+`methodNotAllowedHandler` procs can read it via `request.allowedMethods()`.
+
+---
+
 ## One release at a time
 
 Nothing in the public API broke between 0.4.8 and 0.7.x beyond the 0.5.0 rename
-and the additive options and fixes in [CHANGELOG.md](CHANGELOG.md) (zero
-breaking API changes since 0.5.0). If you were running a vendored 0.4.8 with
-the `copyMem` -> `moveMem` patches copied in by hand, delete the vendor
-directory and install the package through Nimble:
+and the additive options and fixes in [CHANGELOG.md](CHANGELOG.md). `0.8.0`
+introduces the three breaking changes documented above. If you were running a
+vendored 0.4.8 with the `copyMem` -> `moveMem` patches copied in by hand, delete
+the vendor directory and install the package through Nimble:
 
 ```sh
-nimble install qummy@0.7.1
+nimble install qummy@0.8.0
 ```
 
 Qummy carries those patches with regression and mutation gates that upstream's
@@ -62,12 +105,18 @@ additive capabilities and hardening:
   CI, and two gates keep the receive-buffer fix from regressing: ASan on
   `test_overlappingrecv`, and a mutation job that puts `copyMem` back at every
   fixed site and requires the abort.
-- **0.7.0**: RFC 9110/9112/6455 and multipart security hardening, connection
+- **0.7.1**: RFC 9110/9112/6455 and multipart security hardening, connection
   and queue bounds/timeouts, ThreadSanitizer CI coverage, hot-path performance
   optimizations (including O(1) static routing, multi-reactor `ioThreads`, and
   opt-in `inlineHandler`), plus additive IPv6/dual-stack listeners, chunked
   streaming/SSE, incremental multipart parsing/temp-file spilling, and atomic
   metrics getters. Zero breaking API changes.
+- **0.8.0**: modular internal architecture (`src/qummy.nim` reduced to a clean
+  public facade over focused internal modules), `ServerConfig` (`BK-01`),
+  strict HTTP response lifecycle and duplicate-`respond()` no-op (`BK-02`),
+  `Request.locals`, `Router` middleware/groups and RFC 9110 `405 Allow`
+  (`BK-03`), 8/8 ASan mutation coverage (including `multipart.nim`), and a
+  deterministic quality gate.
 - CI also builds and tests on Alpine/musl, which is what production runs.
 
 Fork point, upstream commits and attribution: [NOTICE](NOTICE). Release notes:
