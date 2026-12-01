@@ -5,7 +5,7 @@
 ## proxies, and it walks the header right to left so a client cannot prepend a
 ## value to spoof its address.
 
-import ./server_types, std/[nativesockets, strutils], webby/httpheaders
+import ./server_types, std/strutils, webby/httpheaders
 
 export server_types.CidrBlock
 
@@ -104,7 +104,12 @@ proc parseV6(text: string, value: var array[16, uint8]): bool {.raises: [].} =
     value[2 * k + 1] = uint8(all[k] and 0xFF)
   true
 
-proc parseIp(text: string, isV6: var bool, v4: var uint32, v6: var array[16, uint8]): bool {.raises: [].} =
+proc parseIp*(
+  text: string,
+  isV6: var bool,
+  v4: var uint32,
+  v6: var array[16, uint8]
+): bool {.raises: [], gcsafe.} =
   ## Parses one address, normalizing `::ffff:a.b.c.d` to IPv4.
   if ':' in text:
     var mapped: array[16, uint8]
@@ -142,13 +147,17 @@ proc parseCidr*(cidr: string): CidrBlock {.raises: [ValueError], gcsafe.} =
   var
     address = cidr.strip()
     prefix = -1
-  let slash = address.rfind('/')
-  if slash >= 0:
+  let
+    slash = address.rfind('/')
+    hasSlash = slash >= 0
+  if hasSlash:
     let prefixText = address[slash + 1 .. ^1]
     address = address[0 ..< slash]
     try:
       prefix = parseInt(prefixText)
     except ValueError:
+      raise newException(ValueError, "Invalid CIDR prefix: " & cidr)
+    if prefix < 0:
       raise newException(ValueError, "Invalid CIDR prefix: " & cidr)
   var
     isV6: bool
@@ -157,16 +166,16 @@ proc parseCidr*(cidr: string): CidrBlock {.raises: [ValueError], gcsafe.} =
   if not parseIp(address, isV6, v4, v6):
     raise newException(ValueError, "Invalid CIDR address: " & cidr)
   if isV6:
-    let bits = if prefix < 0: 128 else: prefix
-    if bits > 128:
+    let bits = if hasSlash: prefix else: 128
+    if bits < 0 or bits > 128:
       raise newException(ValueError, "Invalid IPv6 prefix length: " & cidr)
     result.isIpv6 = true
     result.v6Mask = maskBits(bits)
     for k in 0 ..< 16:
       result.v6Net[k] = v6[k] and result.v6Mask[k]
   else:
-    let bits = if prefix < 0: 32 else: prefix
-    if bits > 32:
+    let bits = if hasSlash: prefix else: 32
+    if bits < 0 or bits > 32:
       raise newException(ValueError, "Invalid IPv4 prefix length: " & cidr)
     result.v4Mask = if bits == 0: 0'u32 else: high(uint32) shl (32 - bits)
     result.v4Net = v4 and result.v4Mask
@@ -216,12 +225,16 @@ proc resolveClientIp*(
     else: matchesCidr(remoteAddress, trustedCidrs)
   if not trusted:
     return remoteAddress
-  let forwarded = headers["X-Forwarded-For"]
-  if forwarded.len == 0:
+  var
+    found = false
+    entries: seq[string]
+  for (k, v) in headers:
+    if cmpIgnoreCase(k, "X-Forwarded-For") == 0:
+      found = true
+      for part in v.split(','):
+        entries.add part.strip()
+  if not found:
     return remoteAddress
-  var entries: seq[string]
-  for part in forwarded.split(','):
-    entries.add part.strip()
   var lastValid = remoteAddress
   for k in countdown(entries.len - 1, 0):
     let entry = entries[k]

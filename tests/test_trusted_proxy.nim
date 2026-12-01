@@ -30,7 +30,8 @@ block parseAndMatchIpv6:
   doAssert matchesCidr("::ffff:10.1.2.3", @[parseCidr("10.0.0.0/8")])
 
 block malformedCidrRaises:
-  for bad in ["", "10.0.0.0/33", "::1/129", "abc", "10.0.0.1/abc", "1.2.3"]:
+  for bad in ["", "10.0.0.0/33", "::1/129", "10.0.0.0/-1", "::1/-5",
+              "10.0.0.0/", "abc", "10.0.0.1/abc", "1.2.3"]:
     var raised = false
     try:
       discard parseCidr(bad)
@@ -61,6 +62,26 @@ block spoofedPrefixIsNotTrusted:
   doAssert resolveClientIp(
     "10.0.0.5", headers, @[parseCidr("10.0.0.0/8")]
   ) == "1.2.3.4"
+
+block multipleXffHeadersAreJoinedInWireOrder:
+  let trusted = @[parseCidr("10.0.0.0/8")]
+  # Attacker sent first X-Forwarded-For; trusted proxy appended a second line.
+  var headers: HttpHeaders
+  headers.add(("X-Forwarded-For", "1.2.3.4"))
+  headers.add(("X-Forwarded-For", "203.0.113.9"))
+  doAssert resolveClientIp("10.0.0.5", headers, trusted) == "203.0.113.9"
+
+  # Case-insensitive matching with a trusted hop in the second header.
+  var multiHop: HttpHeaders
+  multiHop.add(("x-forwarded-for", "1.2.3.4"))
+  multiHop.add(("X-FORWARDED-FOR", "203.0.113.9, 10.0.0.7"))
+  doAssert resolveClientIp("10.0.0.5", multiHop, trusted) == "203.0.113.9"
+
+  # An empty trailing X-Forwarded-For header fails closed to remoteAddress.
+  var emptyTail: HttpHeaders
+  emptyTail.add(("X-Forwarded-For", "1.2.3.4"))
+  emptyTail.add(("X-Forwarded-For", ""))
+  doAssert resolveClientIp("10.0.0.5", emptyTail, trusted) == "10.0.0.5"
 
 block malformedEntryFailsClosed:
   let trusted = @[parseCidr("10.0.0.0/8")]
