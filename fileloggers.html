@@ -68,6 +68,9 @@
     <summary><a class="reference reference-toplevel" href="#7" id="57">Types</a></summary>
     <ul class="simple simple-toc-section">
       <li><a class="reference" href="#FileLogger" title="FileLogger = ptr FileLoggerObj">FileLogger</a></li>
+<li><a class="reference" href="#LogFormat" title="LogFormat = enum
+  lfText,                   ## The line the caller wrote, with a newline appended.
+  lfJson                     ## One RFC 8259 object per line: `{&quot;ts&quot;:...,&quot;level&quot;:...,&quot;msg&quot;:...}`.">LogFormat</a></li>
 
     </ul>
   </details>
@@ -101,8 +104,8 @@
 
 </ul>
 <ul class="simple nested-toc-section">newFileLogger
-  <li><a class="reference" href="#newFileLogger%2CFile%2Cint" title="newFileLogger(file: File; maxQueuedLines = 65536): FileLogger">newFileLogger(file: File; maxQueuedLines = 65536): FileLogger</a></li>
-<li><a class="reference" href="#newFileLogger%2Cstring%2Cint" title="newFileLogger(filePath: string; maxQueuedLines = 65536): FileLogger">newFileLogger(filePath: string; maxQueuedLines = 65536): FileLogger</a></li>
+  <li><a class="reference" href="#newFileLogger%2CFile%2Cint" title="newFileLogger(file: File; maxQueuedLines = 65536; format = lfText): FileLogger">newFileLogger(file: File; maxQueuedLines = 65536; format = lfText): FileLogger</a></li>
+<li><a class="reference" href="#newFileLogger%2Cstring%2Cint" title="newFileLogger(filePath: string; maxQueuedLines = 65536; format = lfText): FileLogger">newFileLogger(filePath: string; maxQueuedLines = 65536; format = lfText): FileLogger</a></li>
 
 </ul>
 
@@ -138,6 +141,16 @@
     
   </dd>
 </div>
+<div id="LogFormat">
+  <dt><pre><a href="#LogFormat"><span class="Identifier">LogFormat</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
+  <span class="Identifier">lfText</span><span class="Other">,</span>                   <span class="Comment">## The line the caller wrote, with a newline appended.</span>
+  <span class="Identifier">lfJson</span>                     <span class="Comment">## One RFC 8259 object per line: `{&quot;ts&quot;:...,&quot;level&quot;:...,&quot;msg&quot;:...}`.</span></pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
 
   </dl>
 </div>
@@ -158,7 +171,7 @@
 <div id="debug-procs-all">
   <div id="debug,FileLogger,varargs[string,]">
   <dt><pre><span class="Keyword">proc</span> <a href="#debug%2CFileLogger%2Cvarargs%5Bstring%2C%5D"><span class="Identifier">debug</span></a><span class="Other">(</span><span class="Identifier">logger</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a><span class="Other">;</span> <span class="Identifier">args</span><span class="Other">:</span> <span class="Identifier">varargs</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <span class="Other">`</span><span class="Operator">$</span><span class="Other">`</span><span class="Other">]</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> </span><span class="Identifier">inline</span><span class="Other">,</span>
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Adds a debug log entry to the queue. Log entries are taken from the queue and written to the file by an internal thread.
@@ -182,7 +195,7 @@
 <div id="error-procs-all">
   <div id="error,FileLogger,varargs[string,]">
   <dt><pre><span class="Keyword">proc</span> <a href="#error%2CFileLogger%2Cvarargs%5Bstring%2C%5D"><span class="Identifier">error</span></a><span class="Other">(</span><span class="Identifier">logger</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a><span class="Other">;</span> <span class="Identifier">args</span><span class="Other">:</span> <span class="Identifier">varargs</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <span class="Other">`</span><span class="Operator">$</span><span class="Other">`</span><span class="Other">]</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> </span><span class="Identifier">inline</span><span class="Other">,</span>
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Error logs skip the queue and are flushed directly by the calling thread.
@@ -194,7 +207,7 @@
 <div id="info-procs-all">
   <div id="info,FileLogger,varargs[string,]">
   <dt><pre><span class="Keyword">proc</span> <a href="#info%2CFileLogger%2Cvarargs%5Bstring%2C%5D"><span class="Identifier">info</span></a><span class="Other">(</span><span class="Identifier">logger</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a><span class="Other">;</span> <span class="Identifier">args</span><span class="Other">:</span> <span class="Identifier">varargs</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <span class="Other">`</span><span class="Operator">$</span><span class="Other">`</span><span class="Other">]</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> </span><span class="Identifier">inline</span><span class="Other">,</span>
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Adds an info log entry to the queue. Log entries are taken from the queue and written to the file by an internal thread.
@@ -206,7 +219,7 @@
 <div id="log-procs-all">
   <div id="log,FileLogger,LogLevel,varargs[string,]">
   <dt><pre><span class="Keyword">proc</span> <a href="#log%2CFileLogger%2CLogLevel%2Cvarargs%5Bstring%2C%5D"><span class="Identifier">log</span></a><span class="Other">(</span><span class="Identifier">logger</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a><span class="Other">;</span> <span class="Identifier">level</span><span class="Other">:</span> <a href="common.html#LogLevel"><span class="Identifier">LogLevel</span></a><span class="Other">;</span> <span class="Identifier">args</span><span class="Other">:</span> <span class="Identifier">varargs</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">,</span> <span class="Other">`</span><span class="Operator">$</span><span class="Other">`</span><span class="Other">]</span><span class="Other">)</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Adds a log entry to the queue. Log entries are taken from the queue and written to the file by an internal thread. Error logs skip the queue and are flushed directly by the calling thread.
@@ -217,20 +230,20 @@
 </div>
 <div id="newFileLogger-procs-all">
   <div id="newFileLogger,File,int">
-  <dt><pre><span class="Keyword">proc</span> <a href="#newFileLogger%2CFile%2Cint"><span class="Identifier">newFileLogger</span></a><span class="Other">(</span><span class="Identifier">file</span><span class="Other">:</span> <span class="Identifier">File</span><span class="Other">;</span> <span class="Identifier">maxQueuedLines</span> <span class="Other">=</span> <span class="DecNumber">65536</span><span class="Other">)</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a> {.
+  <dt><pre><span class="Keyword">proc</span> <a href="#newFileLogger%2CFile%2Cint"><span class="Identifier">newFileLogger</span></a><span class="Other">(</span><span class="Identifier">file</span><span class="Other">:</span> <span class="Identifier">File</span><span class="Other">;</span> <span class="Identifier">maxQueuedLines</span> <span class="Other">=</span> <span class="DecNumber">65536</span><span class="Other">;</span> <span class="Identifier">format</span> <span class="Other">=</span> <span class="Identifier">lfText</span><span class="Other">)</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">IOError</span><span class="Other">,</span> <span class="Identifier">ResourceExhaustedError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    
+    Creates a logger writing to an already open <tt class="docutils literal"><span class="pre"><span class="Identifier">file</span></span></tt>. <tt class="docutils literal"><span class="pre"><span class="Identifier">format</span> <span class="Operator">=</span> <span class="Identifier">lfJson</span></span></tt> emits one RFC 8259 object per line instead of the plain text.
     
   </dd>
 </div>
 <div id="newFileLogger,string,int">
-  <dt><pre><span class="Keyword">proc</span> <a href="#newFileLogger%2Cstring%2Cint"><span class="Identifier">newFileLogger</span></a><span class="Other">(</span><span class="Identifier">filePath</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">maxQueuedLines</span> <span class="Other">=</span> <span class="DecNumber">65536</span><span class="Other">)</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a> {.
+  <dt><pre><span class="Keyword">proc</span> <a href="#newFileLogger%2Cstring%2Cint"><span class="Identifier">newFileLogger</span></a><span class="Other">(</span><span class="Identifier">filePath</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">maxQueuedLines</span> <span class="Other">=</span> <span class="DecNumber">65536</span><span class="Other">;</span> <span class="Identifier">format</span> <span class="Other">=</span> <span class="Identifier">lfText</span><span class="Other">)</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">IOError</span><span class="Other">,</span> <span class="Identifier">ResourceExhaustedError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    
+    Creates a logger appending to <tt class="docutils literal"><span class="pre"><span class="Identifier">filePath</span></span></tt>.
     
   </dd>
 </div>
@@ -246,7 +259,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-01 12:35:30 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-01 22:34:43 UTC</small>
       </div>
     </div>
   </div>

@@ -115,6 +115,10 @@
           config: ServerConfig = defaultServerConfig()): Server</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">perPeerConnectionsRejected
+  <li><a class="reference" href="#perPeerConnectionsRejected%2CServer" title="perPeerConnectionsRejected(server: Server): int">perPeerConnectionsRejected(server: Server): int</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">queuedTaskCount
   <li><a class="reference" href="#queuedTaskCount%2CServer" title="queuedTaskCount(server: Server): int">queuedTaskCount(server: Server): int</a></li>
 
@@ -132,7 +136,7 @@
 
 </ul>
 <ul class="simple nested-toc-section">serverConfig
-  <li><a class="reference" href="#serverConfig%2Cint%2Cint%2Cint%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat" title="serverConfig(workerThreads = max(countProcessors() * 10, 1); ioThreads = 1;
+  <li><a class="reference" href="#serverConfig%2Cint%2Cint%2Cint%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cseq%5Bstring%5D%2Cint%2Cint" title="serverConfig(workerThreads = max(countProcessors() * 10, 1); ioThreads = 1;
              inlineHandler = false; tcpNoDelay = true; maxHeadersLen = 8 * 1024;
              maxBodyLen = 1024 * 1024; maxMessageLen = 64 * 1024;
              maxConnections = 4096; maxQueuedTasks = 4096;
@@ -141,7 +145,9 @@
              maxAwaitingDispatch = defaultMaxAwaitingDispatch;
              headerTimeout = 10.0; bodyTimeout = 60.0; idleTimeout = 10.0;
              writeTimeout = 30.0; websocketIdleTimeout = 0.0;
-             shutdownDrainTimeout = 10.0): ServerConfig">serverConfig(workerThreads = max(countProcessors() * 10, 1); ioThreads = 1;
+             shutdownDrainTimeout = 10.0; fileTransferTimeout = 300.0;
+             trustedProxies: seq[string] = @[]; maxConnectionsPerPeer = 0;
+             overloadRetryAfter = 1): ServerConfig">serverConfig(workerThreads = max(countProcessors() * 10, 1); ioThreads = 1;
              inlineHandler = false; tcpNoDelay = true; maxHeadersLen = 8 * 1024;
              maxBodyLen = 1024 * 1024; maxMessageLen = 64 * 1024;
              maxConnections = 4096; maxQueuedTasks = 4096;
@@ -150,7 +156,13 @@
              maxAwaitingDispatch = defaultMaxAwaitingDispatch;
              headerTimeout = 10.0; bodyTimeout = 60.0; idleTimeout = 10.0;
              writeTimeout = 30.0; websocketIdleTimeout = 0.0;
-             shutdownDrainTimeout = 10.0): ServerConfig</a></li>
+             shutdownDrainTimeout = 10.0; fileTransferTimeout = 300.0;
+             trustedProxies: seq[string] = @[]; maxConnectionsPerPeer = 0;
+             overloadRetryAfter = 1): ServerConfig</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">serveUnix
+  <li><a class="reference" href="#serveUnix%2CServer%2Cstring%2Cint" title="serveUnix(server: Server; socketPath: string; permissions: int = 0o000000000660)">serveUnix(server: Server; socketPath: string; permissions: int = 0o000000000660)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">slowConsumersClosed
@@ -192,7 +204,7 @@
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="internal.html">internal</a>, <a class="reference external" href="listener.html">listener</a>, <a class="reference external" href="reactor.html">reactor</a>, <a class="reference external" href="response_io.html">response_io</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="workers.html">workers</a>
+    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="internal.html">internal</a>, <a class="reference external" href="ip_limits.html">ip_limits</a>, <a class="reference external" href="listener.html">listener</a>, <a class="reference external" href="metrics.html">metrics</a>, <a class="reference external" href="reactor.html">reactor</a>, <a class="reference external" href="response_io.html">response_io</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="trusted_proxy.html">trusted_proxy</a>, <a class="reference external" href="workers.html">workers</a>
   </dl>
 </div>
 <div class="section" id="12">
@@ -334,6 +346,18 @@
 </div>
 
 </div>
+<div id="perPeerConnectionsRejected-procs-all">
+  <div id="perPeerConnectionsRejected,Server">
+  <dt><pre><span class="Keyword">proc</span> <a href="#perPeerConnectionsRejected%2CServer"><span class="Identifier">perPeerConnectionsRejected</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="server_types.html#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Connections answered 503 because one transport peer already held <tt class="docutils literal"><span class="pre"><span class="Identifier">maxConnectionsPerPeer</span></span></tt> connections.
+    
+  </dd>
+</div>
+
+</div>
 <div id="queuedTaskCount-procs-all">
   <div id="queuedTaskCount,Server">
   <dt><pre><span class="Keyword">proc</span> <a href="#queuedTaskCount%2CServer"><span class="Identifier">queuedTaskCount</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="server_types.html#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
@@ -363,7 +387,7 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#retainedEventBytes%2CServer"><span class="Identifier">retainedEventBytes</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="server_types.html#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Payload bytes of incoming WebSocket events that are queued and not yet handed to the handler. Bounded by <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt> per connection. This reaches 0 once every connection's events have been delivered or dropped; a high RSS after that is allocator high-water, not retained state.
+    Payload bytes of incoming WebSocket events that are queued and not yet handed to the handler. Bounded by <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt> per connection. This reaches 0 once every connection's events have been delivered or dropped; a high RSS after that is allocator high-water, not retained state. Lock-free: the counter is atomic, so <tt class="docutils literal"><span class="pre"><span class="Identifier">metrics</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> can read it too.
     
   </dd>
 </div>
@@ -384,8 +408,8 @@
 
 </div>
 <div id="serverConfig-procs-all">
-  <div id="serverConfig,int,int,int,float,float,float,float,float,float">
-  <dt><pre><span class="Keyword">proc</span> <a href="#serverConfig%2Cint%2Cint%2Cint%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat"><span class="Identifier">serverConfig</span></a><span class="Other">(</span><span class="Identifier">workerThreads</span> <span class="Other">=</span> <span class="Identifier">max</span><span class="Other">(</span><span class="Identifier">countProcessors</span><span class="Other">(</span><span class="Other">)</span> <span class="Operator">*</span> <span class="DecNumber">10</span><span class="Other">,</span> <span class="DecNumber">1</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">ioThreads</span> <span class="Other">=</span> <span class="DecNumber">1</span><span class="Other">;</span>
+  <div id="serverConfig,int,int,int,float,float,float,float,float,float,float,seq[string],int,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#serverConfig%2Cint%2Cint%2Cint%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cseq%5Bstring%5D%2Cint%2Cint"><span class="Identifier">serverConfig</span></a><span class="Other">(</span><span class="Identifier">workerThreads</span> <span class="Other">=</span> <span class="Identifier">max</span><span class="Other">(</span><span class="Identifier">countProcessors</span><span class="Other">(</span><span class="Other">)</span> <span class="Operator">*</span> <span class="DecNumber">10</span><span class="Other">,</span> <span class="DecNumber">1</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">ioThreads</span> <span class="Other">=</span> <span class="DecNumber">1</span><span class="Other">;</span>
                   <span class="Identifier">inlineHandler</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">;</span> <span class="Identifier">tcpNoDelay</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">;</span>
                   <span class="Identifier">maxHeadersLen</span> <span class="Other">=</span> <span class="DecNumber">8</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span> <span class="Identifier">maxBodyLen</span> <span class="Other">=</span> <span class="DecNumber">1024</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span>
                   <span class="Identifier">maxMessageLen</span> <span class="Other">=</span> <span class="DecNumber">64</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span> <span class="Identifier">maxConnections</span> <span class="Other">=</span> <span class="DecNumber">4096</span><span class="Other">;</span>
@@ -394,11 +418,28 @@
                   <span class="Identifier">maxAwaitingDispatch</span> <span class="Other">=</span> <span class="Identifier">defaultMaxAwaitingDispatch</span><span class="Other">;</span>
                   <span class="Identifier">headerTimeout</span> <span class="Other">=</span> <span class="FloatNumber">10.0</span><span class="Other">;</span> <span class="Identifier">bodyTimeout</span> <span class="Other">=</span> <span class="FloatNumber">60.0</span><span class="Other">;</span> <span class="Identifier">idleTimeout</span> <span class="Other">=</span> <span class="FloatNumber">10.0</span><span class="Other">;</span>
                   <span class="Identifier">writeTimeout</span> <span class="Other">=</span> <span class="FloatNumber">30.0</span><span class="Other">;</span> <span class="Identifier">websocketIdleTimeout</span> <span class="Other">=</span> <span class="FloatNumber">0.0</span><span class="Other">;</span>
-                  <span class="Identifier">shutdownDrainTimeout</span> <span class="Other">=</span> <span class="FloatNumber">10.0</span><span class="Other">)</span><span class="Other">:</span> <a href="server_types.html#ServerConfig"><span class="Identifier">ServerConfig</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+                  <span class="Identifier">shutdownDrainTimeout</span> <span class="Other">=</span> <span class="FloatNumber">10.0</span><span class="Other">;</span> <span class="Identifier">fileTransferTimeout</span> <span class="Other">=</span> <span class="FloatNumber">300.0</span><span class="Other">;</span>
+                  <span class="Identifier">trustedProxies</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> <span class="Other">=</span> <span class="Operator">@</span><span class="Other">[</span><span class="Other">]</span><span class="Other">;</span> <span class="Identifier">maxConnectionsPerPeer</span> <span class="Other">=</span> <span class="DecNumber">0</span><span class="Other">;</span>
+                  <span class="Identifier">overloadRetryAfter</span> <span class="Other">=</span> <span class="DecNumber">1</span><span class="Other">)</span><span class="Other">:</span> <a href="server_types.html#ServerConfig"><span class="Identifier">ServerConfig</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Convenience constructor for <tt class="docutils literal"><span class="pre"><span class="Identifier">ServerConfig</span></span></tt> allowing callers to override only the fields they need while keeping production defaults for the rest.
+    
+  </dd>
+</div>
+
+</div>
+<div id="serveUnix-procs-all">
+  <div id="serveUnix,Server,string,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#serveUnix%2CServer%2Cstring%2Cint"><span class="Identifier">serveUnix</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="server_types.html#Server"><span class="Identifier">Server</span></a><span class="Other">;</span> <span class="Identifier">socketPath</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+               <span class="Identifier">permissions</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">0o000000000660</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><a href="common.html#QummyError"><span class="Identifier">QummyError</span></a><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    <p>Serves on an <tt class="docutils literal"><span class="pre"><span class="Identifier">AF_UNIX</span></span></tt> stream socket at <tt class="docutils literal"><span class="pre"><span class="Identifier">socketPath</span></span></tt>. POSIX only.</p>
+<p>The file is created with <tt class="docutils literal"><span class="pre"><span class="Identifier">permissions</span></span></tt> (default <tt class="docutils literal"><span class="pre"><span class="OctNumber">0o660</span></span></tt>). An existing socket is replaced only when nothing is listening on it; a live socket, or any regular file at that path, raises <tt class="docutils literal"><span class="pre"><span class="Identifier">QummyError</span></span></tt>. On <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> the file is removed only if this server still owns it.</p>
+
     
   </dd>
 </div>
@@ -468,7 +509,7 @@
 <div class="section" id="19">
   <h1><a class="toc-backref" href="#19">Exports</a></h1>
   <dl class="item">
-    <a href="common.html#HttpVersion"><span class="Identifier">HttpVersion</span></a>, <a href="common.html#LogHandler"><span class="Identifier">LogHandler</span></a>, <a href="common.html#LogLevel"><span class="Identifier">LogLevel</span></a>, <a href="common.html#PathParams"><span class="Identifier">PathParams</span></a>, <a href="common.html#QummyError"><span class="Identifier">QummyError</span></a>, <a href="common.html#RequestLocals"><span class="Identifier">RequestLocals</span></a>, <a href="common.html#[],RequestLocals,string"><span class="Identifier">[]</span></a>, <a href="common.html#[],PathParams,string"><span class="Identifier">[]</span></a>, <a href="common.html#[]=,RequestLocals,string,string"><span class="Identifier">[]=</span></a>, <a href="common.html#[]=,PathParams,string,string"><span class="Identifier">[]=</span></a>, <a href="common.html#clear,RequestLocals"><span class="Identifier">clear</span></a>, <a href="common.html#contains,RequestLocals,string"><span class="Identifier">contains</span></a>, <a href="common.html#contains,PathParams,string"><span class="Identifier">contains</span></a>, <a href="common.html#del,RequestLocals,string"><span class="Identifier">del</span></a>, <a href="common.html#echoLogger,LogLevel,varargs[string]"><span class="Identifier">echoLogger</span></a>, <a href="common.html#getOrDefault,RequestLocals,string,string"><span class="Identifier">getOrDefault</span></a>, <a href="common.html#getOrDefault,PathParams,string,string"><span class="Identifier">getOrDefault</span></a>, <a href="common.html#len,RequestLocals"><span class="Identifier">len</span></a>, <a href="common.html#toBase.c,PathParams"><span class="Identifier">toBase</span></a>, <a href="common.html#toBase.c,PathParams_2"><span class="Identifier">toBase</span></a>, <a href="server_types.html#WebSocketVersionError"><span class="Identifier">WebSocketVersionError</span></a>, <a href="server_types.html#BadRequestError"><span class="Identifier">BadRequestError</span></a>, <a href="server_types.html#RequestObj"><span class="Identifier">RequestObj</span></a>, <a href="server_types.html#Request"><span class="Identifier">Request</span></a>, <a href="server_types.html#ResponseStream"><span class="Identifier">ResponseStream</span></a>, <a href="server_types.html#WebSocket"><span class="Identifier">WebSocket</span></a>, <a href="server_types.html#Message"><span class="Identifier">Message</span></a>, <a href="server_types.html#WebSocketEvent"><span class="Identifier">WebSocketEvent</span></a>, <a href="server_types.html#MessageKind"><span class="Identifier">MessageKind</span></a>, <a href="server_types.html#ServerConfig"><span class="Identifier">ServerConfig</span></a>, <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a>, <a href="server_types.html#WebSocketHandler"><span class="Identifier">WebSocketHandler</span></a>, <a href="server_types.html#Server"><span class="Identifier">Server</span></a>, <a href="server_types.html#$,Request"><span class="Identifier">$</span></a>, <a href="server_types.html#$,WebSocket"><span class="Identifier">$</span></a>, <a href="server_types.html#responded,Request"><span class="Identifier">responded</span></a>, <a href="server_types.html#allowedMethods,Request"><span class="Identifier">allowedMethods</span></a>, <a href="response_io.html#send,WebSocket,sinkstring"><span class="Identifier">send</span></a>, <a href="response_io.html#close,WebSocket"><span class="Identifier">close</span></a>, <a href="response_io.html#respond,Request,int,sinkHttpHeaders,sinkstring"><span class="Identifier">respond</span></a>, <a href="response_io.html#startStream,Request,int,sinkHttpHeaders"><span class="Identifier">startStream</span></a>, <a href="response_io.html#writeChunk,ResponseStream,sinkstring"><span class="Identifier">writeChunk</span></a>, <a href="response_io.html#finish,ResponseStream"><span class="Identifier">finish</span></a>, <a href="response_io.html#upgradeToWebSocket,Request"><span class="Identifier">upgradeToWebSocket</span></a>
+    <a href="common.html#HttpVersion"><span class="Identifier">HttpVersion</span></a>, <a href="common.html#LogHandler"><span class="Identifier">LogHandler</span></a>, <a href="common.html#LogLevel"><span class="Identifier">LogLevel</span></a>, <a href="common.html#PathParams"><span class="Identifier">PathParams</span></a>, <a href="common.html#QummyError"><span class="Identifier">QummyError</span></a>, <a href="common.html#RequestLocals"><span class="Identifier">RequestLocals</span></a>, <a href="common.html#[],RequestLocals,string"><span class="Identifier">[]</span></a>, <a href="common.html#[],PathParams,string"><span class="Identifier">[]</span></a>, <a href="common.html#[]=,RequestLocals,string,string"><span class="Identifier">[]=</span></a>, <a href="common.html#[]=,PathParams,string,string"><span class="Identifier">[]=</span></a>, <a href="common.html#clear,RequestLocals"><span class="Identifier">clear</span></a>, <a href="common.html#contains,RequestLocals,string"><span class="Identifier">contains</span></a>, <a href="common.html#contains,PathParams,string"><span class="Identifier">contains</span></a>, <a href="common.html#del,RequestLocals,string"><span class="Identifier">del</span></a>, <a href="common.html#echoLogger,LogLevel,varargs[string]"><span class="Identifier">echoLogger</span></a>, <a href="common.html#getOrDefault,RequestLocals,string,string"><span class="Identifier">getOrDefault</span></a>, <a href="common.html#getOrDefault,PathParams,string,string"><span class="Identifier">getOrDefault</span></a>, <a href="common.html#len,RequestLocals"><span class="Identifier">len</span></a>, <a href="common.html#toBase.c,PathParams"><span class="Identifier">toBase</span></a>, <a href="common.html#toBase.c,PathParams_2"><span class="Identifier">toBase</span></a>, <a href="ip_limits.html#normalizePeerKey,string"><span class="Identifier">normalizePeerKey</span></a>, <a href="trusted_proxy.html#clientIp,Request"><span class="Identifier">clientIp</span></a>, <a href="trusted_proxy.html#validateOrigin,Request,openArray[string]"><span class="Identifier">validateOrigin</span></a>, <a href="trusted_proxy.html#parseCidr,string"><span class="Identifier">parseCidr</span></a>, <a href="trusted_proxy.html#matchesCidr,string,openArray[CidrBlock]"><span class="Identifier">matchesCidr</span></a>, <a href="server_types.html#WebSocketVersionError"><span class="Identifier">WebSocketVersionError</span></a>, <a href="server_types.html#BadRequestError"><span class="Identifier">BadRequestError</span></a>, <a href="server_types.html#RequestObj"><span class="Identifier">RequestObj</span></a>, <a href="server_types.html#Request"><span class="Identifier">Request</span></a>, <a href="server_types.html#ResponseStream"><span class="Identifier">ResponseStream</span></a>, <a href="server_types.html#WebSocket"><span class="Identifier">WebSocket</span></a>, <a href="server_types.html#Message"><span class="Identifier">Message</span></a>, <a href="server_types.html#WebSocketEvent"><span class="Identifier">WebSocketEvent</span></a>, <a href="server_types.html#MessageKind"><span class="Identifier">MessageKind</span></a>, <a href="server_types.html#ServerConfig"><span class="Identifier">ServerConfig</span></a>, <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a>, <a href="server_types.html#WebSocketHandler"><span class="Identifier">WebSocketHandler</span></a>, <a href="server_types.html#Server"><span class="Identifier">Server</span></a>, <a href="server_types.html#ServerMetrics"><span class="Identifier">ServerMetrics</span></a>, <a href="server_types.html#metrics,Server"><span class="Identifier">metrics</span></a>, <a href="server_types.html#$,Request"><span class="Identifier">$</span></a>, <a href="server_types.html#$,WebSocket"><span class="Identifier">$</span></a>, <a href="server_types.html#responded,Request"><span class="Identifier">responded</span></a>, <a href="server_types.html#allowedMethods,Request"><span class="Identifier">allowedMethods</span></a>, <a href="response_io.html#send,WebSocket,sinkstring"><span class="Identifier">send</span></a>, <a href="response_io.html#close,WebSocket"><span class="Identifier">close</span></a>, <a href="response_io.html#respond,Request,int,sinkHttpHeaders,sinkstring"><span class="Identifier">respond</span></a>, <a href="response_io.html#startStream,Request,int,sinkHttpHeaders"><span class="Identifier">startStream</span></a>, <a href="response_io.html#writeChunk,ResponseStream,sinkstring"><span class="Identifier">writeChunk</span></a>, <a href="response_io.html#finish,ResponseStream"><span class="Identifier">finish</span></a>, <a href="response_io.html#upgradeToWebSocket,Request"><span class="Identifier">upgradeToWebSocket</span></a>, <a href="response_io.html#mergeResponseHeaders,HttpHeaders,HttpHeaders"><span class="Identifier">mergeResponseHeaders</span></a>, <a href="metrics.html#prometheusMetrics,Server,string"><span class="Identifier">prometheusMetrics</span></a>, <a href="metrics.html#formatPrometheus,ServerMetrics,string,string"><span class="Identifier">formatPrometheus</span></a>, <a href="metrics.html#metricsHandler,Server,string"><span class="Identifier">metricsHandler</span></a>
   </dl>
 </div>
 
@@ -478,7 +519,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-01 12:35:27 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-01 22:34:40 UTC</small>
       </div>
     </div>
   </div>
