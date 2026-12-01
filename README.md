@@ -47,14 +47,29 @@ Alpine/musl, which is what production runs.
   and scoped `router.group` middleware chains, emits RFC 9110 `Allow` on `405`,
   and matches dynamic segments without per-request allocations.
 - **Bounds, timeouts, and observability**: `newServer(..., config = serverConfig(...))`
-  configures `maxConnections`, `maxQueuedTasks`, `maxQueuedBytes`,
-  `maxQueuedEventBytes`, `maxAwaitingDispatch`, `headerTimeout`, `bodyTimeout`,
-  `idleTimeout`, `writeTimeout`, `websocketIdleTimeout`, and
-  `shutdownDrainTimeout` with fail-closed validation. Atomic getters
-  (`activeConnections`, `queuedTaskCount`, `busyWorkerCount`, `requestsTotal`,
-  `bytesRead`, `bytesWritten`, `connectionsRejected`, `tasksRejected`,
-  `acceptFailureCount`, `slowConsumersClosed`, `activeWebSocketCount`) expose
-  runtime state without locks.
+  configures `maxConnections`, `maxConnectionsPerPeer`, `maxQueuedTasks`,
+  `maxQueuedBytes`, `maxQueuedEventBytes`, `maxAwaitingDispatch`,
+  `headerTimeout`, `bodyTimeout`, `idleTimeout`, `writeTimeout`,
+  `websocketIdleTimeout`, `shutdownDrainTimeout`, and `fileTransferTimeout` with
+  fail-closed validation. `server.metrics()` returns a `ServerMetrics` snapshot
+  (active connections and WebSockets, queue depths, `2xx`..`5xx` response
+  classes, bytes, rejections, dropped events) read without taking a lock, and
+  `qummy/metrics` renders it in the Prometheus text exposition format 0.0.4.
+- **Static files over `sendfile`**: `qummy/static_files` provides `respondFile`
+  (kernel `sendfile`, `ETag`/`304`, `Range`/`206`/`416`) and
+  `staticDirHandler`, whose containment check runs on the open descriptor rather
+  than the path string.
+- **UNIX socket listener**: `server.serveUnix("/run/app.sock")` serves on an
+  `AF_UNIX` stream socket, replacing a stale socket but never a live one, and
+  unlinking only the socket it bound.
+- **Opt-in connection and request limits**: `maxConnectionsPerPeer` (IPv6
+  aggregated by `/64`), `qummy/trusted_proxy` for `X-Forwarded-For` resolution
+  behind a known proxy plus an exact-match WebSocket `Origin` check, and
+  `qummy/ratelimit` for a token-bucket limiter with `429`/`Retry-After`.
+- **Middleware and helpers**: `qummy/middlewares` (CORS with `Vary: Origin`,
+  security headers, request ID, recovery), `qummy/cookies` (RFC 6265 with
+  `__Host-`/`__Secure-` and `SameSite=None`+`Secure` enforcement), and
+  `qummy/helpers` (`respondText`/`Html`/`Json`, `redirect`, SSE).
 - **Scaling options**: `ioThreads > 1` runs multiple IO reactors (`SO_REUSEPORT`
   on Linux, round-robin accept distribution elsewhere). `inlineHandler = true`
   is strictly opt-in for fast, non-blocking HTTP handlers executed directly on
@@ -180,6 +195,7 @@ Method, workloads and how to read the rows: [docs/benchmarks.md](docs/benchmarks
 | Document | Contents |
 | --- | --- |
 | [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, workloads, caveats |
+| [docs/security-hotspot-review-0.9.md](docs/security-hotspot-review-0.9.md) | 0.9.0 security hotspot sign-off |
 | [MIGRATING.md](MIGRATING.md) | moving a project from Mummy to Qummy |
 | [CHANGELOG.md](CHANGELOG.md) | release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, sending a change |

@@ -271,3 +271,77 @@ build on macOS arm64, 3 alternating runs each against `0.7.1` `d89bbc3`):
 
 Both paths stay inside run-to-run noise with zero throughput regression across
 module boundaries or `deliverInline`.
+
+## 0.9.0 Feature Verification
+
+Four measurements, each comparing one 0.9.0 feature against the code path it
+replaces. Same machine, same alternating protocol as above unless a row says
+otherwise; the raw numbers are in this section because each one needs setup the
+full `bench/run.sh` harness does not do.
+
+### Plaintext throughput: `0.8.0` vs `0.9.0`
+
+The release must not cost throughput on the path every request takes. Built
+`bench/servers/srv_qummy.nim` from tag `0.8.0` and from this tree, three
+alternating runs each, `wrk -t4 -c100 -d8s --latency`, `workerThreads = 8`:
+
+| Build | Median req/s | Runs |
+| --- | ---: | --- |
+| `0.8.0` | 98,013 | 98,013 / 97,168 / 98,071 |
+| `0.9.0` | 98,636 | 98,636 / 96,856 / 98,876 |
+
+`+0.63%` median, inside the run-to-run spread. Every 0.9.0 hot-path change is
+opt-in (`staticDirHandler`, `serveUnix`, `clientIp`, the rate limiter): a server
+that does not call them runs the 0.8.0 code path.
+
+### `sendfile` vs an in-memory body, 4 MiB
+
+One server, two routes over the same 4 MiB payload: `/mem` builds the body in
+memory per request, `/file` serves it with `respondFile`. `wrk -t2 -c8 -d4s`,
+the concurrency a file server sees when a few clients pull large objects
+(fewer, larger transfers than the plaintext table's `-c100`):
+
+| Route | Median req/s | Median transfer | Runs (req/s) |
+| --- | ---: | ---: | --- |
+| `/mem` (in-memory body) | 1,132 | 4.42 GB/s | 1,131 / 1,132 / 1,147 |
+| `/file` (`sendfile`) | 2,662 | 10.40 GB/s | 2,642 / 2,662 / 2,712 |
+
+`2.35x` the requests and `2.35x` the bytes, because the file body never enters
+the process: `sendfile` copies from the page cache into the socket. The gap
+widens with file size and closes at a few kilobytes, where the in-memory path
+is already one `write`.
+
+### `AF_UNIX` vs TCP loopback
+
+The same handler served over `127.0.0.1` and over an `AF_UNIX` stream socket,
+20,000 keep-alive requests on one connection, best of three Python client runs
+per sample (the client is the bottleneck in both cases, which is why the number
+is microseconds per request and not requests per second):
+
+| Transport | Best of 3, median of 3 samples |
+| --- | ---: |
+| TCP `127.0.0.1` | 7.69 us/request |
+| `AF_UNIX` | 4.33 us/request |
+
+`1.78x` fewer microseconds per request: no TCP handshake, no checksum, no
+routing. This is the case for `serveUnix` behind a reverse proxy on the same
+host.
+
+### `validUtf8` ASCII fast path
+
+The 64-bit ASCII fast path (`PERF-8`) is a differential correctness change
+first: `tests/test_utf8_fastpath.nim` compares it against a byte-by-byte oracle
+over every alignment, every length from 0 to 64, every byte value, and the
+surrogate/overlong/U+110000 cases. The performance claim is narrower than it
+looks and it is reported honestly: on this machine a microbenchmark over
+1 KiB, 16 KiB, and 1 MiB ASCII payloads shows **no measurable difference**
+between the two implementations (medians within `±2%` of each other across
+alternating runs). The byte-at-a-time loop already runs at memory bandwidth for
+a payload that size; the 8-byte loop only removes instructions that were not the
+bottleneck.
+
+The fast path stays because it is correct (verified differentially) and costs
+nothing, not because it is faster on this hardware. A workload that validates
+many small text frames may see a gain on a core where the per-byte branch is
+mispredicted more often; that was not reproducible here.
+
