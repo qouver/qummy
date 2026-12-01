@@ -1963,7 +1963,7 @@ proc afterRecvWebSocket(
         if not validUtf8(message.data):
           server.log(DebugLevel, "Dropped WebSocket, invalid UTF-8 in text")
           reactor.sendCloseFrame(clientSocket, dataEntry, true, 1007)
-          continue
+          return false
         message.kind = TextMessage
       of 0x2: # Binary
         message.kind = BinaryMessage

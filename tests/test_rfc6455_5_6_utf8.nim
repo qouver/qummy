@@ -119,6 +119,26 @@ proc requesterProc() =
   expectInvalid("\xF4\x90\x80\x80", "F4 90 80 80 (U+110000, just past the last code point)")
   expectInvalid("\xF5\x80\x80\x80", "F5 80 80 80 (above U+10FFFF)")
 
+  block:
+    # A valid frame coalesced in the same recvBuf after an invalid UTF-8 text
+    # frame must never reach the handler once Close 1007 is queued.
+    let before = messageEvents.load(moRelaxed)
+    let socket = openWebSocket()
+    try:
+      socket.sendAll(
+        clientFrame(0x1, "\xFF\xFE") &
+        clientFrame(0x1, "SHOULD_NEVER_ARRIVE")
+      )
+      let bytes = socket.readFor()
+      doAssert closeCode(frames(bytes)) == 1007, repr(bytes)
+      doAssert socket.closedWithin(2000), "coalesced invalid UTF-8 stayed open"
+      sleep(50)
+      doAssert messageEvents.load(moRelaxed) == before,
+        "coalesced frame after invalid UTF-8 reached the handler"
+      echo "  invalid UTF-8 + coalesced frame: Close 1007, no handler event"
+    finally:
+      socket.close()
+
   echo "Done, shut down the server"
   server.close()
 
