@@ -6,33 +6,16 @@ release.
 
 ## 0.7.1 - 2026-12-01
 
-Patch release with Nim 2.2.6 compatibility, HTTP/1.1, WebSocket, router,
-multipart, and shutdown fixes, plus Autobahn|Testsuite RFC 6455 verification
-and updated benchmark results.
+Minor release with zero breaking API changes: HTTP/1.1, WebSocket, compression,
+and multipart security hardening; bounded queues, deadlines, graceful shutdown
+draining, and ThreadSanitizer CI coverage; hot-path performance work (including
+O(1) static routing, multi-reactor `ioThreads`, and opt-in `inlineHandler`);
+additive IPv6/dual-stack listeners, chunked streaming/SSE, incremental
+multipart parsing with safe temp-file spilling, and atomic metrics getters;
+plus Nim 2.2.6 compatibility, Autobahn|Testsuite RFC 6455 verification, and
+updated benchmark results.
 
-### Fixed
-
-- Re-raise typed `OSError` in `createListenerSocket` so builds on Nim 2.2.6
-  satisfy `{.raises: [OSError].}` cleanly.
-- Guard zero-byte chunked receive-buffer shifts against out-of-bounds `moveMem`
-  indexing when no trailing bytes remain.
-- Keep selector `{Write}` armed after inline half-close pipelined parsing so
-  queued responses flush cleanly.
-- Track `lastWriteAt` separately from read activity so `writeTimeout` closes
-  stalled outbound buffers even while incoming reads continue.
-- Stop parsing coalesced WebSocket frames after queuing a `1007` Close for an
-  invalid UTF-8 text payload.
-- Reject HTTP/1.1 requests with an empty request-target with `400 Bad Request`.
-- Reject incomplete `**` wildcard matches in `qummy/routers` and clear stale
-  `request.pathParams` before invoking `404`/`405` handlers.
-- Allow payloads with exactly `defaultMaxParts` (256) parts in
-  `decodeMultipart` instead of rejecting the boundary count.
-- Drain and free remaining `taskQueue` requests during forced server `destroy`.
-- Make `activeWebSocketCount()` lock-free using the atomic
-  `activeWebSocketsLen` counter.
-- Fix Alpine/musl test harness portability (Linux `/proc/self/status` RSS read,
-  explicit socket cleanup in `test_http2`, and unused import removal in
-  `test_half_close`).
+Note: `0.7.0` was never tagged; all `0.7.0` work shipped directly in `0.7.1`.
 
 ### Verified & Benchmarked
 
@@ -42,15 +25,6 @@ and updated benchmark results.
 - Recorded fresh macOS benchmark results in
   `bench/results/455499c69dc38f99a6126625e230f3467572e15c.md` and documented
   Linux glibc vs Alpine/musl allocator findings in `docs/benchmarks.md`.
-
-## 0.7.0 - 2026-12-01
-
-Minor release with zero breaking API changes: HTTP/1.1, WebSocket, compression,
-and multipart security hardening; bounded queues, deadlines, graceful shutdown
-draining, and ThreadSanitizer CI coverage; hot-path performance work (including
-O(1) static routing, multi-reactor `ioThreads`, and opt-in `inlineHandler`);
-and additive IPv6/dual-stack listeners, chunked streaming/SSE, incremental
-multipart parsing with safe temp-file spilling, and atomic metrics getters.
 
 ### Added
 
@@ -125,6 +99,27 @@ multipart parsing with safe temp-file spilling, and atomic metrics getters.
 
 ### Fixed
 
+- Re-raise typed `OSError` in `createListenerSocket` so builds on Nim 2.2.6
+  satisfy `{.raises: [OSError].}` cleanly.
+- Guard zero-byte chunked receive-buffer shifts against out-of-bounds `moveMem`
+  indexing when no trailing bytes remain.
+- Keep selector `{Write}` armed after inline half-close pipelined parsing so
+  queued responses flush cleanly.
+- Track `lastWriteAt` separately from read activity so `writeTimeout` closes
+  stalled outbound buffers even while incoming reads continue.
+- Stop parsing coalesced WebSocket frames after queuing a `1007` Close for an
+  invalid UTF-8 text payload.
+- Reject HTTP/1.1 requests with an empty request-target with `400 Bad Request`.
+- Reject incomplete `**` wildcard matches in `qummy/routers` and clear stale
+  `request.pathParams` before invoking `404`/`405` handlers.
+- Allow payloads with exactly `defaultMaxParts` (256) parts in
+  `decodeMultipart` instead of rejecting the boundary count.
+- Drain and free remaining `taskQueue` requests during forced server `destroy`.
+- Make `activeWebSocketCount()` lock-free using the atomic
+  `activeWebSocketsLen` counter.
+- Fix Alpine/musl test harness portability (Linux `/proc/self/status` RSS read,
+  explicit socket cleanup in `test_http2`, and unused import removal in
+  `test_half_close`).
 - Overflow-safe length validation for chunked transfer-encoding sizes and
   WebSocket frame payload lengths so oversized values fail closed before
   buffer arithmetic or allocation.
