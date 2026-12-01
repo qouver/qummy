@@ -404,6 +404,7 @@ proc respondFileFd*(
 
   request.responseStatus = statusCode
   request.responseState = rsResponded
+  request.server.countStatusClass(statusCode)
   request.dispatchEncoded(move encodedResponse)
 
 proc respond*(
@@ -549,6 +550,7 @@ proc respond*(
     # Mark that this request has received a non-informational (non-1xx) response
     request.responseStatus = statusCode
     request.responseState = rsResponded
+    request.server.countStatusClass(statusCode)
   elif statusCode == 101:
     # 101 Switching Protocols ends the HTTP response cycle for this request
     request.responseStatus = 101
@@ -726,6 +728,9 @@ proc rejectHttp*(
   # RFC 9110 6.6.1: the response carries Date too, so a rejected request is
   # answered by a cacheable-looking message rather than a bare line.
   headers["Date"] = httpDate()
+  if statusCode == 503 and reactor.server.overloadRetryAfter > 0:
+    # OPS-2: every 503 in the overload table says how long to wait.
+    headers["Retry-After"] = $reactor.server.overloadRetryAfter
 
   var encodedResponse = OutgoingBuffer()
   encodedResponse.clientSocket = clientSocket

@@ -1,0 +1,124 @@
+## OPS-1/2: deterministic `503 Retry-After`, status-class counters, and the
+## lock-free `ServerMetrics` snapshot.
+
+import qummy, ./raw_tcp
+import std/[atomics, strutils]
+
+const port = Port(8161)
+
+proc handler(request: Request) =
+  case request.uri:
+  of "/created":
+    request.respond(201, body = "c")
+  of "/moved":
+    request.respond(301)
+  of "/missing":
+    request.respond(404)
+  of "/boom":
+    request.respond(500)
+  else:
+    request.respond(200, body = "ok")
+
+block retryAfterAppearsOnEveryOverloadRejection:
+  let server = newServer(handler, config = serverConfig(
+    maxConnections = 1, overloadRetryAfter = 5
+  ))
+  var clientThread: Thread[void]
+  proc clientProc() {.thread.} =
+    server.waitUntilReady()
+    # Hold the only connection open, so the second is rejected.
+    let held = openTcpSocket(port)
+    sendAll(held, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    discard recvFor(held, 300)
+    let refused = exchange(port,
+      "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    doAssert refused.contains("503"), refused
+    doAssert refused.contains("Retry-After: 5"), refused
+    doAssert refused.contains("Connection: close"), refused
+    doAssert server.metrics().connectionsRejectedTotal >= 1
+    held.close()
+    server.close()
+  createThread(clientThread, clientProc)
+  server.serve(port)
+  joinThread(clientThread)
+
+block retryAfterCanBeDisabled:
+  let server = newServer(handler, config = serverConfig(
+    maxConnections = 1, overloadRetryAfter = 0
+  ))
+  var clientThread: Thread[void]
+  proc clientProc() {.thread.} =
+    server.waitUntilReady()
+    let held = openTcpSocket(port)
+    sendAll(held, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    discard recvFor(held, 300)
+    let refused = exchange(port,
+      "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    doAssert refused.contains("503"), refused
+    doAssert not refused.contains("Retry-After"), refused
+    held.close()
+    server.close()
+  createThread(clientThread, clientProc)
+  server.serve(port)
+  joinThread(clientThread)
+
+block negativeRetryAfterIsRejected:
+  var raised = false
+  try:
+    discard newServer(handler, config = serverConfig(overloadRetryAfter = -1))
+  except QummyError:
+    raised = true
+  doAssert raised
+
+block statusCountersAndSnapshot:
+  let server = newServer(handler)
+  var clientThread: Thread[void]
+  proc clientProc() {.thread.} =
+    server.waitUntilReady()
+    for path in ["/", "/created", "/moved", "/missing", "/boom"]:
+      discard exchange(port,
+        "GET " & path & " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    let metrics = server.metrics()
+    doAssert metrics.responses2xxTotal == 2, $metrics.responses2xxTotal
+    doAssert metrics.responses3xxTotal == 1, $metrics.responses3xxTotal
+    doAssert metrics.responses4xxTotal == 1, $metrics.responses4xxTotal
+    doAssert metrics.responses5xxTotal == 1, $metrics.responses5xxTotal
+    doAssert metrics.requestsTotal == 5
+    doAssert metrics.bytesWrittenTotal > 0
+    doAssert metrics.retainedEventBytes == 0
+    server.close()
+  createThread(clientThread, clientProc)
+  server.serve(port)
+  joinThread(clientThread)
+
+block metricsIsReadableFromAnotherThreadWhileServing:
+  # The point is that `metrics()` takes no lock; if it did, this would deadlock
+  # against the reactor holding `websocketQueuesLock`.
+  let server = newServer(handler)
+  var clientThread: Thread[void]
+  var stopPolling {.global.}: Atomic[bool]
+  var polls {.global.}: Atomic[int]
+  polls.store(0)
+  stopPolling.store(false)
+  proc poller() {.thread.} =
+    while not stopPolling.load():
+      discard server.metrics()
+      discard polls.fetchAdd(1)
+  var pollThread: Thread[void]
+  proc clientProc() {.thread.} =
+    server.waitUntilReady()
+    for _ in 0 ..< 50:
+      discard exchange(port,
+        "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    let snapshot = server.metrics()
+    doAssert snapshot.responses2xxTotal == 50, $snapshot.responses2xxTotal
+    stopPolling.store(true)
+    server.close()
+  createThread(pollThread, poller)
+  createThread(clientThread, clientProc)
+  server.serve(port)
+  joinThread(clientThread)
+  joinThread(pollThread)
+  doAssert polls.load() > 0
+
+echo "test_overload_shedding: PASS"

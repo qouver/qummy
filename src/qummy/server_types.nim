@@ -154,6 +154,29 @@ type
 
   PeerConnectionLimiter* = ptr PeerConnectionLimiterObj
 
+  ServerMetrics* = object
+    ## A weakly consistent point-in-time snapshot of the server's atomic
+    ## counters: no lock is taken, so a value can be one response stale.
+    activeConnections*: int
+    activeWebSockets*: int
+    queuedTasks*: int
+    busyWorkers*: int
+    requestsTotal*: int
+    responses2xxTotal*: int
+    responses3xxTotal*: int
+    responses4xxTotal*: int
+    responses5xxTotal*: int
+    bytesReadTotal*: int
+    bytesWrittenTotal*: int
+    connectionsRejectedTotal*: int
+    perPeerConnectionsRejectedTotal*: int
+    tasksRejectedTotal*: int
+    acceptFailuresTotal*: int
+    slowConsumersClosedTotal*: int
+    websocketsDroppedTotal*: int
+    retainedEventBytes*: int
+    eventBytesDroppedTotal*: int
+
   CidrBlock* = object
     ## One `trustedProxies` entry, parsed from `10.0.0.0/8` or `::1/128`.
     isIpv6*: bool
@@ -187,6 +210,8 @@ type
       ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
     maxConnectionsPerPeer*: int
       ## Cap on simultaneous connections from one transport peer (0 = no cap).
+    overloadRetryAfter*: int
+      ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).
 
   CloseReason* = enum
     ## Why the select loop closed a client connection. Diagnostic counters only:
@@ -305,6 +330,8 @@ type
       ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
     maxConnectionsPerPeer*: int
       ## Cap on simultaneous connections from one transport peer (0 = no cap).
+    overloadRetryAfter*: int
+      ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).
     closeReasonsPrinted*: bool
     unixSocketPath*: string # Empty unless `serveUnix` bound this server
     unixSocketDev*: Dev
@@ -315,6 +342,7 @@ type
     trustUnixPeer*: bool
     peerLimiter*: PeerConnectionLimiter
     rejectedPerPeer*: Atomic[int]
+    responses2xx*, responses3xx*, responses4xx*, responses5xx*: Atomic[int]
     reactors*: seq[Reactor]
     reactorThreads*: seq[Thread[Reactor]]
     reactorThreadsStarted*: int
@@ -353,7 +381,7 @@ type
     maxAwaitingDispatch*: int
     maxQueuedEventBytes*: int
     lastDroppedLogAt*, lastEventDropLogAt*: Atomic[int64] # Monotonic ticks
-    retainedEventBytes*: int
+    retainedEventBytes*: Atomic[int] # Lock-free: `metrics()` reads it without a lock
 
   Server* = ptr ServerObj
 
@@ -487,6 +515,16 @@ proc shouldLogRateLimited*(
       return false
     if stamp.compareExchange(prev, now, moRelaxed, moRelaxed):
       return true
+
+proc countStatusClass*(server: Server, statusCode: int) {.inline, raises: [].} =
+  ## OPS-1: one relaxed atomic add on response commit, so an operator can alert
+  ## on 5xx rate without a latency histogram on the hot path.
+  case statusCode div 100
+  of 2: discard server.responses2xx.fetchAdd(1, moRelaxed)
+  of 3: discard server.responses3xx.fetchAdd(1, moRelaxed)
+  of 4: discard server.responses4xx.fetchAdd(1, moRelaxed)
+  of 5: discard server.responses5xx.fetchAdd(1, moRelaxed)
+  else: discard # 1xx is not a final response class
 
 proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].} =
   if server.logHandler == nil:

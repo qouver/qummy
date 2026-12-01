@@ -12,7 +12,7 @@ proc dropQueuedEvents*(
   ## their payload bytes to the total. `websocketQueuesLock` must be held.
   let bytes = server.queuedEventBytes.getOrDefault(websocket)
   if bytes > 0:
-    server.retainedEventBytes = max(server.retainedEventBytes - bytes, 0)
+    discard server.retainedEventBytes.fetchSub(bytes, moRelaxed)
   server.queuedEventBytes.del(websocket)
   server.websocketQueues.del(websocket)
   server.websocketClaimed.del(websocket)
@@ -36,7 +36,7 @@ proc subtractQueuedEventBytes*(
     server.queuedEventBytes[websocket] = left
   else:
     server.queuedEventBytes.del(websocket)
-  server.retainedEventBytes = max(server.retainedEventBytes - bytes, 0)
+  discard server.retainedEventBytes.fetchSub(bytes, moRelaxed)
 
 proc countDroppedEventBytes*(
   server: Server,
@@ -295,7 +295,7 @@ proc postWebSocketUpdate*(
         if bytes > 0:
           websocket.server.queuedEventBytes[websocket] =
             websocket.server.queuedEventBytes.getOrDefault(websocket) + bytes
-          websocket.server.retainedEventBytes += bytes
+          discard websocket.server.retainedEventBytes.fetchAdd(bytes, moRelaxed)
         if not websocket.server.websocketClaimed[websocket]:
           needsTask = true
       except KeyError:

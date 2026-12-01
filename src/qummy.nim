@@ -303,7 +303,8 @@ proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
     shutdownDrainTimeout: 10.0,
     fileTransferTimeout: 300.0,
     trustedProxies: @[],
-    maxConnectionsPerPeer: 0
+    maxConnectionsPerPeer: 0,
+    overloadRetryAfter: 1
   )
 
 proc serverConfig*(
@@ -327,7 +328,8 @@ proc serverConfig*(
   shutdownDrainTimeout = 10.0,
   fileTransferTimeout = 300.0,
   trustedProxies: seq[string] = @[],
-  maxConnectionsPerPeer = 0
+  maxConnectionsPerPeer = 0,
+  overloadRetryAfter = 1
 ): ServerConfig {.raises: [], gcsafe.} =
   ## Convenience constructor for `ServerConfig` allowing callers to override
   ## only the fields they need while keeping production defaults for the rest.
@@ -352,7 +354,8 @@ proc serverConfig*(
     shutdownDrainTimeout: shutdownDrainTimeout,
     fileTransferTimeout: fileTransferTimeout,
     trustedProxies: trustedProxies,
-    maxConnectionsPerPeer: maxConnectionsPerPeer
+    maxConnectionsPerPeer: maxConnectionsPerPeer,
+    overloadRetryAfter: overloadRetryAfter
   )
 
 proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsafe.} =
@@ -398,6 +401,8 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
   validateTimeout("fileTransferTimeout", config.fileTransferTimeout)
   if config.maxConnectionsPerPeer < 0:
     raise newException(QummyError, "maxConnectionsPerPeer must be >= 0")
+  if config.overloadRetryAfter < 0:
+    raise newException(QummyError, "overloadRetryAfter must be >= 0")
   for proxy in config.trustedProxies:
     if proxy.len == 0:
       raise newException(QummyError, "trustedProxies entries must not be empty")
@@ -471,6 +476,7 @@ proc newServer*(
   result.shutdownDrainTimeout = config.shutdownDrainTimeout
   result.fileTransferTimeout = config.fileTransferTimeout
   result.maxConnectionsPerPeer = config.maxConnectionsPerPeer
+  result.overloadRetryAfter = config.overloadRetryAfter
   result.peerLimiter = newPeerConnectionLimiter(config.maxConnectionsPerPeer)
   for proxy in config.trustedProxies:
     if proxy == "unix":
@@ -554,14 +560,39 @@ proc retainedEventBytes*(server: Server): int =
   ## handed to the handler. Bounded by `maxQueuedEventBytes` per connection.
   ## This reaches 0 once every connection's events have been delivered or
   ## dropped; a high RSS after that is allocator high-water, not retained state.
-  withLock server.websocketQueuesLock:
-    result = server.retainedEventBytes
+  ## Lock-free: the counter is atomic, so `metrics()` can read it too.
+  server.retainedEventBytes.load(moRelaxed)
 
 proc eventBytesDropped*(server: Server): int =
   ## Payload bytes of incoming WebSocket events dropped instead of delivered:
   ## past `maxQueuedEventBytes`, past `maxAwaitingDispatch`, or for a connection
   ## that was gone past the retry deadline.
   server.eventBytesDropped.load(moRelaxed)
+
+proc metrics*(server: Server): ServerMetrics {.raises: [], gcsafe.} =
+  ## A weakly consistent snapshot of every counter. Each field is one atomic
+  ## load, so two fields can disagree by one event; nothing here takes a lock.
+  ServerMetrics(
+    activeConnections: server.activeConnections.load(moRelaxed),
+    activeWebSockets: server.activeWebSocketCount(),
+    queuedTasks: server.queuedTasks.load(moRelaxed),
+    busyWorkers: server.busyWorkers.load(moRelaxed),
+    requestsTotal: server.totalRequests.load(moRelaxed),
+    responses2xxTotal: server.responses2xx.load(moRelaxed),
+    responses3xxTotal: server.responses3xx.load(moRelaxed),
+    responses4xxTotal: server.responses4xx.load(moRelaxed),
+    responses5xxTotal: server.responses5xx.load(moRelaxed),
+    bytesReadTotal: server.totalBytesRead.load(moRelaxed),
+    bytesWrittenTotal: server.totalBytesWritten.load(moRelaxed),
+    connectionsRejectedTotal: server.rejectedConnections.load(moRelaxed),
+    perPeerConnectionsRejectedTotal: server.rejectedPerPeer.load(moRelaxed),
+    tasksRejectedTotal: server.rejectedTasks.load(moRelaxed),
+    acceptFailuresTotal: server.acceptFailures.load(moRelaxed),
+    slowConsumersClosedTotal: server.slowConsumerCloses.load(moRelaxed),
+    websocketsDroppedTotal: server.websocketsDropped.load(moRelaxed),
+    retainedEventBytes: server.retainedEventBytes(),
+    eventBytesDroppedTotal: server.eventBytesDropped.load(moRelaxed)
+  )
 
 proc activeConnections*(server: Server): int {.raises: [], gcsafe.} =
   ## Currently active client connections across all IO reactors.

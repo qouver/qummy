@@ -25,13 +25,14 @@ import sys
 # 0.9.0, for the two files that grew with features that belong in them:
 # reactor.nim for sendfile teardown and the file-transfer deadline,
 # response_io.nim for the file body send path, qummy.nim for `serveUnix`
-# and the trusted-proxy/per-peer config, reactor.nim for the per-peer cap.
+# the trusted-proxy/per-peer config and `metrics()`, reactor.nim for the
+# per-peer cap.
 # Every other ceiling is unchanged.
 # Shrinking ratchet: refactored core files stay bounded at their locked ceilings,
 # while all brand-new modules (listener.nim, 0.9.0 modules, and any future module)
 # are capped at NEW_MODULE_MAX_LINES.
 BASELINE_FILE_LIMITS: dict[str, int] = {
-    "src/qummy.nim": 620,
+    "src/qummy.nim": 640,
     "src/qummy/reactor.nim": 1240,
     "src/qummy/common.nim": 900,
     "src/qummy/compression.nim": 900,
