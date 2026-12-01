@@ -7,7 +7,9 @@
 ## 300.8 KB per connection, so the before and after numbers are comparable.
 
 import qummy, ./raw_tcp
-import std/[nativesockets, os, osproc, strutils]
+import std/[nativesockets, os, strutils]
+when not defined(linux):
+  import std/osproc
 
 const
   port = Port(8130)
@@ -22,8 +24,16 @@ proc handler(request: Request) =
   request.respond(200, body = "ok")
 
 proc rssKb(): int =
-  let (output, _) = execCmdEx("ps -o rss= -p " & $getCurrentProcessId())
-  parseInt(output.strip())
+  when defined(linux):
+    for line in readFile("/proc/self/status").splitLines():
+      if line.startsWith("VmRSS:"):
+        let parts = line.splitWhitespace()
+        if parts.len >= 2:
+          return parseInt(parts[1])
+    raise newException(ValueError, "VmRSS not found in /proc/self/status")
+  else:
+    let (output, _) = execCmdEx("ps -o rss= -p " & $getCurrentProcessId())
+    parseInt(output.strip())
 
 proc requesterProc() {.thread.} =
   let server = activeServer

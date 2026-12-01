@@ -9,7 +9,7 @@
 ## instead of being pinned by the idle deadline.
 
 import qummy, ./raw_tcp
-import std/monotimes, std/nativesockets, std/os
+import std/monotimes, std/nativesockets
 when defined(posix):
   import std/posix
 

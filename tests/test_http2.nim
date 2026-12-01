@@ -39,10 +39,13 @@ proc requesterProc() =
 
   for i in 0 ..< 10:
     let client = newHttpClient()
-    var to: TestObject
-    to.val = rand(0 ..< 100)
-    let response = client.post("http://localhost:8081/?v=" & $i, toJson(to))
-    doAssert fromJson(response.body, TestObject).val == to.val + 1
+    try:
+      var to: TestObject
+      to.val = rand(0 ..< 100)
+      let response = client.post("http://localhost:8081/?v=" & $i, toJson(to))
+      doAssert fromJson(response.body, TestObject).val == to.val + 1
+    finally:
+      client.close()
 
 for requesterThread in requesterThreads.mitems:
   createThread(requesterThread, requesterProc)
