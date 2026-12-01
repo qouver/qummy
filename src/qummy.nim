@@ -224,7 +224,8 @@ proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
     idleTimeout: 10.0,
     writeTimeout: 30.0,
     websocketIdleTimeout: 0.0,
-    shutdownDrainTimeout: 10.0
+    shutdownDrainTimeout: 10.0,
+    fileTransferTimeout: 300.0
   )
 
 proc serverConfig*(
@@ -245,7 +246,8 @@ proc serverConfig*(
   idleTimeout = 10.0,
   writeTimeout = 30.0,
   websocketIdleTimeout = 0.0,
-  shutdownDrainTimeout = 10.0
+  shutdownDrainTimeout = 10.0,
+  fileTransferTimeout = 300.0
 ): ServerConfig {.raises: [], gcsafe.} =
   ## Convenience constructor for `ServerConfig` allowing callers to override
   ## only the fields they need while keeping production defaults for the rest.
@@ -267,7 +269,8 @@ proc serverConfig*(
     idleTimeout: idleTimeout,
     writeTimeout: writeTimeout,
     websocketIdleTimeout: websocketIdleTimeout,
-    shutdownDrainTimeout: shutdownDrainTimeout
+    shutdownDrainTimeout: shutdownDrainTimeout,
+    fileTransferTimeout: fileTransferTimeout
   )
 
 proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsafe.} =
@@ -310,6 +313,7 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
   validateTimeout("writeTimeout", config.writeTimeout)
   validateTimeout("websocketIdleTimeout", config.websocketIdleTimeout)
   validateTimeout("shutdownDrainTimeout", config.shutdownDrainTimeout)
+  validateTimeout("fileTransferTimeout", config.fileTransferTimeout)
 
 proc newServer*(
   handler: RequestHandler,
@@ -371,6 +375,7 @@ proc newServer*(
   result.writeTimeout = config.writeTimeout
   result.websocketIdleTimeout = config.websocketIdleTimeout
   result.shutdownDrainTimeout = config.shutdownDrainTimeout
+  result.fileTransferTimeout = config.fileTransferTimeout
 
   result.workerThreads.setLen(workerThreads)
   result.reactors.setLen(ioThreadCount)

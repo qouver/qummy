@@ -157,6 +157,7 @@ type
     writeTimeout*: float64
     websocketIdleTimeout*: float64
     shutdownDrainTimeout*: float64
+    fileTransferTimeout*: float64
 
   CloseReason* = enum
     ## Why the select loop closed a client connection. Diagnostic counters only:
@@ -172,6 +173,7 @@ type
     crHeaderTimeout
     crBodyTimeout
     crWriteTimeout
+    crFileTransferTimeout
     crHalfCloseSweep ## Read-closed with nothing in flight, closed by the sweep
     crWebSocketDeadline ## A WebSocket close dance ran past its deadline
     crWebSocketQueuedClose ## A queued WebSocket Close frame never left
@@ -268,6 +270,7 @@ type
     headerTimeout*, bodyTimeout*, idleTimeout*, writeTimeout*: float64 # Seconds
     websocketIdleTimeout*: float64 # Seconds
     shutdownDrainTimeout*: float64 # Seconds
+    fileTransferTimeout*: float64 # Seconds, total deadline for one file body
     closeReasonsPrinted*: bool
     reactors*: seq[Reactor]
     reactorThreads*: seq[Thread[Reactor]]
@@ -393,6 +396,11 @@ type
     countedBytes*: int
     buffer1*, buffer2*: string
     bytesSent*: int
+    hasFile*: bool ## True when the body streams from `fileFd`.
+    fileFd*: cint ## Open file body descriptor, valid only while `hasFile`.
+    fileOffset*: int64 ## Next byte of the file to send.
+    fileRemaining*: int64 ## Bytes of the file still to send.
+    fileDeadlineAt*: float64 ## epochTime() deadline, 0.0 disables it.
 
   WebSocketUpdate* = object
     event*: WebSocketEvent
@@ -464,6 +472,7 @@ proc closeReasonName*(reason: CloseReason): string {.raises: [].} =
   of crHeaderTimeout: "header-timeout"
   of crBodyTimeout: "body-timeout"
   of crWriteTimeout: "write-timeout"
+  of crFileTransferTimeout: "file-transfer-timeout"
   of crHalfCloseSweep: "half-close-sweep"
   of crWebSocketDeadline: "websocket-deadline"
   of crWebSocketQueuedClose: "websocket-queued-close"

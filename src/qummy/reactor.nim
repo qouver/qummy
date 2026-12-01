@@ -79,7 +79,7 @@ proc afterRecv*(
 proc headIsSent*(dataEntry: DataEntry): bool {.inline.} =
   let outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
   outgoingBuffer.bytesSent == outgoingBuffer.buffer1.len +
-    outgoingBuffer.buffer2.len
+    outgoingBuffer.buffer2.len and outgoingBuffer.fileRemaining <= 0
 
 proc schedulePipelinedParse*(
   reactor: Reactor,
@@ -141,7 +141,7 @@ proc afterSend*(
   let
     outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
     totalBytes = outgoingBuffer.buffer1.len + outgoingBuffer.buffer2.len
-  if outgoingBuffer.bytesSent == totalBytes:
+  if outgoingBuffer.bytesSent == totalBytes and outgoingBuffer.fileRemaining <= 0:
     let
       countedBytes = outgoingBuffer.countedBytes
       frameSocket = outgoingBuffer.clientSocket
@@ -149,7 +149,9 @@ proc afterSend*(
       isCloseFrame = outgoingBuffer.isCloseFrame
       closeConnection = outgoingBuffer.closeConnection
     # The current outgoing buffer for this socket has been fully sent
-    # Remove it from the outgoing buffer queue
+    # Remove it from the outgoing buffer queue, releasing its file body (if
+    # any) exactly once.
+    outgoingBuffer.closeOutgoingFile()
     dataEntry.outgoingBuffers.shrink(fromFirst = 1)
     if countedBytes > 0:
       withLock reactor.sendQueueLock:
@@ -431,6 +433,16 @@ proc sweepTimeouts*(
         continue
       continue
     if dataEntry.outgoingBuffers.len > 0:
+      let head = addr dataEntry.outgoingBuffers.peekFirst()
+      if head.hasFile and head.fileDeadlineAt > 0 and
+        epochTime() >= head.fileDeadlineAt:
+        # PERF-3: a trickling reader cannot pin the file descriptor past the
+        # transfer deadline. writeTimeout alone does not cover it because it
+        # measures progress, and a byte every 29 seconds is progress.
+        server.log(DebugLevel, "Dropped connection, file transfer deadline")
+        dataEntry.markClose(crFileTransferTimeout)
+        needClosing.incl(clientSocket)
+        continue
       if server.writeTimeout > 0 and
         float64(now - dataEntry.lastWriteAt) / 1e9 > server.writeTimeout:
         server.log(DebugLevel, "Dropped connection, write deadline")
@@ -677,8 +689,10 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           else:
             # Was this file descriptor reused for a different client?
             server.log(DebugLevel, "Dropped response to disconnected client")
+            closeOutgoingFile(addr encodedResponse)
         else:
           server.log(DebugLevel, "Dropped response to disconnected client")
+          closeOutgoingFile(addr encodedResponse)
 
     if sendQueuedTriggered or reactor.sendQueueNonEmpty.load(moAcquire):
       # If we have any sends queued move them to the outgoing buffer queue of
@@ -972,6 +986,11 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
 
     for clientSocket in needClosing:
       let dataEntry = reactor.selector.getData(clientSocket)
+      # A file body still queued for this connection is never written: release
+      # its descriptor before the socket goes.
+      for outgoingBuffer in dataEntry.outgoingBuffers.mitems:
+        closeOutgoingFile(addr outgoingBuffer)
+      dataEntry.outgoingBuffers.clear()
       if dataEntry.recvBuf.len == initialRecvBufLen and
         reactor.recvBufPool.len < maxRecvBufPool:
         reactor.recvBufPool.add(move dataEntry.recvBuf)
@@ -1115,6 +1134,8 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
             dataEntry.countedInActive = false
             discard server.activeConnections.fetchSub(1, moRelaxed)
           counted = true
+          for outgoingBuffer in dataEntry.outgoingBuffers.mitems:
+            closeOutgoingFile(addr outgoingBuffer)
         except Exception:
           discard
         if not counted:
