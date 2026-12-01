@@ -35,14 +35,16 @@ apt-get install wrk         # Debian/Ubuntu
 Knobs:
 
 ```sh
-WRK_ARGS="-t10 -c100 -d30s" WRK_RUNS=5 PORT=9090 ./bench/run.sh
+WRK_ARGS="-t10 -c100 -d30s --latency" WRK_RUNS=5 PORT=9090 QUMMY_WORKERS=16 ./bench/run.sh
 ```
 
 The script builds each server, starts it on `PORT`, waits for the port to
-listen, drives wrk `WRK_RUNS` times (default 3), records the median with its
-min and max, and kills the server before moving to the next one. A server that
-fails to build is listed under "Skipped" with the reason instead of
-disappearing. `go` and `node` rows are skipped when those toolchains are absent.
+listen, drives wrk `WRK_RUNS` times (default 3), records the median req/s with
+its min and max, median `p50`/`p99` latency (shown as `-` when `WRK_ARGS` omits
+`--latency`), and peak server RSS (`Peak RSS`, sampled via `ps -o rss=`), and
+kills the server before moving to the next one. A server that fails to build is
+listed under "Skipped" with the reason instead of disappearing. `go` and `node`
+rows are skipped when those toolchains are absent.
 
 ## Workloads
 
@@ -63,8 +65,9 @@ copy-pasteable minimal server for its framework rather than a flag in a shared
 harness. A single source serves both workloads: `bench/run.sh` builds the same
 file twice, once with `-d:sleep10` for the Nim servers (the Go and Node builds
 read `BENCH_SLEEP_MS`), so the 10 ms sleep cannot drift between two copies.
-Qummy runs with `workerThreads = 100` in both, instead of this machine's
-default of 10x cores.
+Qummy runs with `workerThreads = 100` in both by default (overridable via
+`QUMMY_WORKERS` for worker-count sweeps), instead of this machine's default of
+10x cores.
 
 ## Reading a table
 
