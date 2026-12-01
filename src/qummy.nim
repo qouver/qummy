@@ -5,15 +5,16 @@ when not defined(nimdoc):
 when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
-import qummy/common, qummy/internal, qummy/listener, qummy/reactor,
-    qummy/response_io, qummy/server_types, qummy/trusted_proxy, qummy/workers,
+import qummy/common, qummy/internal, qummy/ip_limits, qummy/listener,
+    qummy/reactor, qummy/response_io, qummy/server_types, qummy/trusted_proxy,
+    qummy/workers,
     std/[atomics, cpuinfo, deques, locks, monotimes, nativesockets, os,
     selectors, times], webby/[httpheaders, queryparams]
 
 when defined(posix) and not defined(nimdoc):
   import std/posix
 
-export Port, common, httpheaders, queryparams
+export Port, common, httpheaders, queryparams, ip_limits.normalizePeerKey
 export trusted_proxy.clientIp, trusted_proxy.validateOrigin,
   trusted_proxy.parseCidr, trusted_proxy.matchesCidr
 when defined(posix) and not defined(nimdoc):
@@ -44,6 +45,9 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   else:
     server.destroyCalled = true
   server.closeReactorResources()
+  if server.peerLimiter != nil:
+    destroy(server.peerLimiter)
+    server.peerLimiter = nil
   if server.locksInitialized:
     broadcast(server.taskQueueCond)
   if joinThreads:
@@ -298,7 +302,8 @@ proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
     websocketIdleTimeout: 0.0,
     shutdownDrainTimeout: 10.0,
     fileTransferTimeout: 300.0,
-    trustedProxies: @[]
+    trustedProxies: @[],
+    maxConnectionsPerPeer: 0
   )
 
 proc serverConfig*(
@@ -321,7 +326,8 @@ proc serverConfig*(
   websocketIdleTimeout = 0.0,
   shutdownDrainTimeout = 10.0,
   fileTransferTimeout = 300.0,
-  trustedProxies: seq[string] = @[]
+  trustedProxies: seq[string] = @[],
+  maxConnectionsPerPeer = 0
 ): ServerConfig {.raises: [], gcsafe.} =
   ## Convenience constructor for `ServerConfig` allowing callers to override
   ## only the fields they need while keeping production defaults for the rest.
@@ -345,7 +351,8 @@ proc serverConfig*(
     websocketIdleTimeout: websocketIdleTimeout,
     shutdownDrainTimeout: shutdownDrainTimeout,
     fileTransferTimeout: fileTransferTimeout,
-    trustedProxies: trustedProxies
+    trustedProxies: trustedProxies,
+    maxConnectionsPerPeer: maxConnectionsPerPeer
   )
 
 proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsafe.} =
@@ -389,6 +396,8 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
   validateTimeout("websocketIdleTimeout", config.websocketIdleTimeout)
   validateTimeout("shutdownDrainTimeout", config.shutdownDrainTimeout)
   validateTimeout("fileTransferTimeout", config.fileTransferTimeout)
+  if config.maxConnectionsPerPeer < 0:
+    raise newException(QummyError, "maxConnectionsPerPeer must be >= 0")
   for proxy in config.trustedProxies:
     if proxy.len == 0:
       raise newException(QummyError, "trustedProxies entries must not be empty")
@@ -461,6 +470,8 @@ proc newServer*(
   result.websocketIdleTimeout = config.websocketIdleTimeout
   result.shutdownDrainTimeout = config.shutdownDrainTimeout
   result.fileTransferTimeout = config.fileTransferTimeout
+  result.maxConnectionsPerPeer = config.maxConnectionsPerPeer
+  result.peerLimiter = newPeerConnectionLimiter(config.maxConnectionsPerPeer)
   for proxy in config.trustedProxies:
     if proxy == "unix":
       result.trustUnixPeer = true
@@ -507,6 +518,11 @@ proc activeWebSocketCount*(server: Server): int =
     if r == nil:
       continue
     result += r.activeWebSocketsLen.load(moAcquire)
+
+proc perPeerConnectionsRejected*(server: Server): int =
+  ## Connections answered 503 because one transport peer already held
+  ## `maxConnectionsPerPeer` connections.
+  server.rejectedPerPeer.load(moRelaxed)
 
 proc tasksRejected*(server: Server): int =
   ## Requests answered 503 and WebSockets closed because `maxQueuedTasks` was

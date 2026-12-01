@@ -61,6 +61,10 @@ let
   http10* = "HTTP/1.0"
   http11* = "HTTP/1.1"
 
+const peerLimiterShards* = 64
+  ## Shard count for the per-peer connection cap. More shards trade memory for
+  ## less lock contention on the accept path; 64 is plenty.
+
 type
   WebSocketVersionError* = object of QummyError
     ## A WebSocket handshake that offered a version other than 13 (RFC 6455
@@ -140,6 +144,16 @@ type
   MessageKind* = enum
     TextMessage, BinaryMessage, Ping, Pong
 
+  PeerShard* = object
+    counts*: Table[string, int]
+    lock*: Lock
+
+  PeerConnectionLimiterObj* = object
+    maxPerPeer*: int
+    shards*: array[64, PeerShard] # 64 shards: see `peerLimiterShards`
+
+  PeerConnectionLimiter* = ptr PeerConnectionLimiterObj
+
   CidrBlock* = object
     ## One `trustedProxies` entry, parsed from `10.0.0.0/8` or `::1/128`.
     isIpv6*: bool
@@ -171,6 +185,8 @@ type
     fileTransferTimeout*: float64
     trustedProxies*: seq[string]
       ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
+    maxConnectionsPerPeer*: int
+      ## Cap on simultaneous connections from one transport peer (0 = no cap).
 
   CloseReason* = enum
     ## Why the select loop closed a client connection. Diagnostic counters only:
@@ -192,6 +208,7 @@ type
     crWebSocketQueuedClose ## A queued WebSocket Close frame never left
     crWebSocketIdleTimeout ## A WebSocket was silent past websocketIdleTimeout
     crMaxConnections ## 503 past maxConnections
+    crMaxConnectionsPerPeer ## 503 past maxConnectionsPerPeer
     crDraining ## Shutdown drain: nothing left to deliver
     crDrainDeadline ## Shutdown drain window ran out
     crSelectorError ## The selector refused an update on an open connection
@@ -283,9 +300,11 @@ type
     headerTimeout*, bodyTimeout*, idleTimeout*, writeTimeout*: float64 # Seconds
     websocketIdleTimeout*: float64 # Seconds
     shutdownDrainTimeout*: float64 # Seconds
-    fileTransferTimeout*: float64
+    fileTransferTimeout*: float64 # Seconds, total deadline for one file body
     trustedProxies*: seq[string]
-      ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read. # Seconds, total deadline for one file body
+      ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
+    maxConnectionsPerPeer*: int
+      ## Cap on simultaneous connections from one transport peer (0 = no cap).
     closeReasonsPrinted*: bool
     unixSocketPath*: string # Empty unless `serveUnix` bound this server
     unixSocketDev*: Dev
@@ -294,6 +313,8 @@ type
     unixListener*: bool # Accepts on AF_UNIX: no TCP options, peer is "unix"
     trustedCidrs*: seq[CidrBlock]
     trustUnixPeer*: bool
+    peerLimiter*: PeerConnectionLimiter
+    rejectedPerPeer*: Atomic[int]
     reactors*: seq[Reactor]
     reactorThreads*: seq[Thread[Reactor]]
     reactorThreadsStarted*: int
@@ -370,6 +391,7 @@ type
       readClosed*: bool
       inInlineHandler*: bool
       countedInActive*: bool
+      countedInPeerTable*: bool # Holds a slot in the per-peer limiter
       pipelinedQueued*: bool
       sendsWaitingForUpgrade*: seq[OutgoingBuffer]
       requestCounter*: int # Incoming request incs, outgoing response decs
@@ -500,6 +522,7 @@ proc closeReasonName*(reason: CloseReason): string {.raises: [].} =
   of crWebSocketQueuedClose: "websocket-queued-close"
   of crWebSocketIdleTimeout: "websocket-idle-timeout"
   of crMaxConnections: "max-connections"
+  of crMaxConnectionsPerPeer: "max-connections-per-peer"
   of crDraining: "draining"
   of crDrainDeadline: "drain-deadline"
   of crSelectorError: "selector-error"

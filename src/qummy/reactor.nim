@@ -1,7 +1,8 @@
 ## Internal IO reactor event loop, send/drain state machine, timeout sweeps,
 ## and shutdown draining.
 
-import common, http_conn, listener, response_io, server_types, workers, ws_conn,
+import common, http_conn, ip_limits, listener, response_io, server_types,
+  workers, ws_conn,
   std/[atomics, deques, locks, monotimes, nativesockets, os, selectors, sets,
   tables, times]
 
@@ -544,7 +545,8 @@ proc registerAcceptedClient*(
   reactor: Reactor,
   clientSocket: SocketHandle,
   remoteAddress: sink string,
-  countedInActive: bool
+  countedInActive: bool,
+  countedInPeerTable = false
 ): DataEntry {.raises: [IOSelectorsException], gcsafe.} =
   inc reactor.nextClientId
   let dataEntry = DataEntry(kind: ClientSocketEntry)
@@ -553,12 +555,15 @@ proc registerAcceptedClient*(
   dataEntry.lastActivityAt = reactor.loopNow()
   dataEntry.armedEvents = {Read}
   dataEntry.countedInActive = countedInActive
+  dataEntry.countedInPeerTable = countedInPeerTable
   try:
     reactor.selector.registerHandle2(clientSocket, {Read}, dataEntry)
   except IOSelectorsException as e:
     clientSocket.close()
     if countedInActive:
       discard reactor.server.activeConnections.fetchSub(1, moRelaxed)
+    if countedInPeerTable:
+      reactor.server.peerLimiter.release(dataEntry.remoteAddress)
     raise e
   reactor.clientSockets.incl(clientSocket)
   inc reactor.acceptedConnections
@@ -844,17 +849,39 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
               discard reactor.rejectHttp(clientSocket, dataEntry, 503)
               continue
 
+            if not server.peerLimiter.tryAcquire(remoteAddress):
+              # Past this peer's cap. Same shape as the global rejection: one
+              # 503, then close. The slot was never acquired, so nothing is
+              # released on teardown (`dataEntry.countedInPeerTable` stays
+              # false).
+              let count = server.rejectedPerPeer.fetchAdd(1, moRelaxed) + 1
+              if shouldLogRateLimited(server.lastRejectedLogAt, passNow):
+                server.log(
+                  DebugLevel,
+                  "Answered 503, at maxConnectionsPerPeer ",
+                  $server.maxConnectionsPerPeer, " (", $count,
+                  " per-peer connections rejected so far)"
+                )
+              let dataEntry = reactor.registerAcceptedClient(
+                clientSocket, "", countedInActive = false
+              )
+              dataEntry.markClose(crMaxConnectionsPerPeer)
+              discard reactor.rejectHttp(clientSocket, dataEntry, 503)
+              continue
+
             if server.tcpNoDelay and not server.unixListener:
               server.setNoDelay(clientSocket)
 
             when defined(linux) and not defined(nimdoc):
               discard reactor.registerAcceptedClient(
-                clientSocket, remoteAddress, countedInActive = true
+                clientSocket, remoteAddress, countedInActive = true,
+                countedInPeerTable = true
               )
             else:
               if server.ioThreads == 1:
                 discard reactor.registerAcceptedClient(
-                  clientSocket, remoteAddress, countedInActive = true
+                  clientSocket, remoteAddress, countedInActive = true,
+                  countedInPeerTable = true
                 )
               else:
                 let targetIdx = reactor.rrNextReactor mod server.ioThreads
@@ -1010,6 +1037,9 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
         if dataEntry.countedInActive:
           dataEntry.countedInActive = false
           discard server.activeConnections.fetchSub(1, moRelaxed)
+        if dataEntry.countedInPeerTable:
+          dataEntry.countedInPeerTable = false
+          server.peerLimiter.release(dataEntry.remoteAddress)
       withLock reactor.sendQueueLock:
         let key = WebSocket(
           server: server,
@@ -1136,6 +1166,9 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
           if dataEntry.countedInActive:
             dataEntry.countedInActive = false
             discard server.activeConnections.fetchSub(1, moRelaxed)
+          if dataEntry.countedInPeerTable:
+            dataEntry.countedInPeerTable = false
+            server.peerLimiter.release(dataEntry.remoteAddress)
           counted = true
           for outgoingBuffer in dataEntry.outgoingBuffers.mitems:
             closeOutgoingFile(addr outgoingBuffer)
