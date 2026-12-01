@@ -193,6 +193,8 @@ proc serve*(
     server.destroy(true)
     raise currentExceptionAsQummyError()
 
+  when defined(linux) and not defined(nimdoc):
+    discard posix.signal(SIGPIPE, SIG_IGN)
   server.serving.store(true, moRelease)
 
   var loopFailed = false
@@ -266,6 +268,8 @@ proc serveUnix*(
       server.destroy(true)
       raise currentExceptionAsQummyError()
 
+    when defined(linux) and not defined(nimdoc):
+      discard posix.signal(SIGPIPE, SIG_IGN)
     server.serving.store(true, moRelease)
 
     var loopFailed = false

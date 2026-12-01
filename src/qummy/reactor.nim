@@ -1198,6 +1198,11 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
       r.listenerClosed = true
     for clientSocket in r.clientSockets:
       clientSocket.close()
+    if r.locksInitialized:
+      withLock r.responseQueueLock:
+        for buf in r.responseQueue.mitems:
+          closeOutgoingFile(addr buf)
+        r.responseQueue.setLen(0)
     for conn in r.incomingQueue:
       conn.clientSocket.close()
       discard server.activeConnections.fetchSub(1, moRelaxed)
@@ -1213,6 +1218,9 @@ proc closeEvent(ev: SelectEvent) {.inline, raises: [], gcsafe.} =
 proc destroyReactor*(r: Reactor) {.raises: [], gcsafe.} =
   ## Releases a reactor's pools, locks, wake events, and backing allocation.
   ## Safe on partially initialized reactors.
+  for buf in r.responseQueue.mitems:
+    closeOutgoingFile(addr buf)
+  r.responseQueue.setLen(0)
   for req in r.ioRequestPool:
     deallocShared(req)
   r.ioRequestPool.setLen(0)

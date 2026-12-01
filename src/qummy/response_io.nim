@@ -16,7 +16,12 @@ elif defined(windows):
 elif defined(posix):
   from std/posix import
     EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg, MSG_NOSIGNAL, Off
+
+when defined(posix) and not defined(nimdoc):
   proc closeFd(fd: cint) {.importc: "close", header: "<unistd.h>".}
+  when not defined(linux) and not defined(macosx):
+    proc preadFd(fd: cint, buf: pointer, count: csize_t, offset: Off): int {.
+      importc: "pread", header: "<unistd.h>".}
 
 proc markSendQueued*(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
   ## Caller must hold `reactor.sendQueueLock`. Triggers `sendQueued` only if
@@ -103,14 +108,10 @@ proc send*(
   encodedFrame.clientId = websocket.clientId
 
   case kind:
-  of TextMessage:
-    encodedFrame.buffer1 = encodeFrameHeader(0x1, data.len)
-  of BinaryMessage:
-    encodedFrame.buffer1 = encodeFrameHeader(0x2, data.len)
-  of Ping:
-    encodedFrame.buffer1 = encodeFrameHeader(0x9, data.len)
-  of Pong:
-    encodedFrame.buffer1 = encodeFrameHeader(0xA, data.len)
+  of TextMessage: encodedFrame.buffer1 = encodeFrameHeader(0x1, data.len)
+  of BinaryMessage: encodedFrame.buffer1 = encodeFrameHeader(0x2, data.len)
+  of Ping: encodedFrame.buffer1 = encodeFrameHeader(0x9, data.len)
+  of Pong: encodedFrame.buffer1 = encodeFrameHeader(0xA, data.len)
 
   encodedFrame.buffer2 = move data
 
@@ -244,71 +245,56 @@ proc closeOutgoingFile*(outgoingBuffer: ptr OutgoingBuffer) {.raises: [].} =
   if outgoingBuffer.hasFile:
     let fd = outgoingBuffer.fileFd
     outgoingBuffer.hasFile = false
+    outgoingBuffer.fileFd = -1
     outgoingBuffer.fileRemaining = 0
     when defined(posix) and not defined(nimdoc):
-      closeFd(fd)
+      if fd >= 0:
+        closeFd(fd)
 
 when defined(linux) and not defined(nimdoc):
   proc sendfile(
-    outFd: cint,
-    inFd: cint,
-    offset: ptr Off,
-    count: csize_t
+    outFd, inFd: cint, offset: ptr Off, count: csize_t
   ): int {.importc, header: "<sys/sendfile.h>".}
 elif defined(macosx) and not defined(nimdoc):
   proc sendfile(
-    inFd: cint,
-    outFd: cint,
-    offset: Off,
-    len: ptr csize_t,
-    headers: pointer,
-    flags: cint
+    inFd, outFd: cint, offset: Off, len: ptr Off, headers: pointer, flags: cint
   ): cint {.importc, header: "<sys/socket.h>".}
 
 proc trySendFile(
   outgoingBuffer: ptr OutgoingBuffer,
-  clientSocket: SocketHandle
+  clientSocket: SocketHandle,
+  bytesOut: var int
 ): SendResult {.raises: [].} =
-  ## One `sendfile` step for the buffer's file body, capped at `512 KiB` so a
-  ## large cold file cannot starve the other connections on the reactor.
-  ## `fstat` size at open time is authoritative: a file that shrinks under us
-  ## returns 0 with bytes still owed, which cannot honour the already-sent
-  ## `Content-Length`, so it is an error and the connection closes.
+  ## One file-body send step, capped at `512 KiB` so a large cold file cannot
+  ## starve other connections. Uses `sendfile` on Linux/macOS and a `pread` +
+  ## `send` fallback on other POSIX targets.
+  bytesOut = 0
   when not defined(posix) or defined(nimdoc):
-    # Windows has no `sendfile`; the reactor falls back to `read` + `send` on
-    # the file body via `trySendFileChunk`.
     return srError
   else:
     const maxChunk = 512 * 1024
-    let
-      chunk = min(outgoingBuffer.fileRemaining, maxChunk.int64).int
+    let chunk = min(outgoingBuffer.fileRemaining, maxChunk.int64).int
     if chunk <= 0:
       return srSent
     when defined(macosx):
-      # macOS `sendfile` takes the offset by value and reports the bytes it
-      # accepted through `len`, including when it then returns EAGAIN.
-      var len = chunk.csize_t
+      var len = chunk.Off
       let ret = sendfile(
-        outgoingBuffer.fileFd,
-        clientSocket.cint,
-        outgoingBuffer.fileOffset.Off,
-        addr len,
-        nil,
-        0
+        outgoingBuffer.fileFd, clientSocket.cint,
+        outgoingBuffer.fileOffset.Off, addr len, nil, 0
       )
-      let sent = len.int
+      let sent = len.int64
       if sent > 0:
         outgoingBuffer.fileOffset += sent
         outgoingBuffer.fileRemaining -= sent
-        if ret < 0:
-          return srWouldBlock # PERF-1: EAGAIN with bytes accepted
-        return srSent
+        bytesOut = sent.int
+        if outgoingBuffer.fileRemaining <= 0 or ret == 0:
+          return srSent
       if ret < 0:
         let err = osLastError()
         if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
           return srWouldBlock
       return srError
-    else:
+    elif defined(linux):
       var offset = outgoingBuffer.fileOffset.Off
       let sent = sendfile(
         clientSocket.cint, outgoingBuffer.fileFd, addr offset, chunk.csize_t
@@ -316,9 +302,34 @@ proc trySendFile(
       if sent > 0:
         outgoingBuffer.fileOffset += sent.int64
         outgoingBuffer.fileRemaining -= sent.int64
+        bytesOut = sent.int
         return srSent
       if sent == 0:
-        return srError # PERF-2: truncated under the promised length
+        return srError
+      let err = osLastError()
+      if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
+        return srWouldBlock
+      return srError
+    else:
+      const fallbackBufSize = 64 * 1024
+      var buf: array[fallbackBufSize, char]
+      let nRead = preadFd(
+        outgoingBuffer.fileFd, addr buf[0],
+        min(chunk, fallbackBufSize).csize_t, outgoingBuffer.fileOffset.Off
+      )
+      if nRead <= 0:
+        if nRead < 0 and osLastError().cint == EINTR:
+          return srWouldBlock
+        return srError
+      let sendFlags = when declared(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0'i32
+      let sent = clientSocket.send(addr buf[0], nRead.cint, sendFlags).int
+      if sent > 0:
+        outgoingBuffer.fileOffset += sent.int64
+        outgoingBuffer.fileRemaining -= sent.int64
+        bytesOut = sent
+        return srSent
+      if sent == 0:
+        return srError
       let err = osLastError()
       if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
         return srWouldBlock
@@ -367,7 +378,8 @@ proc respondFileFd*(
   ## transfer deadline expires.
   if request.responseState != rsFresh:
     when defined(posix) and not defined(nimdoc):
-      closeFd(fileFd)
+      if fileFd >= 0:
+        closeFd(fileFd)
     request.server.log(
       InfoLevel,
       "Ignoring respondFile() on a request that has already been answered"
@@ -382,6 +394,11 @@ proc respondFileFd*(
     closeConnection = true
   elif request.reqKeepAlive:
     closeConnection = false
+  if not closeConnection:
+    for (k, v) in headers:
+      if cmpIgnoreCase(k, "Connection") == 0 and valueContainsToken(v, "close"):
+        closeConnection = true
+        break
   if closeConnection:
     headers["Connection"] = "close"
   elif request.httpVersion == Http10:
@@ -439,11 +456,11 @@ proc respond*(
       discard
     return
 
-  if request.responseHeaders.len > 0:
-    mergeResponseHeaders(headers, request.responseHeaders)
-
   let isInformationalNonUpgrade =
     statusCode >= 100 and statusCode < 200 and statusCode != 101
+
+  if (statusCode < 100 or statusCode >= 200) and request.responseHeaders.len > 0:
+    mergeResponseHeaders(headers, request.responseHeaders)
 
   var encodedResponse = OutgoingBuffer()
   encodedResponse.clientSocket = request.clientSocket
@@ -766,55 +783,28 @@ proc upgradeToWebSocket*(
     )
 
   if request.httpMethod != "GET":
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, method must be GET"
-    )
-
+    raise newException(BadRequestError, "Invalid request to upgrade, method must be GET")
   if request.httpVersion != Http11:
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, HTTP/1.1 is required"
-    )
-
+    raise newException(BadRequestError, "Invalid request to upgrade, HTTP/1.1 is required")
   if not request.headers.headerContainsToken("Connection", "Upgrade"):
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, missing 'Connection: upgrade' header"
-    )
-
+    raise newException(BadRequestError, "Invalid request to upgrade, missing 'Connection: upgrade' header")
   if not request.headers.headerContainsToken("Upgrade", "websocket"):
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, missing 'Upgrade: websocket' header"
-    )
+    raise newException(BadRequestError, "Invalid request to upgrade, missing 'Upgrade: websocket' header")
 
   let websocketKey = request.headers["Sec-WebSocket-Key"]
   if websocketKey.len != 24:
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, invalid Sec-WebSocket-Key header"
-    )
+    raise newException(BadRequestError, "Invalid request to upgrade, invalid Sec-WebSocket-Key header")
   var decodedKey: string
   try:
     decodedKey = base64.decode(websocketKey)
   except ValueError:
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, invalid Sec-WebSocket-Key header"
-    )
+    raise newException(BadRequestError, "Invalid request to upgrade, invalid Sec-WebSocket-Key header")
   if decodedKey.len != 16:
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, Sec-WebSocket-Key must decode to 16 bytes"
-    )
+    raise newException(BadRequestError, "Invalid request to upgrade, Sec-WebSocket-Key must decode to 16 bytes")
 
   let websocketVersion = request.headers["Sec-WebSocket-Version"]
   if websocketVersion != "13":
-    raise newException(
-      WebSocketVersionError,
-      "Unsupported Sec-WebSocket-Version: " & websocketVersion
-    )
+    raise newException(WebSocketVersionError, "Unsupported Sec-WebSocket-Version: " & websocketVersion)
 
   # Looks good to upgrade
 
@@ -859,8 +849,11 @@ proc trySendHead*(
   if outgoingBuffer.hasFile and
     outgoingBuffer.bytesSent ==
       outgoingBuffer.buffer1.len + outgoingBuffer.buffer2.len:
-    let fileResult = outgoingBuffer.trySendFile(clientSocket)
-    if fileResult == srSent:
+    var fileBytesSent = 0
+    let fileResult = outgoingBuffer.trySendFile(clientSocket, fileBytesSent)
+    if fileBytesSent > 0:
+      if reactor != nil and reactor.server != nil:
+        discard reactor.server.totalBytesWritten.fetchAdd(fileBytesSent, moRelaxed)
       let now = reactor.loopNow()
       dataEntry.lastActivityAt = now
       dataEntry.lastWriteAt = now
