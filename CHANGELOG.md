@@ -8,6 +8,35 @@ release.
 
 ### Added
 
+- IPv6 and dual-stack listener support in `serve()`: accepts `"::"` (dual-stack
+  where supported), `"::1"`, `"0.0.0.0"`, and `"localhost"`.
+- Chunked streaming response and Server-Sent Events (SSE) API: `startStream`,
+  `writeChunk`, and `finish` on `ResponseStream`.
+- Incremental streaming multipart parser (`MultipartStreamParser` with
+  `initMultipartParser`, `feed`, `finish`) and safe temporary-file spilling
+  (`decodeMultipartToDir` and `cleanup`) that writes oversized parts to
+  randomized `0600` files inside `tempDir` (never client filenames) and deletes
+  all temp files on parse or I/O error.
+- Atomic observability metric getters on `Server`: `activeConnections()`,
+  `queuedTaskCount()`, `busyWorkerCount()`, `requestsTotal()`, `bytesRead()`,
+  and `bytesWritten()` (alongside the existing rejection and WebSocket
+  counters).
+- `newServer` now accepts `writeTimeout` (default `30.0` s) to close slow
+  readers whose outgoing buffers make no progress, and `websocketIdleTimeout`
+  (default `0.0` s, disabled); on shutdown drain, open WebSockets now receive a
+  `1001` (Going Away) Close frame.
+- Multi-reactor `ioThreads` option on `newServer` (default `1`): binds
+  per-reactor `SO_REUSEPORT` listeners on Linux and uses a round-robin acceptor
+  on other platforms, with `maxConnections` enforced globally.
+- Strictly opt-in `inlineHandler` option on `newServer` (default `false`) to
+  run fast, non-blocking HTTP handlers directly on the owning IO reactor thread
+  without queue locks or wakeups.
+- ThreadSanitizer (`-fsanitize=thread`) multithreaded tests inside the `asan`
+  CI job (`test_http`, `test_websocket_never_reads`, `test_max_connections`),
+  keeping the five required CI check contexts unchanged.
+- `bench/run.sh` now supports `QUMMY_WORKERS` to override Qummy's worker count
+  and reports median `p50`/`p99` latency and `Peak RSS`.
+
 - `QUMMY_CLOSE_REASONS=1` prints why each client connection was closed, one
   line per reason with its count, to stderr when the server drains and when it
   is torn down. Every close path in the select loop names itself: a peer's EOF
@@ -49,6 +78,53 @@ release.
   `encode zstd gzip`, so a body above both thresholds is compressed twice.
 
 ### Fixed
+
+- Overflow-safe length validation for chunked transfer-encoding sizes and
+  WebSocket frame payload lengths so oversized values fail closed before
+  buffer arithmetic or allocation.
+- Rate-limited log timestamps now use atomic compare-and-swap instead of
+  unsynchronized shared writes, eliminating data races under ThreadSanitizer.
+- HTTP/1.1 framing and header validation hardening:
+  - Validate trailing CRLF after chunked payload data, bound cumulative chunked
+    trailer size, and reject control characters in trailers.
+  - Accept RFC-legal `Content-Length` leading zeros and optional whitespace
+    before chunk extensions (`;`).
+  - Reject HTTP header lines missing a colon with `400`, and bound the header
+    value right-trim loop to avoid out-of-bounds reads on whitespace-only values.
+  - Validate request-line single-SP delimiters, HTTP method token characters,
+    and reject control characters in request targets.
+  - Validate `Host` port numeric bounds and IPv6 literal syntax.
+- WebSocket protocol hardening:
+  - Validate Close frame payload lengths, status code ranges, and UTF-8 reason
+    strings.
+  - Validate WebSocket upgrade handshake method (`GET`), HTTP version (`1.1`),
+    and decoded `Sec-WebSocket-Key` length.
+  - Reject reserved opcodes during frame header parsing and cap outgoing
+    control frames to 125 bytes.
+- Response compression hardening: parse RFC 9110 `Accept-Encoding` `q`-values
+  (respecting `q=0` exclusions), merge `Vary: Accept-Encoding` without
+  clobbering existing `Vary` values, and skip already-compressed MIME types.
+- Multipart parser hardening: quote-aware `Content-Disposition` parameter
+  tokenization, per-part header size caps, and strict CRLF-delimited boundary
+  matching.
+- Handlers that return without calling `respond`, `startStream`, or
+  `upgradeToWebSocket` now receive an automatic `500` response and connection
+  close instead of leaving the client hanging.
+- `headerTimeout` and `bodyTimeout` now enforce total phase deadlines rather
+  than resetting on every received byte, preventing slow-trickle sockets from
+  holding connections open indefinitely.
+- `trySendHead` now retries on transient `EAGAIN`/`EWOULDBLOCK` instead of
+  closing the connection.
+- Server lifecycle and teardown hardening: atomic lifecycle state transitions,
+  bounded worker thread join on shutdown, guarded `destroy` cleanup for
+  partially initialized `ServerObj`, and a monotonic clock in `waitUntilReady`.
+- `FileLogger` now bounds its pending log queue, exposes `droppedLines()`,
+  guards `destroy` cleanup, and reports write errors instead of dropping them
+  silently.
+- `tests/mutation_overlappingrecv.sh` now locates the four `moveMem` guards via
+  `# overlap-shift-guard` comment anchors in `src/qummy.nim` instead of brittle
+  hardcoded line numbers, and multithreaded test harnesses join worker and
+  requester threads cleanly before process exit.
 
 - A keep-alive connection no longer keeps the receive buffer a large body grew
   on it. `recvBuf` doubles whenever it is full and is reset to its initial
@@ -321,6 +397,29 @@ release.
   written for `HEAD` loses it.
 
 ### Changed
+
+- Hot-path HTTP and WebSocket performance improvements:
+  - Per-thread 1-second `httpDate()` header cache.
+  - Single-buffer HTTP response encoding with POSIX `writev`/`sendmsg` and
+    `SO_NOSIGPIPE`.
+  - Value-type `OutgoingBuffer`, pooled `RequestObj` slots, and IO-thread idle
+    `recvBuf` pooling.
+  - Accept loop now drains up to 64 sockets per select pass with listen backlog
+    4096 and raised selector limits.
+  - Fast-path simple URI parsing, cached reactor loop timestamps, single-pass
+    header flag scanning, fast CRLF scanning, and skipped no-op selector mask
+    updates.
+  - 64-bit word-at-a-time WebSocket payload unmasking and same-pass frame
+    writes.
+  - Precompiled O(1) static route lookup table and zero-allocation path segment
+    matching in `qummy/routers`.
+  - Batched worker task dispatch, O(1) queue swaps, Dekker-coalesced reactor
+    wakeups, optimized timeout sweep, and cleaned compiler hints.
+  - Documented `workerThreads` tuning guidance in `newServer`.
+- Internal modularization: extracted HTTP parsing, response compression, and
+  WebSocket framing helpers into `src/qummy/http_parse.nim`,
+  `src/qummy/compression.nim`, and `src/qummy/ws_frames.nim` without changing
+  the public API.
 
 - A queued response is written in the select pass that queued it instead of
   waking the loop again for a Write event. Before this, every response cost a
