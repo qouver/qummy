@@ -16,7 +16,8 @@ export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.WebSocket, server_types.Message, server_types.WebSocketEvent,
   server_types.MessageKind, server_types.ServerConfig,
   server_types.RequestHandler, server_types.WebSocketHandler,
-  server_types.Server, server_types.`$`, server_types.responded
+  server_types.Server, server_types.`$`, server_types.responded,
+  server_types.allowedMethods
 export response_io.send, response_io.close, response_io.respond,
   response_io.startStream, response_io.writeChunk, response_io.finish,
   response_io.upgradeToWebSocket

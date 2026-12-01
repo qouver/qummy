@@ -414,6 +414,11 @@ proc responded*(request: Request): bool {.inline, raises: [], gcsafe.} =
   ## Informational responses (1xx status codes) do not mark a request responded.
   request.responseState in {rsStreaming, rsResponded}
 
+proc allowedMethods*(request: Request): string {.inline, raises: [], gcsafe.} =
+  ## Returns the comma-separated HTTP methods allowed for the matched path when
+  ## handling a 405 Method Not Allowed response, or an empty string otherwise.
+  request.allowMethods
+
 proc shouldLogRateLimited*(
   stamp: var Atomic[int64],
   now: int64

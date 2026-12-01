@@ -24,6 +24,7 @@ proc sampleHttpHandler(request: Request) {.gcsafe.} =
   discard request.remoteAddress
   discard request.responseStatus
   discard request.responded
+  discard request.allowedMethods()
   discard $request
 
   var h: HttpHeaders
