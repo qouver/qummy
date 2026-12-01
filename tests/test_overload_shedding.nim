@@ -2,7 +2,7 @@
 ## lock-free `ServerMetrics` snapshot.
 
 import qummy, ./raw_tcp
-import std/[atomics, strutils]
+import std/[atomics, nativesockets, strutils]
 
 const port = Port(8161)
 
