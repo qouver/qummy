@@ -2,6 +2,7 @@ when not defined(qummyNoWorkers):
   {.error: "Requires -d:qummyNoWorkers".}
 
 include qummy
+import std/random
 
 randomize()
 

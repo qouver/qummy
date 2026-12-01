@@ -7,7 +7,7 @@ when not compileOption("threads"):
 
 import qummy/common, qummy/internal, std/atomics, std/base64,
     std/cpuinfo, std/deques, std/hashes, std/monotimes, std/nativesockets,
-    std/os, std/random, std/selectors, std/sets, crunchy,
+    std/os, std/selectors, std/sets, crunchy,
     std/tables, std/times, webby/httpheaders, webby/queryparams, webby/urls,
     zippy, std/options
 
@@ -138,6 +138,8 @@ type
     server: Server
     clientSocket: SocketHandle
     clientId: uint64
+    reqClose: bool
+    reqKeepAlive: bool
     responded: bool
     upgraded: bool
 
@@ -235,7 +237,8 @@ type
     # kernel ran out of buffer, or the descriptor was already gone. Select loop
     # only.
     recvErrorErrnos: Table[cint, int]
-    rand: Rand
+    nextClientId: uint64
+    passNow: int64 # Cached monotonic ticks for the current selectInto pass
     workerThreads: seq[Thread[Server]]
     threadsStarted: int
     exitedWorkers: Atomic[int]
@@ -389,6 +392,8 @@ type
     headersParsed: bool
     chunked: bool
     inTrailer: bool
+    reqClose: bool
+    reqKeepAlive: bool
     trailerBytes: int
     contentLength: int
     httpVersion: HttpVersion
@@ -538,32 +543,42 @@ proc printCloseReasons(server: Server) {.raises: [].} =
   except Exception:
     discard # stderr is gone; there is nowhere left to report to
 
+proc loopNow(server: Server): int64 {.inline, raises: [].} =
+  if server != nil and server.passNow != 0:
+    server.passNow
+  else:
+    getMonoTime().ticks
+
+proc valueContainsToken(v, token: string): bool {.inline, raises: [].} =
+  var first = 0
+  while first < v.len:
+    var comma = v.find(',', start = first)
+    if comma == -1:
+      comma = v.len
+    var len = comma - first
+    while len > 0 and v[first] in whitespace:
+      inc first
+      dec len
+    while len > 0 and v[first + len - 1] in whitespace:
+      dec len
+    if len > 0 and len == token.len:
+      var matches = true
+      for i in 0 ..< len:
+        if ord(toLowerAscii(v[first + i])) != ord(toLowerAscii(token[i])):
+          matches = false
+          break
+      if matches:
+        return true
+    first = comma + 1
+
 proc headerContainsToken(headers: var HttpHeaders, key, token: string): bool =
   # If a header looks like `Accept-Encoding: gzip,deflate` then we may want to
   # check if the value contains a specific token (in this case gzip or deflate)
   # This proc does a case-insensitive check while avoiding allocations
   for (k, v) in headers:
     if cmpIgnoreCase(k, key) == 0:
-      var first = 0
-      while first < v.len:
-        var comma = v.find(',', start = first)
-        if comma == -1:
-          comma = v.len
-        var len = comma - first
-        while len > 0 and v[first] in whitespace:
-          inc first
-          dec len
-        while len > 0 and v[first + len - 1] in whitespace:
-          dec len
-        if len > 0 and len == token.len:
-          var matches = true
-          for i in 0 ..< len:
-            if ord(toLowerAscii(v[first + i])) != ord(toLowerAscii(token[i])):
-              matches = false
-              break
-          if matches:
-            return true
-        first = comma + 1
+      if valueContainsToken(v, token):
+        return true
 
 proc transferEncodingIsChunkedOnly(value: string): bool =
   ## True only for a Transfer-Encoding value whose coding list is exactly
@@ -868,18 +883,34 @@ proc respond*(
   encodedResponse.closeConnection =
     request.httpVersion == Http10 # Default behavior
 
-  # Override default behavior based on request Connection header
-  if request.headers.headerContainsToken("Connection", "close"):
+  # Override default behavior based on request Connection header (parsed once
+  # in parseRequests alongside Host/Content-Length/Transfer-Encoding).
+  if request.reqClose:
     encodedResponse.closeConnection = true
-  elif request.headers.headerContainsToken("Connection", "keep-alive"):
+  elif request.reqKeepAlive:
     encodedResponse.closeConnection = false
+
+  # Single pass over caller-supplied response headers instead of repeated scans.
+  var
+    respClose, hasDate, hasContentEncoding, hasContentLength, isWsUpgrade: bool
+  for (k, v) in headers:
+    if cmpIgnoreCase(k, "Connection") == 0:
+      if not respClose and valueContainsToken(v, "close"):
+        respClose = true
+    elif cmpIgnoreCase(k, "Date") == 0:
+      hasDate = true
+    elif cmpIgnoreCase(k, "Content-Encoding") == 0:
+      hasContentEncoding = true
+    elif cmpIgnoreCase(k, "Content-Length") == 0:
+      hasContentLength = true
+    elif cmpIgnoreCase(k, "Upgrade") == 0:
+      if not isWsUpgrade and valueContainsToken(v, "websocket"):
+        isWsUpgrade = true
 
   # If we are not already going to close the connection based on the request
   # headers, check if we should based on the response headers
-  if not encodedResponse.closeConnection:
-    encodedResponse.closeConnection = headers.headerContainsToken(
-      "Connection", "close"
-    )
+  if not encodedResponse.closeConnection and respClose:
+    encodedResponse.closeConnection = true
 
   if encodedResponse.closeConnection:
     headers["Connection"] = "close"
@@ -889,7 +920,7 @@ proc respond*(
   # RFC 9110 6.6.1: an origin server with a clock sends Date on 2xx, 3xx and
   # 4xx responses. 1xx and 5xx are the two exceptions, and a Date the caller
   # set always wins.
-  if "Date" notin headers and statusCode >= 200 and statusCode < 500:
+  if not hasDate and statusCode >= 200 and statusCode < 500:
     headers["Date"] = httpDate()
 
   # If the body is big enough to justify compressing and not already compressed.
@@ -899,7 +930,7 @@ proc respond*(
   # compressed; when the caller left it out, the length below is the compressed
   # one.
   if body.len > responseCompressionThreshold and
-    "Content-Encoding" notin headers and "Content-Length" notin headers:
+    not hasContentEncoding and not hasContentLength:
     if request.headers.headerContainsToken("Accept-Encoding", "gzip"):
       try:
         body = compress(body.cstring, body.len, BestSpeed, dfGzip)
@@ -926,7 +957,7 @@ proc respond*(
 
   # This is usually not set by the caller, however it needs to be for HEAD
   # responses where there is a Content-Length but no body
-  if "Content-Length" notin headers:
+  if not hasContentLength:
     let shouldAddContentLengthHeader =
       statusCode != 204 and (statusCode < 100 or statusCode >= 200)
     # Do not add a Content-Length header for a 204 or 1xx response
@@ -946,10 +977,7 @@ proc respond*(
   else:
     encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
     encodedResponse.buffer2 = move body
-  encodedResponse.isWebSocketUpgrade = headers.headerContainsToken(
-    "Upgrade",
-    "websocket"
-  )
+  encodedResponse.isWebSocketUpgrade = isWsUpgrade
 
   if statusCode < 100 or statusCode >= 200:
     # Mark if this request has received a non-informational (1xx) response
@@ -1957,6 +1985,8 @@ proc popRequest(
   result.server = server
   result.clientSocket = clientSocket
   result.clientId = dataEntry.clientId
+  result.reqClose = dataEntry.requestState.reqClose
+  result.reqKeepAlive = dataEntry.requestState.reqKeepAlive
   result.remoteAddress = dataEntry.remoteAddress
   result.httpVersion = dataEntry.requestState.httpVersion
   result.httpMethod = move dataEntry.requestState.httpMethod
@@ -1968,7 +1998,7 @@ proc popRequest(
   result.body.setLen(dataEntry.requestState.contentLength)
   dataEntry.requestState = IncomingRequestState()
   dataEntry.phaseStartedAt =
-    if dataEntry.bytesReceived > 0: getMonoTime().ticks else: 0
+    if dataEntry.bytesReceived > 0: server.loopNow() else: 0
   inc dataEntry.requestCounter
 
 proc dispatch(
@@ -2088,29 +2118,38 @@ proc parseRequests(
           )
         if space2 == -1:
           return prClose # Invalid request line, close the connection
+        let uriLen = space2 - (space1 + 1)
+        var simplePath =
+          uriLen > 0 and dataEntry.recvBuf[space1 + 1] == '/' and
+          (uriLen == 1 or dataEntry.recvBuf[space1 + 2] != '/')
         for i in space1 + 1 ..< space2:
           let c = dataEntry.recvBuf[i]
           if c < ' ' or c == '\x7F':
             server.log(DebugLevel, "Dropped connection, control character in request URI")
             discard server.rejectHttp(clientSocket, dataEntry, 400)
             return prRejected
+          if c in {'?', '%', '#'}:
+            simplePath = false
         dataEntry.requestState.uri = dataEntry.recvBuf[space1 + 1 ..< space2]
-        try:
-          var url = parseUrl(dataEntry.requestState.uri)
-          dataEntry.requestState.path = move url.path
-          dataEntry.requestState.queryParams = move url.query
-        except CatchableError:
-          # A malformed URI from the client, never a Defect: parseUrl raises
-          # CatchableError for bad input, while a Defect out of it (an
-          # out-of-bounds read under `--mm` bounds checking, say) is a parser
-          # bug that must surface instead of being answered with a closed
-          # connection.
-          server.log(
-            DebugLevel,
-            "Dropped connection, invalid request URI: " &
-            dataEntry.requestState.uri
-          )
-          return prClose # Invalid request URI, close the connection
+        if simplePath:
+          dataEntry.requestState.path = dataEntry.requestState.uri
+        else:
+          try:
+            var url = parseUrl(dataEntry.requestState.uri)
+            dataEntry.requestState.path = move url.path
+            dataEntry.requestState.queryParams = move url.query
+          except CatchableError:
+            # A malformed URI from the client, never a Defect: parseUrl raises
+            # CatchableError for bad input, while a Defect out of it (an
+            # out-of-bounds read under `--mm` bounds checking, say) is a parser
+            # bug that must surface instead of being answered with a closed
+            # connection.
+            server.log(
+              DebugLevel,
+              "Dropped connection, invalid request URI: " &
+              dataEntry.requestState.uri
+            )
+            return prClose # Invalid request URI, close the connection
         if dataEntry.recvBuf.find(
           ' ',
           space2 + 1,
@@ -2248,6 +2287,11 @@ proc parseRequests(
           discard server.rejectHttp(clientSocket, dataEntry, 400)
           return prRejected
         dataEntry.requestState.chunked = true
+      elif cmpIgnoreCase(k, "Connection") == 0:
+        if valueContainsToken(v, "close"):
+          dataEntry.requestState.reqClose = true
+        elif valueContainsToken(v, "keep-alive"):
+          dataEntry.requestState.reqKeepAlive = true
 
     if foundContentLength and foundTransferEncoding:
       # Found both Transfer-Encoding and Content-Length headers
@@ -2295,7 +2339,7 @@ proc parseRequests(
 
     # Mark that headers have been parsed, must end this block
     dataEntry.requestState.headersParsed = true
-    dataEntry.phaseStartedAt = getMonoTime().ticks
+    dataEntry.phaseStartedAt = server.loopNow()
 
   # Headers have been parsed, now for the body
 
@@ -2572,7 +2616,7 @@ proc trySendHead(
       ).int
   if bytesSent > 0:
     outgoingBuffer.bytesSent += bytesSent
-    dataEntry.lastActivityAt = getMonoTime().ticks
+    dataEntry.lastActivityAt = server.loopNow()
     return srSent
   if bytesSent == 0:
     return srError
@@ -2880,7 +2924,7 @@ proc sweepTimeouts(
   ## `bodyTimeout`. A connection with a request in flight belongs to its
   ## handler, and a WebSocket has its own close dance, so both are left alone.
   ## A timeout of 0 disables that deadline.
-  let now = getMonoTime().ticks
+  let now = server.loopNow()
   for clientSocket in server.clientSockets:
     if clientSocket in needClosing:
       continue
@@ -3056,6 +3100,8 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         -1,
       readyKeys
     )
+    let passNow = getMonoTime().ticks
+    server.passNow = passNow
 
     # Collapse these events into simple flags
     var responseQueuedTriggered, sendQueuedTriggered, shutdownTriggered: bool
@@ -3090,7 +3136,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             server.selector.getData(clientSocket)
           if clientId == clientDataEntry.clientId:
             if clientDataEntry.outgoingBuffers.len == 0:
-              clientDataEntry.lastActivityAt = getMonoTime().ticks
+              clientDataEntry.lastActivityAt = passNow
             clientDataEntry.outgoingBuffers.addLast(move encodedResponse)
 
             clientDataEntry.requestCounter =
@@ -3250,8 +3296,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
               # signal is the counter plus one log line per interval: a loop that
               # keeps failing must not fill the log.
               let count = server.acceptFailures.fetchAdd(1, moRelaxed) + 1
-              let now = getMonoTime().ticks
-              if shouldLogRateLimited(server.lastAcceptFailureLogAt, now):
+              if shouldLogRateLimited(server.lastAcceptFailureLogAt, passNow):
                 server.log(
                   ErrorLevel,
                   "Error accepting client connection: ",
@@ -3275,8 +3320,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
               # yet and a close frame would answer nothing.
               let count =
                 server.rejectedConnections.fetchAdd(1, moRelaxed) + 1
-              let now = getMonoTime().ticks
-              if shouldLogRateLimited(server.lastRejectedLogAt, now):
+              if shouldLogRateLimited(server.lastRejectedLogAt, passNow):
                 server.log(
                   DebugLevel,
                   "Answered 503, at maxConnections ", $server.maxConnections,
@@ -3284,10 +3328,11 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                 )
               server.clientSockets.incl(clientSocket)
               inc server.acceptedConnections
+              inc server.nextClientId
               let dataEntry = DataEntry(kind: ClientSocketEntry)
-              dataEntry.clientId = server.rand.next()
+              dataEntry.clientId = server.nextClientId
               dataEntry.recvBuf.setLen(initialRecvBufLen)
-              dataEntry.lastActivityAt = getMonoTime().ticks
+              dataEntry.lastActivityAt = passNow
               dataEntry.markClose(crMaxConnections)
               server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
               discard server.rejectHttp(clientSocket, dataEntry, 503)
@@ -3298,12 +3343,13 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
 
             server.clientSockets.incl(clientSocket)
             inc server.acceptedConnections
+            inc server.nextClientId
 
             let dataEntry = DataEntry(kind: ClientSocketEntry)
-            dataEntry.clientId = server.rand.next()
+            dataEntry.clientId = server.nextClientId
             dataEntry.remoteAddress = remoteAddress
             dataEntry.recvBuf.setLen(initialRecvBufLen)
-            dataEntry.lastActivityAt = getMonoTime().ticks
+            dataEntry.lastActivityAt = passNow
             # No queue state is cleared here any more: it is keyed by connection
             # identity (`clientSocket`, `clientId`), and `clientId` is freshly
             # generated above, so this connection cannot inherit the totals or the
@@ -3340,13 +3386,12 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             0
           )
           if bytesReceived > 0:
-            let now = getMonoTime().ticks
             if not dataEntry.upgradedToWebSocket and
               not dataEntry.requestState.headersParsed and
               dataEntry.bytesReceived == 0:
-              dataEntry.phaseStartedAt = now
+              dataEntry.phaseStartedAt = passNow
             dataEntry.bytesReceived += bytesReceived
-            dataEntry.lastActivityAt = now
+            dataEntry.lastActivityAt = passNow
             receivedFrom.add(readyKey.fd.SocketHandle)
           elif bytesReceived == 0 and not dataEntry.upgradedToWebSocket:
             # The peer half-closed its side (shutdown(SHUT_WR)). That is the
@@ -3427,9 +3472,8 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
     # pass: a ready socket can put the loop through hundreds of thousands of
     # passes a second, and the scan is the only work in a pass with nothing to
     # do. A connection can therefore live up to one interval past its deadline.
-    let now = getMonoTime().ticks
-    if now - lastTimeoutSweepAt >= timeoutSweepIntervalMs * 1_000_000:
-      lastTimeoutSweepAt = now
+    if passNow - lastTimeoutSweepAt >= timeoutSweepIntervalMs * 1_000_000:
+      lastTimeoutSweepAt = passNow
       server.sweepTimeouts(needClosing)
       # Events for a WebSocket whose worker task could not be posted wait here,
       # so a full task queue delays an onClose but never loses it. Retried on
@@ -3751,7 +3795,6 @@ proc newServer*(
   result.writeTimeout = writeTimeout
   result.websocketIdleTimeout = websocketIdleTimeout
   result.shutdownDrainTimeout = shutdownDrainTimeout
-  result.rand = initRand()
 
   result.workerThreads.setLen(workerThreads)
 
