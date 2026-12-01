@@ -4115,6 +4115,13 @@ proc newServer*(
   ## WebSocket handler must return from a call before the next call will be
   ## dispatched for the same connection.
   ##
+  ## `workerThreads` defaults to `max(countProcessors() * 10, 1)` to preserve
+  ## high concurrency for blocking handlers (database queries, upstream RPCs,
+  ## disk I/O), where throughput scales linearly with worker count. For fast
+  ## CPU-bound or in-memory APIs, lower `workerThreads` to roughly `1..2x`
+  ## cores (or `2..8` threads) to reduce lock contention and wakeup overhead
+  ## and improve tail latency.
+  ##
   ## Every connection has HTTP deadlines, in seconds. A client that sends
   ## nothing at all, or that is done with a request and sends no next one on
   ## the same keep-alive connection, is closed after `idleTimeout` of silence.
