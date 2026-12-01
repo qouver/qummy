@@ -71,22 +71,36 @@ proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
       elif b < 0x80:
         result.add c
       else:
-        # Validate the multi-byte sequence; anything malformed is replaced.
-        var need = 0
-        if (b and 0xE0) == 0xC0:
+        # RFC 3629 UTF-8 validation: reject overlong forms, UTF-16 surrogates,
+        # and code points above U+10FFFF.
+        var
+          need = 0
+          valid = false
+        if b >= 0xC2'u8 and b <= 0xDF'u8:
           need = 1
-        elif (b and 0xF0) == 0xE0:
+          valid = i + 1 < text.len and
+            (text[i + 1].uint8 and 0xC0'u8) == 0x80'u8
+        elif b >= 0xE0'u8 and b <= 0xEF'u8:
           need = 2
-        elif (b and 0xF8) == 0xF0:
+          if i + 2 < text.len:
+            let
+              b1 = text[i + 1].uint8
+              b2 = text[i + 2].uint8
+              lo = if b == 0xE0'u8: 0xA0'u8 else: 0x80'u8
+              hi = if b == 0xED'u8: 0x9F'u8 else: 0xBF'u8
+            valid = b1 >= lo and b1 <= hi and (b2 and 0xC0'u8) == 0x80'u8
+        elif b >= 0xF0'u8 and b <= 0xF4'u8:
           need = 3
-        else:
-          need = -1
-        var valid = need > 0 and i + need < text.len
-        if valid:
-          for k in 1 .. need:
-            if (text[i + k].uint8 and 0xC0) != 0x80:
-              valid = false
-              break
+          if i + 3 < text.len:
+            let
+              b1 = text[i + 1].uint8
+              b2 = text[i + 2].uint8
+              b3 = text[i + 3].uint8
+              lo = if b == 0xF0'u8: 0x90'u8 else: 0x80'u8
+              hi = if b == 0xF4'u8: 0x8F'u8 else: 0xBF'u8
+            valid = b1 >= lo and b1 <= hi and
+              (b2 and 0xC0'u8) == 0x80'u8 and
+              (b3 and 0xC0'u8) == 0x80'u8
         if valid:
           result.add text[i .. i + need]
           i += need + 1
