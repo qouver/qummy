@@ -20,5 +20,5 @@ let workersEnv = getEnv("QUMMY_WORKERS")
 let workers = if workersEnv.len > 0: parseInt(workersEnv) else: 100
 if workers < 1:
   raise newException(ValueError, "QUMMY_WORKERS must be >= 1, got " & $workers)
-let server = newServer(handler, workerThreads = workers)
+let server = newServer(handler, config = serverConfig(workerThreads = workers))
 server.serve(Port(parseInt(getEnv("PORT", "8080"))))

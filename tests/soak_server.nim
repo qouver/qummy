@@ -74,22 +74,26 @@ server =
     newServer(
       handler,
       wsHandler,
-      workerThreads = workers,
-      maxConnections = maxConnections,
-      maxQueuedTasks = maxQueuedTasks,
-      headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
-      bodyTimeout = (if noTimeouts > 0: 0.0 else: 60.0),
-      idleTimeout = (if noTimeouts > 0: 0.0 else: 10.0)
+      config = serverConfig(
+        workerThreads = workers,
+        maxConnections = maxConnections,
+        maxQueuedTasks = maxQueuedTasks,
+        headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
+        bodyTimeout = (if noTimeouts > 0: 0.0 else: 60.0),
+        idleTimeout = (if noTimeouts > 0: 0.0 else: 10.0)
+      )
     )
   else:
     newServer(
       handler,
       wsHandler,
-      maxConnections = maxConnections,
-      maxQueuedTasks = maxQueuedTasks,
-      headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
-      bodyTimeout = (if noTimeouts > 0: 0.0 else: 60.0),
-      idleTimeout = (if noTimeouts > 0: 0.0 else: 10.0)
+      config = serverConfig(
+        maxConnections = maxConnections,
+        maxQueuedTasks = maxQueuedTasks,
+        headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
+        bodyTimeout = (if noTimeouts > 0: 0.0 else: 60.0),
+        idleTimeout = (if noTimeouts > 0: 0.0 else: 10.0)
+      )
     )
 if getEnv("QSOAK_ARM_MS") != "":
   createThread(watcher, watchForArm)

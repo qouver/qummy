@@ -92,15 +92,35 @@ jobs:
           "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
           "whisky@0.1.3" "jsony@1.1.6"
       - name: Check the style of src/
-        # The one style rule the compiler knows is on, and it runs on the
-        # sources a library user reads. It is a step in this job, not a job of
-        # its own: the five required contexts are the contract, and this takes
-        # seconds. Only the 2.4.2 leg, where the rule rejects `openarray`; 2.2.6
-        # accepts it, so checking there would add run time and prove less.
+        # Compiler style + unused-import checks and deterministic quality gate.
+        # Kept as a step in this job, not a job of its own: the five required
+        # contexts are the contract, and this takes seconds. Only the 2.4.2 leg,
+        # where the style rule rejects `openarray`; 2.2.6 accepts it, so
+        # checking there would add run time and prove less.
+        # Do NOT pass `--warnings:off`: that would silence
+        # `--warningAsError:UnusedImport` (guarded by the QG-3 canary test).
         if: matrix.nim-version == '2.4.2'
-        run: >
-          nim check --hints:off --warnings:off --styleCheck:error
-          src/qummy.nim
+        run: |
+          set -euo pipefail
+          for f in src/qummy.nim src/qummy/*.nim; do
+            nim check --hints:off --styleCheck:error --warningAsError:UnusedImport "$f"
+          done
+          python3 -m unittest tests/test_quality_gate.py
+          python3 tests/quality_gate.py
+      - name: Check examples compile
+        # Skip examples that depend on optional third-party packages not in
+        # qummy.nimble (`basic_database.nim` -> waterpark/sqlite,
+        # `advanced_websockets.nim` -> ready).
+        run: |
+          set -euo pipefail
+          for f in examples/*.nim; do
+            case "$f" in
+              examples/basic_database.nim|examples/advanced_websockets.nim)
+                continue
+                ;;
+            esac
+            nim check --hints:off "$f"
+          done
       - name: Run every test in tests/
         # `nimble test`, not a list of filenames: a new tests/test_*.nim is
         # discovered without editing this workflow. The compile flags shared by
@@ -154,10 +174,13 @@ jobs:
           nim c -r -d:useMalloc \
             --passC:-fsanitize=thread --passL:-fsanitize=thread \
             -o:/tmp/tsan_test_max_connections tests/test_max_connections.nim
+          nim c -r -d:useMalloc \
+            --passC:-fsanitize=thread --passL:-fsanitize=thread \
+            -o:/tmp/tsan_test_router_middleware tests/test_router_middleware.nim
 
   mutation:
     # asan proves the tree is correct. This job proves the test would notice
-    # the regression: each of the four overlapping shifts is reverted to
+    # the regression: each of the eight overlapping shifts is reverted to
     # copyMem on its own and the build must abort under AddressSanitizer.
     name: mutation (copyMem at every overlapping shift must abort)
     runs-on: ubuntu-latest
@@ -178,7 +201,7 @@ jobs:
           nimble install -y
           "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
       - name: Revert each moveMem to copyMem and require ASan to abort
-        # The script fails unless every one of the four sites prints the
+        # The script fails unless every one of the eight sites prints the
         # sanitizer's memcpy-param-overlap report; a bare non-zero exit is not
         # enough. See tests/mutation_overlappingrecv.sh.
         env:

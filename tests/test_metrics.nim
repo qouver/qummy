@@ -87,8 +87,10 @@ block:
   activeServer = newServer(
     httpHandler,
     websocketHandler = wsHandler,
-    workerThreads = 1,
-    shutdownDrainTimeout = 1.0
+    config = serverConfig(
+      workerThreads = 1,
+      shutdownDrainTimeout = 1.0
+    )
   )
   doAssert activeServer.activeConnections() == 0
   doAssert activeServer.queuedTaskCount() == 0
@@ -166,9 +168,11 @@ block:
   clientFailed.store(false, moRelease)
   activeServer = newServer(
     httpHandler,
-    workerThreads = 2,
-    ioThreads = 2,
-    shutdownDrainTimeout = 1.0
+    config = serverConfig(
+      workerThreads = 2,
+      ioThreads = 2,
+      shutdownDrainTimeout = 1.0
+    )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()

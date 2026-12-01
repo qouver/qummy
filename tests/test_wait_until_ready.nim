@@ -7,7 +7,7 @@ proc handler(request: Request) =
   request.respond(200)
 
 block:
-  let server = newServer(handler, workerThreads = 1)
+  let server = newServer(handler, config = serverConfig(workerThreads = 1))
   try:
     let started = getMonoTime()
     var timedOut = false

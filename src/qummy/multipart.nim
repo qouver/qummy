@@ -526,7 +526,7 @@ proc feed*(
           let safeLen = parser.buf.len - (m - 1)
           if onPartData != nil:
             onPartData(parser.buf.toOpenArray(0, safeLen - 1))
-          moveMem(parser.buf[0].addr, parser.buf[safeLen].addr, m - 1)
+          moveMem(parser.buf[0].addr, parser.buf[safeLen].addr, m - 1) # overlap-shift-guard
           parser.buf.setLen(m - 1)
           pos = oldPos + take
           break

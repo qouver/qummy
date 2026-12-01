@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Unit tests for tests/quality_gate.py and the QG-3 unused-import compiler canary."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import quality_gate as qg
+
+
+def _write_file(root: Path, rel_path: str, content: str) -> None:
+    target = root / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+
+
+def _unique_lines(prefix: str, count: int) -> str:
+    return "\n".join(f"let {prefix}_{i} = {i}" for i in range(1, count + 1)) + "\n"
+
+
+class QualityGateRulesTest(unittest.TestCase):
+    def test_clean_tree_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(root, "src/qummy.nim", _unique_lines("entry", 20))
+            _write_file(root, "src/qummy/reactor.nim", _unique_lines("reactor", 20))
+            _write_file(
+                root,
+                "src/qummy/listener.nim",
+                "proc listenOk() =\n  discard # OS may reject IPV6_V6ONLY\n",
+            )
+
+            report = qg.run_gate(root)
+            self.assertTrue(report.passed, report.violations)
+            self.assertEqual(report.files_checked, 3)
+            self.assertEqual(report.duplicated_lines, 0)
+            self.assertEqual(report.duplication_pct, 0.0)
+
+    def test_file_length_baseline_and_new_ceilings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Exact ceiling values must pass.
+            _write_file(root, "src/qummy.nim", _unique_lines("q", 500))
+            _write_file(root, "src/qummy/reactor.nim", _unique_lines("r", 1173))
+            _write_file(root, "src/qummy/routers.nim", _unique_lines("rt", 900))
+            _write_file(root, "src/qummy/listener.nim", _unique_lines("l", 600))
+            _write_file(root, "src/qummy/middlewares.nim", _unique_lines("mw", 600))
+
+            report = qg.run_gate(root)
+            self.assertTrue(report.passed, report.violations)
+
+            # One line over each ceiling must fail with matching scope.
+            _write_file(root, "src/qummy.nim", _unique_lines("q", 501))
+            _write_file(root, "src/qummy/reactor.nim", _unique_lines("r", 1174))
+            _write_file(root, "src/qummy/routers.nim", _unique_lines("rt", 901))
+            _write_file(root, "src/qummy/listener.nim", _unique_lines("l", 601))
+            _write_file(root, "src/qummy/future_mod.nim", _unique_lines("fm", 601))
+
+            report = qg.run_gate(root)
+            self.assertFalse(report.passed)
+            by_loc = {v.location: v for v in report.violations if v.rule_id == "QG-FILE-LENGTH"}
+            self.assertEqual(
+                set(by_loc.keys()),
+                {
+                    "src/qummy.nim:501",
+                    "src/qummy/reactor.nim:1174",
+                    "src/qummy/routers.nim:901",
+                    "src/qummy/listener.nim:601",
+                    "src/qummy/future_mod.nim:601",
+                },
+            )
+            self.assertEqual(by_loc["src/qummy.nim:501"].scope, "baseline")
+            self.assertEqual(by_loc["src/qummy/reactor.nim:1174"].scope, "baseline")
+            self.assertEqual(by_loc["src/qummy/routers.nim:901"].scope, "baseline")
+            self.assertEqual(by_loc["src/qummy/listener.nim:601"].scope, "new")
+            self.assertEqual(by_loc["src/qummy/future_mod.nim:601"].scope, "new")
+
+    def test_duplication_breach_and_comment_exclusion(self) -> None:
+        repeated_block = "\n".join(
+            [
+                "proc dupStep(x: int): int =",
+                "  var acc = x + 1",
+                "  acc = acc * 2",
+                "  acc = acc - 3",
+                "  acc = acc + 4",
+                "  acc = acc * 5",
+                "  acc = acc - 6",
+                "  acc = acc + 7",
+                "  acc = acc * 8",
+                "  result = acc",
+            ]
+        )
+
+        # Cross-file duplication >= 3.0% (20 duplicated lines out of 200 = 10.0%).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(
+                root,
+                "src/qummy.nim",
+                _unique_lines("a", 90) + "\n# leading comment\n" + repeated_block + "\n",
+            )
+            # Re-indent and interleave blank/comment lines in second copy: still matches!
+            spaced_copy = "\n".join(
+                f"  {line}  # inline note" if idx % 2 == 0 else f"\n    {line}"
+                for idx, line in enumerate(repeated_block.splitlines())
+            )
+            _write_file(
+                root,
+                "src/qummy/helpers.nim",
+                _unique_lines("b", 90) + "\n" + spaced_copy + "\n",
+            )
+
+            report = qg.run_gate(root)
+            self.assertFalse(report.passed)
+            self.assertGreaterEqual(report.duplication_pct, 3.0)
+            dup_violations = [v for v in report.violations if v.rule_id == "QG-DUPLICATION"]
+            self.assertEqual(len(dup_violations), 2)
+            for v in dup_violations:
+                parts = v.format().split(" | ")
+                self.assertEqual(len(parts), 4)
+                self.assertEqual(parts[0], "QG-DUPLICATION")
+
+        # Duplication strictly below 3.0% (20 duplicated lines out of 720 = 2.78%) must pass.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(
+                root,
+                "src/qummy.nim",
+                _unique_lines("p", 350) + "\n" + repeated_block + "\n",
+            )
+            _write_file(
+                root,
+                "src/qummy/helpers.nim",
+                _unique_lines("q", 350) + "\n" + repeated_block + "\n",
+            )
+
+            report = qg.run_gate(root)
+            self.assertTrue(report.passed, report.violations)
+            self.assertGreater(report.duplication_pct, 0.0)
+            self.assertLess(report.duplication_pct, 3.0)
+
+        # Identical 12-line comment blocks must NOT count as duplicated code.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            comment_block = "\n".join(f"# repeated doc line {i}" for i in range(12)) + "\n"
+            _write_file(root, "src/qummy.nim", comment_block + _unique_lines("c", 20))
+            _write_file(root, "src/qummy/helpers.nim", comment_block + _unique_lines("d", 20))
+
+            report = qg.run_gate(root)
+            self.assertTrue(report.passed, report.violations)
+            self.assertEqual(report.duplicated_lines, 0)
+
+    def test_todo_fixme_xxx_breach(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(
+                root,
+                "src/qummy.nim",
+                "\n".join(
+                    [
+                        "# clean comment about methodology and prefix",
+                        "# TODO: clean this up",
+                        "let a = 1 # FIXME handle edge case",
+                        "# XXX temporary workaround",
+                    ]
+                )
+                + "\n",
+            )
+
+            report = qg.run_gate(root)
+            self.assertFalse(report.passed)
+            todo_violations = [v for v in report.violations if v.rule_id == "QG-TODO"]
+            self.assertEqual(
+                [(v.location, v.actual_vs_limit) for v in todo_violations],
+                [
+                    ("src/qummy.nim:2", "found TODO vs 0 allowed"),
+                    ("src/qummy.nim:3", "found FIXME vs 0 allowed"),
+                    ("src/qummy.nim:4", "found XXX vs 0 allowed"),
+                ],
+            )
+
+    def test_bare_discard_on_new_modules_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Baseline module with bare discard is exempt (rule applies to new modules).
+            _write_file(
+                root,
+                "src/qummy/reactor.nim",
+                "proc baselineOk() =\n  discard\n  discard helper()\n",
+            )
+            # New module mixing bad and good cases.
+            _write_file(
+                root,
+                "src/qummy/cookies.nim",
+                "\n".join(
+                    [
+                        "proc checkCases() =",
+                        "  discard",  # line 2: FAIL
+                        "  discard parseInt(\"1\")",  # line 3: FAIL
+                        "  discard #   ",  # line 4: FAIL (empty explanation)
+                        '  discard "contains # hash inside string"',  # line 5: FAIL
+                        "  if true: discard",  # line 6: FAIL
+                        "  discard # intentional no-op on non-fatal error",  # line 7: PASS
+                        "  discard parseInt(\"2\") # best-effort probe",  # line 8: PASS
+                        "  let discardCount = 10'i64",  # line 9: PASS
+                        '  let msg = "discard is allowed inside a string"',  # line 10: PASS
+                        "  # discard in a comment is fine",  # line 11: PASS
+                        '  let multi = """',  # line 12: PASS
+                        "discard inside multiline string",  # line 13: PASS
+                        '"""',  # line 14: PASS
+                    ]
+                )
+                + "\n",
+            )
+
+            report = qg.run_gate(root)
+            self.assertFalse(report.passed)
+            discard_violations = [
+                v for v in report.violations if v.rule_id == "QG-BARE-DISCARD"
+            ]
+            self.assertEqual(
+                [v.location for v in discard_violations],
+                [
+                    "src/qummy/cookies.nim:2",
+                    "src/qummy/cookies.nim:3",
+                    "src/qummy/cookies.nim:4",
+                    "src/qummy/cookies.nim:5",
+                    "src/qummy/cookies.nim:6",
+                ],
+            )
+            for v in discard_violations:
+                self.assertEqual(v.scope, "new")
+
+    def test_cli_exit_codes_and_output_format(self) -> None:
+        script = Path(__file__).resolve().parent / "quality_gate.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(root, "src/qummy.nim", _unique_lines("ok", 10))
+            ok = subprocess.run(
+                [sys.executable, str(script), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn("quality_gate PASS", ok.stdout)
+
+            _write_file(root, "src/qummy/listener.nim", "proc f() =\n  discard\n")
+            bad = subprocess.run(
+                [sys.executable, str(script), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn("QG-BARE-DISCARD | src/qummy/listener.nim:2 |", bad.stderr)
+            self.assertIn("| new", bad.stderr)
+
+
+class UnusedImportCanaryTest(unittest.TestCase):
+    def test_nim_warning_as_error_unused_import_is_not_a_noop(self) -> None:
+        """QG-3 canary: prove `--warningAsError:UnusedImport` fails on an unused import."""
+        nim_bin = shutil.which("nim")
+        self.assertIsNotNone(nim_bin, "nim compiler must be on PATH for QG-3 canary test")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            canary = Path(tmp) / "unused_import_canary.nim"
+            canary.write_text(
+                "import std/os\n\nproc canary(): int =\n  42\n\necho canary()\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    nim_bin,
+                    "check",
+                    "--hints:off",
+                    "--warningAsError:UnusedImport",
+                    str(canary),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            combined = result.stdout + "\n" + result.stderr
+            self.assertNotEqual(
+                result.returncode,
+                0,
+                f"Expected nim check to fail on unused import, got exit 0:\n{combined}",
+            )
+            self.assertIn(
+                "UnusedImport",
+                combined,
+                f"Expected UnusedImport diagnostic in compiler output:\n{combined}",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

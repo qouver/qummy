@@ -45,8 +45,10 @@ server = newServer(
   handler,
   websocketHandler = wsHandler,
   logHandler = logHandler,
-  idleTimeout = 1.0,
-  shutdownDrainTimeout = 5.0
+  config = serverConfig(
+    idleTimeout = 1.0,
+    shutdownDrainTimeout = 5.0
+  )
 )
 
 createThread(serveThread, serveProc)

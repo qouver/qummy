@@ -17,7 +17,7 @@ nimble install qummy
 Or pin a specific release:
 
 ```sh
-nimble install qummy@0.7.1
+nimble install qummy@0.8.0
 ```
 
 ```nim
@@ -42,16 +42,19 @@ Alpine/musl, which is what production runs.
   (`initMultipartParser`, `feed`, `finish`) parses multipart payloads
   incrementally, and `decodeMultipartToDir` spills parts above a threshold to
   randomized `0600` temp files (released via `cleanup`).
-- **O(1) static router**: `qummy/routers` precompiles static routes into a
-  hash table and matches dynamic segments without per-request allocations.
-- **Bounds, timeouts, and observability**: `newServer` configures
-  `maxConnections`, `maxQueuedTasks`, `maxQueuedBytes`, `maxQueuedEventBytes`,
-  `maxAwaitingDispatch`, `headerTimeout`, `bodyTimeout`, `idleTimeout`,
-  `writeTimeout`, `websocketIdleTimeout`, and `shutdownDrainTimeout`. Atomic
-  getters (`activeConnections`, `queuedTaskCount`, `busyWorkerCount`,
-  `requestsTotal`, `bytesRead`, `bytesWritten`, `connectionsRejected`,
-  `tasksRejected`, `acceptFailureCount`, `slowConsumersClosed`,
-  `activeWebSocketCount`) expose runtime state without locks.
+- **O(1) static router with middleware & route groups**: `qummy/routers`
+  precompiles static routes into a hash table, supports global `router.use`
+  and scoped `router.group` middleware chains, emits RFC 9110 `Allow` on `405`,
+  and matches dynamic segments without per-request allocations.
+- **Bounds, timeouts, and observability**: `newServer(..., config = serverConfig(...))`
+  configures `maxConnections`, `maxQueuedTasks`, `maxQueuedBytes`,
+  `maxQueuedEventBytes`, `maxAwaitingDispatch`, `headerTimeout`, `bodyTimeout`,
+  `idleTimeout`, `writeTimeout`, `websocketIdleTimeout`, and
+  `shutdownDrainTimeout` with fail-closed validation. Atomic getters
+  (`activeConnections`, `queuedTaskCount`, `busyWorkerCount`, `requestsTotal`,
+  `bytesRead`, `bytesWritten`, `connectionsRejected`, `tasksRejected`,
+  `acceptFailureCount`, `slowConsumersClosed`, `activeWebSocketCount`) expose
+  runtime state without locks.
 - **Scaling options**: `ioThreads > 1` runs multiple IO reactors (`SO_REUSEPORT`
   on Linux, round-robin accept distribution elsewhere). `inlineHandler = true`
   is strictly opt-in for fast, non-blocking HTTP handlers executed directly on

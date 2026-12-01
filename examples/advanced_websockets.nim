@@ -206,7 +206,9 @@ router.get("/*", upgradeHandler)
 let server = newServer(
   router,
   websocketHandler,
-  workerThreads = workerThreads
+  config = serverConfig(
+    workerThreads = workerThreads
+  )
 )
 echo "Serving on localhost port ", port
 server.serve(Port(port))

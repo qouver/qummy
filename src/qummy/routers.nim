@@ -1,8 +1,15 @@
-import ../qummy, std/[strutils, tables], webby/urls
+import ../qummy, server_types, std/[strutils, tables], webby/urls
 
-export queryparams
+export queryparams, allowedMethods
 
 type
+  Middleware* = proc(request: Request, next: RequestHandler) {.gcsafe.}
+    ## Intercepts HTTP request handling. Call `next(request)` to continue down
+    ## the chain, or write a response and return to short-circuit. Calling
+    ## `next(request)` more than once is a deterministic no-op.
+
+  RequestErrorHandler* = proc(request: Request, e: ref Exception) {.gcsafe.}
+
   Router* = object
     ## Routes HTTP requests. See `addRoute` for more info.
     notFoundHandler*: RequestHandler
@@ -11,14 +18,106 @@ type
       ## Called when the HTTP method is not registered for the route
     errorHandler*: RequestErrorHandler
       ## Called when the route request handler raises an Exception
-    routes*: seq[Route]
+    routes: seq[Route]
+    middlewares: seq[Middleware]
 
-  RequestErrorHandler* = proc(request: Request, e: ref Exception) {.gcsafe.}
+  RouteGroup* = object
+    ## Lightweight builder for registering routes under a shared path prefix
+    ## and group-scoped middlewares. Created via `group`.
+    router: ptr Router
+    prefix: string
+    middlewares: seq[Middleware]
 
   Route = object
     httpMethod: string
     parts: seq[string]
     handler: RequestHandler
+    middlewares: seq[Middleware]
+
+proc routeCount*(router: Router): int {.inline, raises: [], gcsafe.} =
+  ## Returns the number of routes registered on `router`.
+  router.routes.len
+
+proc normalizePrefix(prefix: string): string {.raises: [QummyError], gcsafe.} =
+  if prefix.len == 0:
+    raise newException(QummyError, "Invalid empty route prefix")
+  if prefix[0] != '/':
+    raise newException(QummyError, "Route prefix must begin with /")
+  var endIdx = prefix.len
+  while endIdx > 1 and prefix[endIdx - 1] == '/':
+    dec endIdx
+  if endIdx == prefix.len:
+    prefix
+  else:
+    prefix[0 ..< endIdx]
+
+proc joinRoutePath*(prefix, route: string): string {.raises: [QummyError], gcsafe.} =
+  ## Joins a group prefix and route path, normalizing boundary slashes.
+  let cleanPrefix = normalizePrefix(prefix)
+  if route.len == 0:
+    raise newException(QummyError, "Invalid empty route")
+  if route[0] != '/':
+    raise newException(QummyError, "Routes must begin with /")
+  if cleanPrefix == "/":
+    route
+  elif route == "/":
+    cleanPrefix
+  else:
+    cleanPrefix & route
+
+proc addRouteInternal(
+  router: var Router,
+  httpMethod, route: string,
+  handler: RequestHandler,
+  middlewares: seq[Middleware]
+) =
+  if handler == nil:
+    raise newException(QummyError, "Route handler must not be nil")
+  if route == "":
+    raise newException(QummyError, "Invalid empty route")
+  elif route[0] != '/':
+    raise newException(QummyError, "Routes must begin with /")
+
+  var parts = route.split('/')
+  parts.delete(0)
+
+  var i: int
+  while i < parts.len - 1:
+    if parts[i] == "**":
+      let j = i + 1
+      if (
+        parts[j] == "*" or
+        parts[j] == "**" or
+        (parts[j].len >= 2 and parts[j].startsWith('@'))
+      ):
+        raise newException(
+          QummyError,
+          "Route ** followed by another *, ** or named param is not supported"
+        )
+    inc i
+
+  router.routes.add(Route(
+    httpMethod: httpMethod,
+    parts: move parts,
+    handler: handler,
+    middlewares: middlewares
+  ))
+
+proc use*(router: var Router, middleware: Middleware) =
+  ## Registers a global middleware on `router`. Global middlewares wrap the
+  ## entire router dispatch (including 200, 404, and 405 responses) in
+  ## registration order.
+  if middleware == nil:
+    raise newException(QummyError, "Middleware must not be nil")
+  router.middlewares.add(middleware)
+
+proc use*(group: var RouteGroup, middleware: Middleware) =
+  ## Registers a group-scoped middleware on `group`. Group middlewares wrap
+  ## only routes registered inside `group` (and its nested subgroups) after
+  ## route matching, so matched `request.pathParams` are already populated.
+  if middleware == nil:
+    raise newException(QummyError, "Middleware must not be nil")
+  group.middlewares.add(middleware)
 
 proc addRoute*(
   router: var Router,
@@ -39,99 +138,92 @@ proc addRoute*(
   ## Valid uses are:
   ##   "/**"             (wildcard path)
   ##   "/**/thing"       (wildcard path with suffix)
-  ##   "/thing/**         (wildcard path with prefix)
+  ##   "/thing/**"       (wildcard path with prefix)
   ## See tests/test_routers.nim for more complex routing examples.
-
   when route is static string:
     when route == "":
       {.error: "Invalid empty route".}
     when route[0] != '/':
       {.error: "Routes must begin with /".}
-  else:
-    if route == "":
-      raise newException(QummyError, "Invalid empty route")
-    elif route[0] != '/':
-      raise newException(QummyError, "Routes must begin with /")
 
-  var parts = route.split('/')
-  parts.delete(0)
+  router.addRouteInternal(httpMethod, route, handler, @[])
 
-  var i: int
-  while i < parts.len - 1:
-    if parts[i] == "**":
-      var j = i + 1
-      if (
-        parts[j] == "*" or
-        parts[j] == "**" or
-        (parts[j].len >= 2 and parts[j].startsWith('@'))
-      ):
-        raise newException(
-          QummyError,
-          "Route ** followed by another *, ** or named param is not supported"
-        )
-    inc i
-
-  router.routes.add(Route(
-    httpMethod: httpMethod,
-    parts: move parts,
-    handler: handler
-  ))
-
-proc get*(
-  router: var Router,
-  route: string | static string,
+proc addRoute*(
+  group: var RouteGroup,
+  httpMethod, route: string,
   handler: RequestHandler
 ) =
-  ## Adds a route for GET requests. See `addRoute` for more info.
-  router.addRoute("GET", route, handler)
+  ## Adds a route to the owning router under `group`'s prefix and current
+  ## group middleware stack.
+  if group.router == nil:
+    raise newException(QummyError, "RouteGroup is not attached to a Router")
+  let fullPath = joinRoutePath(group.prefix, route)
+  group.router[].addRouteInternal(
+    httpMethod,
+    fullPath,
+    handler,
+    group.middlewares
+  )
 
-proc head*(
+proc group*(
   router: var Router,
-  route: string | static string,
-  handler: RequestHandler
+  prefix: string,
+  body: proc(g: var RouteGroup)
 ) =
-  ## Adds a route for HEAD requests. See `addRoute` for more info.
-  router.addRoute("HEAD", route, handler)
+  ## Creates a route group rooted at `prefix` on `router` and invokes `body`.
+  let cleanPrefix = normalizePrefix(prefix)
+  var child = RouteGroup(
+    router: addr router,
+    prefix: cleanPrefix,
+    middlewares: @[]
+  )
+  if body != nil:
+    body(child)
 
-proc post*(
-  router: var Router,
-  route: string | static string,
-  handler: RequestHandler
+proc group*(
+  parent: var RouteGroup,
+  prefix: string,
+  body: proc(g: var RouteGroup)
 ) =
-  ## Adds a route for POST requests. See `addRoute` for more info.
-  router.addRoute("POST", route, handler)
+  ## Creates a nested route group inheriting `parent`'s prefix and middlewares.
+  if parent.router == nil:
+    raise newException(QummyError, "RouteGroup is not attached to a Router")
+  let
+    cleanSubPrefix = normalizePrefix(prefix)
+    fullPrefix = joinRoutePath(parent.prefix, cleanSubPrefix)
+  var child = RouteGroup(
+    router: parent.router,
+    prefix: fullPrefix,
+    middlewares: parent.middlewares
+  )
+  if body != nil:
+    body(child)
 
-proc put*(
-  router: var Router,
-  route: string | static string,
-  handler: RequestHandler
-) =
-  ## Adds a route for PUT requests. See `addRoute` for more info.
-  router.addRoute("PUT", route, handler)
+template defineHttpVerb(procName: untyped, httpMethodName: static string) =
+  proc procName*(
+    router: var Router,
+    route: string | static string,
+    handler: RequestHandler
+  ) =
+    ## Adds a route for the corresponding HTTP method. See `addRoute` for more info.
+    router.addRoute(httpMethodName, route, handler)
 
-proc delete*(
-  router: var Router,
-  route: string | static string,
-  handler: RequestHandler
-) =
-  ## Adds a route for DELETE requests. See `addRoute` for more info.
-  router.addRoute("DELETE", route, handler)
+  proc procName*(
+    group: var RouteGroup,
+    route: string,
+    handler: RequestHandler
+  ) =
+    ## Adds a route to `group` for the corresponding HTTP method.
+    ## See `addRoute` for more info.
+    group.addRoute(httpMethodName, route, handler)
 
-proc options*(
-  router: var Router,
-  route: string | static string,
-  handler: RequestHandler
-) =
-  ## Adds a route for OPTIONS requests. See `addRoute` for more info.
-  router.addRoute("OPTIONS", route, handler)
-
-proc patch*(
-  router: var Router,
-  route: string | static string,
-  handler: RequestHandler
-) =
-  ## Adds a route for PATCH requests. See `addRoute` for more info.
-  router.addRoute("PATCH", route, handler)
+defineHttpVerb(get, "GET")
+defineHttpVerb(head, "HEAD")
+defineHttpVerb(post, "POST")
+defineHttpVerb(put, "PUT")
+defineHttpVerb(delete, "DELETE")
+defineHttpVerb(options, "OPTIONS")
+defineHttpVerb(patch, "PATCH")
 
 proc defaultNotFoundHandler(request: Request) =
   const body = "<h1>Not Found</h1>"
@@ -150,6 +242,9 @@ proc defaultMethodNotAllowedHandler(request: Request) =
 
   var headers: HttpHeaders
   headers["Content-Type"] = "text/html"
+  let allow = request.allowedMethods()
+  if allow.len > 0:
+    headers["Allow"] = allow
 
   if request.httpMethod == "HEAD":
     headers["Content-Length"] = $body.len
@@ -181,6 +276,7 @@ type
 
   StaticEntry = object
     handlers: seq[(string, RequestHandler)]
+    allowHeader: string
     hasLaterFallback: bool
 
   PathSegment = object
@@ -219,15 +315,61 @@ proc compilePart(part: string): CompiledPart =
   else:
     CompiledPart(kind: pkLiteral, literal: part)
 
-proc compileRoute(route: Route): CompiledRoute =
+proc compileRoute(route: Route, handler: RequestHandler): CompiledRoute =
   result.httpMethod = route.httpMethod
-  result.handler = route.handler
+  result.handler = handler
   result.parts = newSeqOfCap[CompiledPart](route.parts.len)
   for part in route.parts:
     let compiled = compilePart(part)
     if compiled.kind == pkMultiWildcard:
       result.hasMultiWildcard = true
     result.parts.add(compiled)
+
+proc dispatchMiddlewareStep(
+  chain: ptr seq[Middleware],
+  target: ptr RequestHandler,
+  idx: int,
+  request: Request
+) {.gcsafe.} =
+  ## Runs middleware `chain[][idx]` with an at-most-once `next` callback.
+  ## Takes raw pointers to the immutable compiled chain/target so per-request
+  ## `next` closures never touch shared ARC/ORC refcounts across worker threads.
+  if idx >= chain[].len:
+    target[](request)
+    return
+  var nextCalled = false
+  let nextProc: RequestHandler = proc(r: Request) {.gcsafe.} =
+    if nextCalled:
+      if r != nil and r.server != nil:
+        r.server.log(
+          DebugLevel,
+          "Ignoring duplicate next() call in middleware"
+        )
+      return
+    nextCalled = true
+    dispatchMiddlewareStep(chain, target, idx + 1, r)
+  chain[][idx](request, nextProc)
+
+proc wrapMiddlewares(
+  handler: sink RequestHandler,
+  middlewares: seq[Middleware]
+): RequestHandler =
+  ## Wraps `handler` with `middlewares` in registration order (`middlewares[0]`
+  ## outermost). Returns `handler` directly with zero wrapper overhead when
+  ## `middlewares` is empty.
+  if middlewares.len == 0:
+    return handler
+  let
+    chain = middlewares
+    target = move handler
+  return proc(request: Request) {.gcsafe.} =
+    dispatchMiddlewareStep(chain.unsafeAddr, target.unsafeAddr, 0, request)
+
+proc addUniqueMethod(methods: var seq[string], httpMethod: string) {.inline.} =
+  for existing in methods:
+    if existing == httpMethod:
+      return
+  methods.add(httpMethod)
 
 proc collectPathSegments(
   path: string,
@@ -353,22 +495,23 @@ proc routeMatchesStaticPath(route: CompiledRoute, path: string): bool =
       captureParams = false
     )
 
-proc toHandler*(router: Router): RequestHandler =
-  var
-    staticRoutes = initTable[string, StaticEntry]()
-    fallbackRoutes: seq[CompiledRoute]
-    seenDynamics: seq[CompiledRoute]
-
+proc compileRoutes(
+  router: Router,
+  staticRoutes: var Table[string, StaticEntry],
+  fallbackRoutes: var seq[CompiledRoute]
+) =
+  var seenDynamicIndices: seq[int]
   for route in router.routes:
+    let routeHandler = wrapMiddlewares(route.handler, route.middlewares)
     if isStaticRoute(route.parts):
       let path = "/" & route.parts.join("/")
       var shadowed = false
-      for dyn in seenDynamics:
-        if routeMatchesStaticPath(dyn, path):
+      for dynIdx in seenDynamicIndices:
+        if routeMatchesStaticPath(fallbackRoutes[dynIdx], path):
           shadowed = true
           break
       if shadowed:
-        fallbackRoutes.add(compileRoute(route))
+        fallbackRoutes.add(compileRoute(route, routeHandler))
       else:
         staticRoutes.withValue(path, entry):
           var exists = false
@@ -377,21 +520,38 @@ proc toHandler*(router: Router): RequestHandler =
               exists = true
               break
           if not exists:
-            entry.handlers.add((route.httpMethod, route.handler))
+            entry.handlers.add((route.httpMethod, routeHandler))
         do:
           staticRoutes[path] = StaticEntry(
-            handlers: @[(route.httpMethod, route.handler)],
+            handlers: @[(route.httpMethod, routeHandler)],
             hasLaterFallback: false
           )
     else:
-      let compiled = compileRoute(route)
+      let compiled = compileRoute(route, routeHandler)
+      let dynIdx = fallbackRoutes.len
       fallbackRoutes.add(compiled)
-      seenDynamics.add(compiled)
+      seenDynamicIndices.add(dynIdx)
       # Static routes registered before a matching dynamic route still win for
       # their own methods, but a method miss must fall through to later routes.
       for path, entry in staticRoutes.mpairs:
-        if not entry.hasLaterFallback and routeMatchesStaticPath(compiled, path):
+        if not entry.hasLaterFallback and
+           routeMatchesStaticPath(fallbackRoutes[dynIdx], path):
           entry.hasLaterFallback = true
+
+  for _, entry in staticRoutes.mpairs:
+    if entry.handlers.len == 1:
+      entry.allowHeader = entry.handlers[0][0]
+    else:
+      var methods = newSeqOfCap[string](entry.handlers.len)
+      for pair in entry.handlers:
+        methods.add(pair[0])
+      entry.allowHeader = methods.join(", ")
+
+proc toHandler*(router: Router): RequestHandler =
+  var
+    staticRoutes = initTable[string, StaticEntry]()
+    fallbackRoutes: seq[CompiledRoute]
+  compileRoutes(router, staticRoutes, fallbackRoutes)
 
   let
     compiledStatic = move staticRoutes
@@ -400,8 +560,10 @@ proc toHandler*(router: Router): RequestHandler =
     methodNotAllowedHandler = router.methodNotAllowedHandler
     errorHandler = router.errorHandler
 
-  return proc(request: Request) {.gcsafe.} =
+  let dispatchHandler: RequestHandler = proc(request: Request) {.gcsafe.} =
     ## All requests arrive here to be routed
+    if request.allowMethods.len > 0:
+      request.allowMethods.setLen(0)
 
     template notFound() =
       if request.pathParams.len > 0:
@@ -419,12 +581,14 @@ proc toHandler*(router: Router): RequestHandler =
       else:
         defaultMethodNotAllowedHandler(request)
 
-    if request.path.len == 0 or request.path[0] != '/':
-      notFound()
-      return
-
     try:
-      var matchedSomeRoute = false
+      if request.path.len == 0 or request.path[0] != '/':
+        notFound()
+        return
+
+      var
+        matchedSomeRoute = false
+        allowed: seq[string]
 
       if compiledStatic.len > 0:
         compiledStatic.withValue(request.path, entry):
@@ -436,8 +600,11 @@ proc toHandler*(router: Router): RequestHandler =
               return
           matchedSomeRoute = true
           if not entry.hasLaterFallback:
+            request.allowMethods = entry.allowHeader
             methodNotAllowed()
             return
+          for pair in entry.handlers:
+            addUniqueMethod(allowed, pair[0])
 
       if compiledFallback.len > 0:
         var
@@ -445,24 +612,38 @@ proc toHandler*(router: Router): RequestHandler =
           heapSegs: seq[PathSegment]
         let segCount = collectPathSegments(request.path, stackSegs, heapSegs)
         for route in compiledFallback:
+          let sameMethod = request.httpMethod == route.httpMethod
           let matched =
-            if heapSegs.len > 0:
-              matchCompiledRoute(route, request.path, heapSegs, captureParams = true, request)
+            if sameMethod:
+              if heapSegs.len > 0:
+                matchCompiledRoute(route, request.path, heapSegs, captureParams = true, request)
+              else:
+                matchCompiledRoute(
+                  route,
+                  request.path,
+                  stackSegs.toOpenArray(0, segCount - 1),
+                  captureParams = true,
+                  request
+                )
             else:
-              matchCompiledRoute(
-                route,
-                request.path,
-                stackSegs.toOpenArray(0, segCount - 1),
-                captureParams = true,
-                request
-              )
+              if heapSegs.len > 0:
+                matchCompiledRoute(route, request.path, heapSegs, captureParams = false)
+              else:
+                matchCompiledRoute(
+                  route,
+                  request.path,
+                  stackSegs.toOpenArray(0, segCount - 1),
+                  captureParams = false
+                )
           if matched:
             matchedSomeRoute = true
-            if request.httpMethod == route.httpMethod:
+            if sameMethod:
               route.handler(request)
               return
+            addUniqueMethod(allowed, route.httpMethod)
 
       if matchedSomeRoute: # We matched a route but not the HTTP method
+        request.allowMethods = allowed.join(", ")
         methodNotAllowed()
       else:
         notFound()
@@ -471,6 +652,8 @@ proc toHandler*(router: Router): RequestHandler =
         errorHandler(request, e)
       else:
         raise e
+
+  wrapMiddlewares(dispatchHandler, router.middlewares)
 
 converter convertToHandler*(router: Router): RequestHandler =
   router.toHandler()

@@ -15,7 +15,7 @@ proc handler(request: Request) {.gcsafe.} =
   discard handled.fetchAdd(1, moRelaxed)
   request.respond(200, body = "ok")
 
-let server = newServer(handler, maxConnections = maxConnections)
+let server = newServer(handler, config = serverConfig(maxConnections = maxConnections))
 
 var requesterThread: Thread[void]
 

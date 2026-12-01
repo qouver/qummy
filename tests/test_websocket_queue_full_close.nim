@@ -51,8 +51,10 @@ proc websocketHandler(
 let server = newServer(
   handler,
   websocketHandler,
-  workerThreads = 1,
-  maxQueuedTasks = maxQueuedTasks
+  config = serverConfig(
+    workerThreads = 1,
+    maxQueuedTasks = maxQueuedTasks
+  )
 )
 
 proc closedWithin(socket: SocketHandle, ms: int): bool =

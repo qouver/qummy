@@ -2,7 +2,8 @@ when not defined(qummyNoWorkers):
   {.error: "Requires -d:qummyNoWorkers".}
 
 include qummy
-import std/random
+import qummy/[http_parse, http_conn, ws_conn]
+import std/[random, tables]
 from std/strutils import toLowerAscii
 
 randomize()

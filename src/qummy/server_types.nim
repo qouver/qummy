@@ -1,0 +1,578 @@
+## Internal shared types, constants, and minimal inline helpers for Qummy's
+## server core. Contains no operational I/O or protocol logic.
+
+import common, std/[
+  atomics, deques, hashes, locks, monotimes, nativesockets, os, selectors,
+  sets, tables
+], webby/[httpheaders, queryparams]
+
+const
+  listenBacklogLen* =
+    when defined(posix): 4096'i32
+    else: min(SOMAXCONN.int32, 4096'i32)
+  maxEventsPerSelectLoop* = 256
+  maxAcceptsPerPass* = 64
+  initialRecvBufLen* = (4 * 1024) - 9 # 8 byte cap field + null terminator
+  recvBufReclaimThreshold* = 64 * 1024
+    ## Plan-performance row 5: a receive buffer is only allowed to stay this
+    ## large once a request's bytes have been taken out of it. Below this size
+    ## the buffer came from the connection's own traffic, not from one body.
+  # How often the select loop closes connections past a deadline. The select
+  # wait uses it as a timeout, and the deadline scan itself is gated on the same
+  # clock: once sockets are ready the loop passes far faster than 500 ms, and a
+  # full scan per pass cost most of the throughput at 20,000 idle connections.
+  timeoutSweepIntervalMs* = 500
+  # A rejected transfer (past `maxConnections` or past the task queue bound) is
+  # counted every time and logged at most once per interval, so a client that
+  # retries in a loop cannot fill the log.
+  rejectionLogInterval* = 5.0 # Seconds
+  # Smallest body worth compressing. Measured at BestSpeed on real project text
+  # (docs/benchmarks.md, "Gzip threshold"): a 2 KB body costs about the same as
+  # a 860 B one (2.9-3.3 us gzip, 2.6-3.1 us deflate) but shrinks to 58% instead
+  # of 86%, while past 3 KB the cost jumps to 39-58 us for a 30-48% result.
+  responseCompressionThreshold* = 2048
+  # RFC 6455 7.4.1: 1001 Going Away, 1013 Try Again Later.
+  webSocketGoingAwayCloseCode* = 1001
+  webSocketOverloadedCloseCode* = 1013
+  # How long the closing handshake may take before the connection is closed
+  # anyway.
+  webSocketCloseDeadline* = 10.0 # Seconds
+  # Default cap for WebSockets waiting for a worker task while the task queue
+  # is full.
+  defaultMaxAwaitingDispatch* = 1024
+  # How long a retained WebSocket whose connection has gone may keep waiting.
+  webSocketDispatchRetryDeadline* = 30.0 # Seconds
+  # How long queued events survive a connection that is gone.
+  webSocketGoneEventRetention* = webSocketCloseDeadline # Seconds
+  # Default cap for incoming WebSocket event payload bytes per connection.
+  defaultMaxQueuedEventBytes* = 1024 * 1024
+  # How long `destroy(true)` waits for workers to exit after signaling shutdown
+  # before logging stuck workers and returning without hanging indefinitely.
+  workerJoinGraceNs* = 1_000_000_000'i64 # 1 second
+  requestPoolCap* = 256
+  maxRecvBufPool* = 256
+  maxRequestsPerRecvEvent* = 16
+    ## Upper bound on pipelined requests parsed in one pass from buffered bytes.
+
+let
+  http10* = "HTTP/1.0"
+  http11* = "HTTP/1.1"
+
+type
+  WebSocketVersionError* = object of QummyError
+    ## A WebSocket handshake that offered a version other than 13 (RFC 6455
+    ## 4.2.2). workerProc answers 426 with the version the server speaks, so
+    ## this deliberate rejection never becomes a 500 with a stack trace. It is
+    ## a QummyError, so a caller that catches QummyError keeps working.
+
+  BadRequestError* = object of QummyError
+    ## A request the library refuses as malformed before a handler can make
+    ## sense of it (multipart bounds today). workerProc answers 400, quietly:
+    ## a client's broken request is not a server error.
+
+  ResponseState* = enum
+    rsFresh
+    rsStreaming
+    rsResponded
+    rsUpgraded
+
+  RequestObj* = object
+    httpVersion*: HttpVersion ## HTTP version from the request line.
+    httpMethod*: string ## HTTP method from the request line.
+    uri*: string ## Raw URI from the HTTP request line.
+    path*: string ## Decoded request URI path.
+    queryParams*: QueryParams ## Decoded request query parameter key-value pairs.
+    pathParams*: PathParams ## Router named path parameter key-value pairs.
+    headers*: HttpHeaders ## HTTP headers key-value pairs.
+    body*: string ## Request body.
+    remoteAddress*: string ## Network address of the request sender.
+    locals*: RequestLocals ## Per-request key-value storage reset on pool reuse.
+    responseStatus*: int ## HTTP status code written for this request (0 if none yet).
+    server*: Server
+    clientSocket*: SocketHandle
+    clientId*: uint64
+    reactorIdx*: uint16
+    reqClose*: bool
+    reqKeepAlive*: bool
+    responseState*: ResponseState
+    allowMethods*: string
+    inlineDataEntry*: DataEntry
+    inlineNeedsClose*: ptr bool
+
+  Request* = ptr RequestObj
+
+  ResponseStream* = object
+    ## Handle for writing an HTTP/1.1 chunked response incrementally (e.g.
+    ## Server-Sent Events or large streamed payloads) via `startStream`,
+    ## `writeChunk`, and `finish`.
+    server*: Server
+    clientSocket*: SocketHandle
+    clientId*: uint64
+    reactorIdx*: uint16
+    request*: Request
+    inlineDataEntry*: DataEntry
+    inlineNeedsClose*: ptr bool
+    closeConnection*: bool
+    isHead*: bool
+    closed*: bool
+
+  WebSocket* = object
+    server*: Server
+    clientSocket*: SocketHandle
+    clientId*: uint64
+    reactorIdx*: uint16
+
+  Message* = object
+    kind*: MessageKind
+    data*: string
+
+  WebSocketEvent* = enum
+    OpenEvent, MessageEvent, ErrorEvent, CloseEvent
+
+  MessageKind* = enum
+    TextMessage, BinaryMessage, Ping, Pong
+
+  ServerConfig* = object
+    ## Configuration options for `newServer`. Construct via
+    ## `defaultServerConfig()` or `serverConfig(...)` and validate via
+    ## `validate(config)`.
+    workerThreads*: int
+    ioThreads*: int
+    inlineHandler*: bool
+    tcpNoDelay*: bool
+    maxHeadersLen*: int
+    maxBodyLen*: int
+    maxMessageLen*: int
+    maxConnections*: int
+    maxQueuedTasks*: int
+    maxQueuedBytes*: int
+    maxQueuedEventBytes*: int
+    maxAwaitingDispatch*: int
+    headerTimeout*: float64
+    bodyTimeout*: float64
+    idleTimeout*: float64
+    writeTimeout*: float64
+    websocketIdleTimeout*: float64
+    shutdownDrainTimeout*: float64
+
+  CloseReason* = enum
+    ## Why the select loop closed a client connection. Diagnostic counters only:
+    ## no close decision reads them, and a connection is counted once on close.
+    crNone ## Not closed through a counted path
+    crRecvEof ## recv() == 0: the peer half-closed and the connection closed
+    crRecvError ## recv() < 0: reset or another error
+    crSendError ## send() returned <= 0 on the Write path
+    crErrorEvent ## The selector reported Error, not a half-close
+    crParserClose ## The HTTP parser refused the bytes (prClose)
+    crAfterSendClose ## The response itself asked for the close
+    crIdleTimeout
+    crHeaderTimeout
+    crBodyTimeout
+    crWriteTimeout
+    crHalfCloseSweep ## Read-closed with nothing in flight, closed by the sweep
+    crWebSocketDeadline ## A WebSocket close dance ran past its deadline
+    crWebSocketQueuedClose ## A queued WebSocket Close frame never left
+    crWebSocketIdleTimeout ## A WebSocket was silent past websocketIdleTimeout
+    crMaxConnections ## 503 past maxConnections
+    crDraining ## Shutdown drain: nothing left to deliver
+    crDrainDeadline ## Shutdown drain window ran out
+    crSelectorError ## The selector refused an update on an open connection
+    crShutdown ## Still open when the server was torn down
+
+  ServerLifecycleState* = enum
+    ssInit = 0'u8
+    ssServing = 1'u8
+    ssClosing = 2'u8
+    ssClosed = 3'u8
+
+  RequestHandler* = proc(request: Request) {.gcsafe.}
+
+  WebSocketHandler* = proc(
+    websocket: WebSocket,
+    event: WebSocketEvent,
+    message: Message
+  ) {.gcsafe.}
+
+  DeliverInlineProc* = proc(
+    reactor: Reactor,
+    clientSocket: SocketHandle,
+    clientDataEntry: DataEntry,
+    encodedResponse: sink OutgoingBuffer
+  ): bool {.raises: [IOSelectorsException], gcsafe.}
+
+  IncomingConnection* = tuple[clientSocket: SocketHandle, remoteAddress: string]
+
+  ReactorObj* = object
+    ## Owns one independent IO event loop: selector, client socket table,
+    ## response/send queues, Dekker wakeup flags, and per-reactor pools.
+    ## Multiple reactors run concurrently with zero shared per-request locking
+    ## on the IO hot path.
+    server*: Server
+    id*: uint16
+    socket*: SocketHandle
+    listenerClosed*: bool # The listening socket is already gone
+    draining*: bool # Select loop only
+    drainDeadlineAt*: float64 # epochTime(), valid while draining
+    pipelinedPending*: seq[tuple[clientSocket: SocketHandle, clientId: uint64]]
+    closeReasons*: array[CloseReason, int]
+    preDrainCloseReasons*: array[CloseReason, int]
+    preDrainCaptured*: bool
+    acceptedConnections*: int
+    recvErrorErrnos*: Table[cint, int]
+    nextClientId*: uint64
+    passNow*: int64 # Cached monotonic ticks for the current selectInto pass
+    recvBufPool*: seq[string] # IO-thread-local pool of initialRecvBufLen buffers
+    ioRequestPool*: seq[Request] # IO-thread-local batch cache refilled from requestPool
+    selector*: Selector[DataEntry]
+    responseQueued*, sendQueued*, shutdown*: SelectEvent
+    incomingEvent*: SelectEvent # Non-nil on non-Linux secondary reactors (id > 0)
+    clientSockets*: HashSet[SocketHandle]
+    locksInitialized*: bool
+    responseQueue*: seq[OutgoingBuffer]
+    responseQueueLock*: Lock
+    responseEventArmed*: bool # Protected by responseQueueLock
+    sendQueue*: seq[OutgoingBuffer]
+    sendQueueLock*: Lock
+    sendEventArmed*: bool # Protected by sendQueueLock
+    incomingQueue*: seq[IncomingConnection]
+    incomingLock*: Lock
+    incomingEventArmed*: bool # Protected by incomingLock
+    ioInSelect*: Atomic[bool]
+    responseQueueNonEmpty*: Atomic[bool]
+    sendQueueNonEmpty*: Atomic[bool]
+    incomingQueueNonEmpty*: Atomic[bool]
+    queuedBytes*: Table[WebSocket, int]
+    closingWebSockets*: HashSet[WebSocket]
+    activeWebSockets*: HashSet[WebSocket]
+    activeWebSocketsLen*: Atomic[int]
+    liveWebSocketCount*: int
+    goneEventQueuesPending*: int
+    closeDancesPending*: int
+    rrNextReactor*: int # Reactor 0 only (non-Linux accept distribution)
+    deliverInline*: DeliverInlineProc
+
+  Reactor* = ptr ReactorObj
+
+  ServerObj* = object
+    handler*: RequestHandler
+    websocketHandler*: WebSocketHandler
+    logHandler*: LogHandler
+    maxHeadersLen*, maxBodyLen*, maxMessageLen*: int
+    maxConnections*, maxQueuedTasks*, maxQueuedBytes*: int
+    tcpNoDelay*: bool
+    inlineHandler*: bool
+    ioThreads*: int
+    headerTimeout*, bodyTimeout*, idleTimeout*, writeTimeout*: float64 # Seconds
+    websocketIdleTimeout*: float64 # Seconds
+    shutdownDrainTimeout*: float64 # Seconds
+    closeReasonsPrinted*: bool
+    reactors*: seq[Reactor]
+    reactorThreads*: seq[Thread[Reactor]]
+    reactorThreadsStarted*: int
+    exitedReactors*: Atomic[int]
+    reactorFailed*: Atomic[bool]
+    activeConnections*: Atomic[int] # Global live connections across all reactors
+    workerThreads*: seq[Thread[Server]]
+    threadsStarted*: int
+    exitedWorkers*: Atomic[int]
+    locksInitialized*: bool
+    lifecycleState*: Atomic[uint8]
+    closeSignalingDone*: Atomic[bool]
+    serving*: Atomic[bool]
+    destroyCalled*: bool
+    taskQueueLock*: Lock
+    taskQueueCond*: Cond
+    taskQueue*: Deque[WorkerTask]
+    waitingWorkers*: int
+    requestPool*: array[requestPoolCap, Request]
+    requestPoolLen*: int
+    websocketClaimed*: Table[WebSocket, bool]
+    websocketQueues*: Table[WebSocket, Deque[WebSocketUpdate]]
+    websocketQueuesLock*: Lock
+    websocketsAwaitingDispatch*: Table[WebSocket, float64]
+    awaitingDispatchPending*: Atomic[int]
+    queuedEventBytes*: Table[WebSocket, int]
+    websocketGoneSince*: Table[WebSocket, float64]
+    rejectedConnections*, rejectedTasks*, acceptFailures*: Atomic[int]
+    slowConsumerCloses*: Atomic[int]
+    websocketsDropped*: Atomic[int]
+    eventBytesDropped*: Atomic[int]
+    queuedTasks*, busyWorkers*, totalRequests*: Atomic[int]
+    totalBytesRead*, totalBytesWritten*: Atomic[int]
+    lastRejectedLogAt*, lastAcceptFailureLogAt*: Atomic[int64] # Monotonic ticks
+    logHandlerFailed*: Atomic[bool]
+    maxAwaitingDispatch*: int
+    maxQueuedEventBytes*: int
+    lastDroppedLogAt*, lastEventDropLogAt*: Atomic[int64] # Monotonic ticks
+    retainedEventBytes*: int
+
+  Server* = ptr ServerObj
+
+  WorkerTask* = object
+    request*: Request
+    websocket*: WebSocket
+
+  PendingRequest* = object
+    clientSocket*: SocketHandle
+    dataEntry*: DataEntry
+    request*: Request
+
+  DataEntryKind* = enum
+    ServerSocketEntry, ClientSocketEntry, EventEntry
+
+  DataEntry* {.acyclic.} = ref object
+    case kind*: DataEntryKind:
+    of ServerSocketEntry:
+      discard
+    of EventEntry:
+      event*: SelectEvent
+    of ClientSocketEntry:
+      clientId*: uint64
+      remoteAddress*: string
+      recvBuf*: string
+      bytesReceived*: int
+      requestState*: IncomingRequestState
+      frameState*: IncomingFrameState
+      outgoingBuffers*: Deque[OutgoingBuffer]
+      closeFrameQueuedAt*: float64
+      upgradedToWebSocket*, closeFrameSent*, closeDanceCounted*: bool
+      closeFrameSentAt*: float64
+      closeReason*: CloseReason
+      httpRejected*: bool # A 400 is queued, discard further input
+      readClosed*: bool
+      inInlineHandler*: bool
+      countedInActive*: bool
+      pipelinedQueued*: bool
+      sendsWaitingForUpgrade*: seq[OutgoingBuffer]
+      requestCounter*: int # Incoming request incs, outgoing response decs
+      armedEvents*: set[Event] # Current selector event mask registered for this socket
+      lastActivityAt*: int64 # Monotonic ticks of the last recv or send
+      lastWriteAt*: int64 # Monotonic ticks of last write progress or queue start
+      phaseStartedAt*: int64 # Monotonic ticks when current header or body phase started
+
+  ParseResult* = enum
+    prDispatched
+    prWaitForData ## Nothing complete: wait for the next Read
+    prClose ## The parser refused this connection; close it
+    prRejected ## A 400 is queued and the connection closes after it is sent
+
+  SendResult* = enum
+    srSent
+    srWouldBlock
+    srError
+
+  IncomingRequestState* = object
+    headersParsed*: bool
+    chunked*: bool
+    inTrailer*: bool
+    reqClose*: bool
+    reqKeepAlive*: bool
+    trailerBytes*: int
+    contentLength*: int
+    httpVersion*: HttpVersion
+    httpMethod*: string
+    uri*: string
+    path*: string
+    queryParams*: QueryParams
+    headers*: HttpHeaders
+    body*: string
+
+  IncomingFrameState* = object
+    opcode*: uint8
+    buffer*: string
+    frameLen*: int
+
+  OutgoingBuffer* = object
+    clientSocket*: SocketHandle
+    clientId*: uint64
+    closeConnection*, isWebSocketUpgrade*, isCloseFrame*: bool
+    isStreamContinuation*: bool
+    countedBytes*: int
+    buffer1*, buffer2*: string
+    bytesSent*: int
+
+  WebSocketUpdate* = object
+    event*: WebSocketEvent
+    message*: Message
+    countedBytes*: int
+
+proc `$`*(request: Request): string {.gcsafe.} =
+  result = request.httpMethod & " " & request.uri & " "
+  {.gcsafe.}:
+    case request.httpVersion:
+    of Http10:
+      result &= http10
+    else:
+      result &= http11
+  result &= " (" & $cast[uint](request) & ")"
+
+proc `$`*(websocket: WebSocket): string =
+  "WebSocket " & $cast[uint](hash(websocket))
+
+proc responded*(request: Request): bool {.inline, raises: [], gcsafe.} =
+  ## Check if this request has been responded.
+  ## Informational responses (1xx status codes) do not mark a request responded.
+  request.responseState in {rsStreaming, rsResponded}
+
+proc allowedMethods*(request: Request): string {.inline, raises: [], gcsafe.} =
+  ## Returns the comma-separated HTTP methods allowed for the matched path when
+  ## handling a 405 Method Not Allowed response, or an empty string otherwise.
+  request.allowMethods
+
+proc shouldLogRateLimited*(
+  stamp: var Atomic[int64],
+  now: int64
+): bool {.inline, raises: [].} =
+  ## Atomically claims the next rate-limited log slot when
+  ## `rejectionLogInterval` has elapsed since `stamp`. Safe across worker
+  ## threads and the select loop.
+  var prev = stamp.load(moRelaxed)
+  while true:
+    if prev != 0 and float64(now - prev) / 1e9 < rejectionLogInterval:
+      return false
+    if stamp.compareExchange(prev, now, moRelaxed, moRelaxed):
+      return true
+
+proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].} =
+  if server.logHandler == nil:
+    return
+  try:
+    server.logHandler(level, args)
+  except Exception as e:
+    if not server.logHandlerFailed.exchange(true):
+      try:
+        stderr.writeLine(
+          "Qummy: the log handler raised " & $e.name & ": " & e.msg &
+          "; further failures of this handler are not reported"
+        )
+      except Exception:
+        discard
+
+proc closeReasonName*(reason: CloseReason): string {.raises: [].} =
+  case reason
+  of crNone: "none"
+  of crRecvEof: "recv-eof"
+  of crRecvError: "recv-error"
+  of crSendError: "send-error"
+  of crErrorEvent: "error-event"
+  of crParserClose: "parser-close"
+  of crAfterSendClose: "after-send-close"
+  of crIdleTimeout: "idle-timeout"
+  of crHeaderTimeout: "header-timeout"
+  of crBodyTimeout: "body-timeout"
+  of crWriteTimeout: "write-timeout"
+  of crHalfCloseSweep: "half-close-sweep"
+  of crWebSocketDeadline: "websocket-deadline"
+  of crWebSocketQueuedClose: "websocket-queued-close"
+  of crWebSocketIdleTimeout: "websocket-idle-timeout"
+  of crMaxConnections: "max-connections"
+  of crDraining: "draining"
+  of crDrainDeadline: "drain-deadline"
+  of crSelectorError: "selector-error"
+  of crShutdown: "shutdown"
+
+proc markClose*(dataEntry: DataEntry, reason: CloseReason) {.inline.} =
+  if dataEntry.closeReason == crNone:
+    dataEntry.closeReason = reason
+
+proc owningReactor*(
+  server: Server,
+  idx: uint16
+): Reactor {.inline, raises: [], gcsafe.} =
+  server.reactors[idx.int]
+
+proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsafe.} =
+  ## Atomically reserves one slot against `maxConnections` across all reactors.
+  if server.maxConnections <= 0:
+    discard server.activeConnections.fetchAdd(1, moRelaxed)
+    return true
+  var cur = server.activeConnections.load(moRelaxed)
+  while true:
+    if cur >= server.maxConnections:
+      return false
+    if server.activeConnections.compareExchange(
+      cur, cur + 1, moAcquireRelease, moRelaxed
+    ):
+      return true
+
+proc noteClose*(reactor: Reactor, dataEntry: DataEntry) {.inline, gcsafe.} =
+  inc reactor.closeReasons[dataEntry.closeReason]
+
+proc loopNow*(reactor: Reactor): int64 {.inline, raises: [], gcsafe.} =
+  if reactor != nil and reactor.passNow != 0:
+    reactor.passNow
+  else:
+    getMonoTime().ticks
+
+proc acquireRecvBuf*(reactor: Reactor): string {.inline, raises: [], gcsafe.} =
+  if reactor.recvBufPool.len > 0:
+    result = move reactor.recvBufPool[^1]
+    reactor.recvBufPool.setLen(reactor.recvBufPool.len - 1)
+  else:
+    result = newString(initialRecvBufLen)
+
+proc releaseRecvBuf*(
+  reactor: Reactor,
+  dataEntry: DataEntry
+) {.inline, raises: [], gcsafe.} =
+  if dataEntry.bytesReceived == 0 and dataEntry.recvBuf.len > 0:
+    if dataEntry.recvBuf.len == initialRecvBufLen and
+      reactor.recvBufPool.len < maxRecvBufPool:
+      reactor.recvBufPool.add(move dataEntry.recvBuf)
+    else:
+      dataEntry.recvBuf = ""
+
+proc registerHandle2*(
+  selector: Selector[DataEntry],
+  socket: SocketHandle,
+  events: set[Event],
+  data: DataEntry
+) {.raises: [IOSelectorsException].} =
+  try:
+    selector.registerHandle(socket, events, data)
+  except ValueError:
+    raise newException(IOSelectorsException, getCurrentExceptionMsg())
+
+proc updateHandle2*(
+  selector: Selector[DataEntry],
+  socket: SocketHandle,
+  events: set[Event]
+) {.raises: [IOSelectorsException].} =
+  try:
+    selector.updateHandle(socket, events)
+  except ValueError:
+    raise newException(IOSelectorsException, getCurrentExceptionMsg())
+
+proc setSocketEvents*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  events: set[Event]
+) {.inline, raises: [IOSelectorsException], gcsafe.} =
+  if dataEntry.armedEvents != events:
+    reactor.selector.updateHandle2(clientSocket, events)
+    dataEntry.armedEvents = events
+
+proc readableEvents*(
+  reactor: Reactor,
+  dataEntry: DataEntry
+): set[Event] {.inline, gcsafe.} =
+  if reactor.draining or dataEntry.readClosed: {} else: {Read}
+
+proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
+  when defined(nimdoc):
+    true
+  else:
+    ev != nil
+
+proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
+  try:
+    event.trigger()
+  except Exception:
+    # A Defect is caught too: this runs inside the select loop, where an
+    # escaping exception ends `serve()` instead of losing one wake-up.
+    let err = osLastError()
+    server.log(
+      ErrorLevel,
+      "Error triggering event ", $err, " ", osErrorMsg(err)
+    )

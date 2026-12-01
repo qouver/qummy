@@ -16,10 +16,12 @@ proc handler(request: Request) =
 
 let server = newServer(
   handler,
-  headerTimeout = 10.0,
-  bodyTimeout = 10.0,
-  idleTimeout = 10.0,
-  writeTimeout = 0.8
+  config = serverConfig(
+    headerTimeout = 10.0,
+    bodyTimeout = 10.0,
+    idleTimeout = 10.0,
+    writeTimeout = 0.8
+  )
 )
 
 var requesterThread: Thread[void]

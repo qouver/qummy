@@ -10,7 +10,7 @@ proc handler(request: Request) =
   sleep(10_000)
   discard doneCounter.fetchAdd(1, moRelaxed)
 
-let server = newServer(handler, workerThreads = 10)
+let server = newServer(handler, config = serverConfig(workerThreads = 10))
 
 var serverThread: Thread[void]
 

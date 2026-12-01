@@ -83,10 +83,12 @@ block:
   activeServer = newServer(
     httpHandler,
     logHandler = logHandler,
-    workerThreads = 0,
-    idleTimeout = 2.0,
-    shutdownDrainTimeout = 2.0,
-    inlineHandler = true
+    config = serverConfig(
+      workerThreads = 0,
+      idleTimeout = 2.0,
+      shutdownDrainTimeout = 2.0,
+      inlineHandler = true
+    )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
@@ -217,9 +219,11 @@ block:
     httpHandler,
     websocketHandler = wsHandler,
     logHandler = logHandler,
-    workerThreads = 2,
-    shutdownDrainTimeout = 2.0,
-    inlineHandler = true
+    config = serverConfig(
+      workerThreads = 2,
+      shutdownDrainTimeout = 2.0,
+      inlineHandler = true
+    )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()

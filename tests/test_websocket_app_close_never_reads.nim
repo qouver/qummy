@@ -58,11 +58,13 @@ proc websocketHandler(
 server = newServer(
   handler,
   websocketHandler,
-  maxConnections = 1,
-  maxQueuedBytes = maxQueuedBytes,
-  headerTimeout = 0,
-  bodyTimeout = 0,
-  idleTimeout = 0
+  config = serverConfig(
+    maxConnections = 1,
+    maxQueuedBytes = maxQueuedBytes,
+    headerTimeout = 0,
+    bodyTimeout = 0,
+    idleTimeout = 0
+  )
 )
 
 proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =

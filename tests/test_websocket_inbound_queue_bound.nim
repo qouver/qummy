@@ -61,10 +61,12 @@ proc websocketHandler(
 let server = newServer(
   handler,
   websocketHandler,
-  workerThreads = 1,
-  maxQueuedTasks = maxQueuedTasks,
-  maxQueuedBytes = maxQueuedBytes,
-  maxQueuedEventBytes = maxQueuedEventBytes
+  config = serverConfig(
+    workerThreads = 1,
+    maxQueuedTasks = maxQueuedTasks,
+    maxQueuedBytes = maxQueuedBytes,
+    maxQueuedEventBytes = maxQueuedEventBytes
+  )
 )
 
 proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =

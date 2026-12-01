@@ -406,4 +406,23 @@ block: # decodeMultipartToDir: spilling, path-traversal safety, cleanup, and err
     if dirExists(tempDir):
       removeDir(tempDir)
 
+block: # Overlapping lookback-tail shift (buf.len < 2 * (m - 1))
+  # With a 32-byte boundary, m = crlfBoundary.len = 36 and m - 1 = 35.
+  # Feeding 4-byte chunks keeps parser.buf.len <= 39 < 2 * (m - 1) = 70, so
+  # shifting the 35-byte tail down by safeLen (<= 4) overlaps source and dest.
+  let
+    boundary = "OVERLAP_BOUNDARY_0123456789ABCDE"
+    ct = "multipart/form-data; boundary=" & boundary
+    payload = repeat("abcdefghij0123456789", 25)
+    body =
+      "--" & boundary & "\r\n" &
+      "Content-Disposition: form-data; name=\"overlap\"\r\n\r\n" &
+      payload & "\r\n" &
+      "--" & boundary & "--\r\n"
+  for sz in [1, 2, 4, 8, 17]:
+    let parts = streamDecode(ct, body, sz)
+    doAssert parts.len == 1, "chunkSize=" & $sz
+    doAssert parts[0].meta.name == "overlap"
+    doAssert parts[0].data == payload
+
 echo "test_multipart_stream: OK"
