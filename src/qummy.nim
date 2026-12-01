@@ -4436,8 +4436,7 @@ proc activeWebSocketCount*(server: Server): int =
   for r in server.reactors:
     if r == nil:
       continue
-    withLock r.sendQueueLock:
-      result += r.activeWebSockets.len
+    result += r.activeWebSocketsLen.load(moAcquire)
 
 proc tasksRejected*(server: Server): int =
   ## Requests answered 503 and WebSockets closed because `maxQueuedTasks` was
