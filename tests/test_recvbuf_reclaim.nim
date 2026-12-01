@@ -35,6 +35,19 @@ proc rssKb(): int =
     let (output, _) = execCmdEx("ps -o rss= -p " & $getCurrentProcessId())
     parseInt(output.strip())
 
+proc recvResponse(socket: SocketHandle): string =
+  ## Reads one keep-alive HTTP response (`\r\n\r\nok`) without waiting for the
+  ## server to close the connection or hit `headerTimeout`.
+  var buffer = newString(4096)
+  while "\r\n\r\nok" notin result:
+    var readable = @[socket]
+    if selectRead(readable, 3000) == 0:
+      break
+    let bytesReceived = socket.recv(buffer[0].addr, buffer.len.cint, 0)
+    if bytesReceived <= 0:
+      break
+    result.add buffer[0 ..< bytesReceived]
+
 proc requesterProc() {.thread.} =
   let server = activeServer
   server.waitUntilReady()
@@ -63,13 +76,12 @@ proc requesterProc() {.thread.} =
         doAssert n > 0, "send failed"
         sent += n
       doAssert socket.send("G".cstring, 1.cint, 0) == 1
-      held.add socket
-
-    # One response per connection: every buffer has been through the body path
-    # and every connection is still open on keep-alive.
-    for socket in held:
-      let response = recvFor(socket)
+      # Wait for the 200 response before moving on so every buffer has been
+      # reclaimed while all connections remain open on keep-alive, and glibc
+      # can reuse freed 256 KB chunks rather than inflating the heap concurrently.
+      let response = recvResponse(socket)
       doAssert "HTTP/1.1 200" in response, repr(response)
+      held.add socket
 
     sleep(300)
     let after = rssKb()
