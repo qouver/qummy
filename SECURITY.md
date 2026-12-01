@@ -38,20 +38,22 @@ asked not to.
 ## Supported versions
 
 Only the latest minor release gets security fixes: at the time of writing,
-`0.6.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
+`0.7.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
 and earlier are not maintained by us, and upstream is unmaintained.
 
 Upgrade with:
 
 ```
-nimble install "https://github.com/qouver/qummy@0.6.1"
+nimble install qummy@0.7.0
 ```
 
 ## Scope
 
-In scope: the HTTP/1.1 parser, the WebSocket handshake and frame handling, the
-multipart parser, the router, `src/qummy/fileloggers.nim`, and the receive
-buffer handling that production relies on.
+In scope: the HTTP/1.1 parser (`src/qummy/http_parse.nim`), response compression
+(`src/qummy/compression.nim`), the WebSocket handshake and frame handling
+(`src/qummy/ws_frames.nim`), the multipart parser (`src/qummy/multipart.nim`),
+the router (`src/qummy/routers.nim`), `src/qummy/fileloggers.nim`, and the
+receive buffer and server runtime (`src/qummy.nim`) that production relies on.
 
 Out of scope: findings that need a modified `src/qummy.nim`, a build without
 `--threads:on`, denial of service that requires the operator to disable timeouts

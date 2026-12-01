@@ -102,25 +102,22 @@ written into `bench/results/<commit>.md`:
 - **Both sides' CPU is recorded.** A row where the client used more than one
   core is measuring the client too. The `## CPU, per server and per client`
   block carries it, so a headline number can be read with its own overhead.
-- **`wrk`'s `Socket errors:` line is recorded** per run. At `-c4000` a released
-  tree reports 90,000 to 180,000 read errors per 10-second run, which means
-  those connections were cut, not served. Those cuts do not come from a close
-  path in this server: with `QUMMY_CLOSE_REASONS=1` every close at `-c4000` is
-  the peer's EOF or reset, and not one is an idle/header/body deadline, a
-  parser refusal, a send error or the 503 path. They come from the accept
-  queue. Above roughly 1,800 concurrent connections a listen backlog of 128 with
-  one `accept()` per select pass cannot drain what arrives, so connections sit
-  waiting until the client gives up and resets them. Read errors scale with
-  concurrency on one unchanged build: 46 at `-c2000`, about 52,000 at `-c3000`,
-  125,000 to 146,000 at `-c4000`. A scratch build that drained up to 64 accepts
-  per pass measured about 4,000 read errors and 76,000-77,000 req/s against
-  51,000-62,000 with one accept per pass.
+- **`wrk`'s `Socket errors:` line is recorded** per run. On earlier trees (with
+  a listen backlog of 128 and one `accept()` per select pass), `-c4000`
+  reported 90,000 to 180,000 read errors per 10-second run: `QUMMY_CLOSE_REASONS=1`
+  showed every close was the peer's EOF or reset from waiting in the accept
+  queue rather than a server close path. Read errors scaled with concurrency on
+  that build: 46 at `-c2000`, about 52,000 at `-c3000`, and 125,000 to 146,000
+  at `-c4000`, while draining up to 64 accepts per pass cut errors sharply on a
+  scratch test.
 
-  This is a known structural limit, not a defect in a close path, and it is
-  outside the current scope: changing it means a second accept thread or a
-  per-pass drain with its own `EMFILE`/`ECONNREFUSED` handling. Until then,
-  treat a `-c4000` row as a measurement of the accept queue, and read a
-  headline at `-c100`/`-c200` as a measurement of the server.
+  Qummy now drains up to 64 `accept()` calls per select pass with a listen
+  backlog of 4096, and supports multi-reactor scaling via `ioThreads`
+  (`SO_REUSEPORT` on Linux, round-robin acceptor elsewhere). Even with that
+  change, OS listen limits (`somaxconn`), descriptor caps, and client-side
+  ephemeral ports still bound very high concurrency, so always read `Socket
+  errors:` and the CPU table alongside any `-c4000` row and measure fresh on
+  your target commit rather than assuming prior numbers carry over.
 
 Probe it yourself before trusting a fast row:
 

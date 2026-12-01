@@ -12,7 +12,7 @@ All true before the tag exists:
 - `main` is green on all five checks.
 - `CHANGELOG.md` has a heading for the version being tagged.
 - `version` in `qummy.nimble` equals the tag, without the `0.` prefix stripped
-  or added: tag `0.6.1` needs `version = "0.6.1"`.
+  or added: tag `0.7.0` needs `version = "0.7.0"`.
 - The `nimble install` line in `README.md` names the version being tagged.
 - The API reference on `gh-pages` has been rebuilt from the commit being
   tagged, one commit for the rebuild, pushed before the tag.
@@ -44,7 +44,9 @@ the `gh-pages` worktree:
 
 ```sh
 for m in src/qummy.nim src/qummy/routers.nim src/qummy/multipart.nim \
-         src/qummy/fileloggers.nim src/qummy/common.nim src/qummy/internal.nim; do
+         src/qummy/fileloggers.nim src/qummy/common.nim src/qummy/internal.nim \
+         src/qummy/http_parse.nim src/qummy/compression.nim \
+         src/qummy/ws_frames.nim; do
   nim doc --outdir:<gh-pages worktree> --path:src --hints:off --warnings:off "$m"
 done
 ```

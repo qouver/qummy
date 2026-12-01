@@ -2,15 +2,22 @@
 
 Multithreaded HTTP/1.1 and WebSocket server for Nim.
 
-Every socket lives on one thread and each request or WebSocket event is
-dispatched to a pool of worker threads, so handlers are ordinary blocking Nim
-code. HTTP keep-alive, gzip response compression and WebSockets ship with the
+Every socket lives on an IO reactor thread and each request or WebSocket event
+is dispatched to a pool of worker threads, so handlers are ordinary blocking Nim
+code. HTTP/1.1 keep-alive, gzip/deflate compression, WebSockets, IPv6/dual-stack
+listeners, chunked streaming/SSE, and streaming multipart parsing ship with the
 server.
 
 ## Install
 
 ```sh
-nimble install "https://github.com/qouver/qummy@0.6.1"
+nimble install qummy
+```
+
+Or pin a specific release:
+
+```sh
+nimble install qummy@0.7.0
 ```
 
 ```nim
@@ -21,6 +28,35 @@ Needs Nim 2.2.6 or newer, `--threads:on` and `--mm:orc` (or `--mm:arc`);
 `config.nims` sets the last two for compilers older than 2.0. Dependencies
 resolve through nimble. CI tests Nim 2.2.6 and 2.4.2 on glibc, and 2.2.6 on
 Alpine/musl, which is what production runs.
+
+## Capabilities
+
+- **HTTP/1.1 and WebSockets**: keep-alive, pipelining, RFC 9110 `Accept-Encoding`
+  `q`-value gzip/deflate compression with `Vary: Accept-Encoding`, and RFC 6455
+  WebSocket upgrades and framing.
+- **IPv6 and dual-stack**: `server.serve(Port(8080), "::")` binds a dual-stack
+  listener where supported (`"::1"` for IPv6 loopback, `"0.0.0.0"` for IPv4).
+- **Streaming responses and SSE**: `startStream`, `writeChunk`, and `finish`
+  write chunked HTTP/1.1 responses and Server-Sent Events incrementally.
+- **Streaming multipart and temp-file spilling**: `MultipartStreamParser`
+  (`initMultipartParser`, `feed`, `finish`) parses multipart payloads
+  incrementally, and `decodeMultipartToDir` spills parts above a threshold to
+  randomized `0600` temp files (released via `cleanup`).
+- **O(1) static router**: `qummy/routers` precompiles static routes into a
+  hash table and matches dynamic segments without per-request allocations.
+- **Bounds, timeouts, and observability**: `newServer` configures
+  `maxConnections`, `maxQueuedTasks`, `maxQueuedBytes`, `maxQueuedEventBytes`,
+  `maxAwaitingDispatch`, `headerTimeout`, `bodyTimeout`, `idleTimeout`,
+  `writeTimeout`, `websocketIdleTimeout`, and `shutdownDrainTimeout`. Atomic
+  getters (`activeConnections`, `queuedTaskCount`, `busyWorkerCount`,
+  `requestsTotal`, `bytesRead`, `bytesWritten`, `connectionsRejected`,
+  `tasksRejected`, `acceptFailureCount`, `slowConsumersClosed`,
+  `activeWebSocketCount`) expose runtime state without locks.
+- **Scaling options**: `ioThreads > 1` runs multiple IO reactors (`SO_REUSEPORT`
+  on Linux, round-robin accept distribution elsewhere). `inlineHandler = true`
+  is strictly opt-in for fast, non-blocking HTTP handlers executed directly on
+  the IO reactor thread — **any blocking I/O, sleep, or slow compute inside an
+  inline handler stalls every connection on that reactor**.
 
 ## Hello, world
 
@@ -111,12 +147,15 @@ Redis client.
 
 ## When Qummy is not the right fit
 
-It is built for API servers: REST, JSON, RPC, WebSockets, HTML from templates.
-Those are memory-light, and Qummy is too.
+It is built for API servers: REST, JSON, RPC, WebSockets, SSE, and HTML from
+templates. Those are memory-light, and Qummy is too.
 
-It is a poor fit for moving very large files. A request is dispatched fully
-received and held in memory, so a large body costs its size in RAM per request
-in flight. Put a reverse proxy or a streaming server in front of that traffic.
+Outgoing responses can stream in chunks (`startStream`/`writeChunk`/`finish`)
+and multipart bodies can be parsed incrementally or spilled to temporary files
+(`MultipartStreamParser`, `decodeMultipartToDir`), but incoming `request.body`
+is still received in RAM up to `maxBodyLen` before dispatch. For multi-GB
+uploads or raw large-file transfers, put a reverse proxy in front of that
+traffic.
 
 ## Performance
 

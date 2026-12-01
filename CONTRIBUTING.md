@@ -50,18 +50,31 @@ Compile flags shared by every test live in `tests/config.nims`, which is why
 `nimble test` and the sanitizer builds below agree on the allocator.
 
 The receive-buffer regression needs AddressSanitizer, and the mutation gate
-reverts each of the four `moveMem` shifts to `copyMem` and requires the
-sanitizer to abort at every site:
+discovers the four `# overlap-shift-guard` anchors in `src/qummy.nim`, reverts
+each `moveMem` shift to `copyMem` in turn, and requires AddressSanitizer to
+abort at every site. The `asan` CI job also runs multithreaded ThreadSanitizer
+tests inside the same job so the five required CI check contexts stay unchanged:
 
 ```
 ASAN_OPTIONS=detect_leaks=0 nim c -r -d:useMalloc \
   --passC:-fsanitize=address --passL:-fsanitize=address \
   tests/test_overlappingrecv.nim
 ASAN_OPTIONS=detect_leaks=0 bash tests/mutation_overlappingrecv.sh
+
+nim c -r -d:useMalloc \
+  --passC:-fsanitize=thread --passL:-fsanitize=thread \
+  tests/test_http.nim
+nim c -r -d:useMalloc \
+  --passC:-fsanitize=thread --passL:-fsanitize=thread \
+  tests/test_websocket_never_reads.nim
+nim c -r -d:useMalloc \
+  --passC:-fsanitize=thread --passL:-fsanitize=thread \
+  tests/test_max_connections.nim
 ```
 
-Run both on Linux or in Docker. A crash counts only when the log contains
-`memcpy-param-overlap`; any other non-zero exit means the mutant survived.
+Run these on Linux or in Docker. For the mutation gate, a crash counts only
+when the log contains `memcpy-param-overlap`; any other non-zero exit means the
+mutant survived.
 
 ## Commit messages
 
