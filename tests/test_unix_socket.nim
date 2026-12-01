@@ -200,6 +200,20 @@ block multiReactorServeUnixHandlesRequests:
   joinThread(mrThread)
   doAssert not socketFileExists(socketPath), "multi-reactor close() must unlink socket"
 
-second.close()
+block invalidUnixPathsFailCleanly:
+  for badPath in [
+    "",
+    "/" & repeat('a', 120) & ".sock",
+    "/nonexistent_qummy_dir_xyz/test.sock"
+  ]:
+    let badServer = newServer(handler)
+    var failed = false
+    try:
+      badServer.serveUnix(badPath)
+    except QummyError:
+      failed = true
+    doAssert failed, "expected QummyError for path: " & badPath
+
+# `second` was already destroyed by the failed `serveUnix` call above.
 cleanup()
 echo "test_unix_socket: PASS"
