@@ -2,9 +2,9 @@
 
 import common, compression, http_parse, internal, server_types,
   crunchy, std/[atomics, base64, deques, locks, monotimes, nativesockets, os,
-  sets, tables], webby/httpheaders
+  sets, tables, times], webby/httpheaders
 
-from std/strutils import cmpIgnoreCase
+from std/strutils import cmpIgnoreCase, split, strip
 
 when defined(linux):
   when defined(nimdoc):
@@ -15,7 +15,13 @@ elif defined(windows):
   from std/winlean import WSAEWOULDBLOCK
 elif defined(posix):
   from std/posix import
-    EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg, MSG_NOSIGNAL
+    EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg, MSG_NOSIGNAL, Off
+
+when defined(posix) and not defined(nimdoc):
+  proc closeFd(fd: cint) {.importc: "close", header: "<unistd.h>".}
+  when not defined(linux) and not defined(macosx):
+    proc preadFd(fd: cint, buf: pointer, count: csize_t, offset: Off): int {.
+      importc: "pread", header: "<unistd.h>".}
 
 proc markSendQueued*(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
   ## Caller must hold `reactor.sendQueueLock`. Triggers `sendQueued` only if
@@ -41,22 +47,21 @@ proc enqueueResponse*(
   if shouldTrigger:
     reactor.server.trigger(reactor.responseQueued)
 
-when not defined(linux) or defined(nimdoc):
-  proc enqueueIncoming*(
-    reactor: Reactor,
-    clientSocket: SocketHandle,
-    remoteAddress: sink string
-  ) {.inline, raises: [], gcsafe.} =
-    var shouldTrigger = false
-    withLock reactor.incomingLock:
-      reactor.incomingQueue.add((clientSocket, move remoteAddress))
-      reactor.incomingQueueNonEmpty.store(true, moSequentiallyConsistent)
-      if reactor.ioInSelect.load(moSequentiallyConsistent) and
-        not reactor.incomingEventArmed:
-        reactor.incomingEventArmed = true
-        shouldTrigger = true
-    if shouldTrigger:
-      reactor.server.trigger(reactor.incomingEvent)
+proc enqueueIncoming*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  remoteAddress: sink string
+) {.inline, raises: [], gcsafe.} =
+  var shouldTrigger = false
+  withLock reactor.incomingLock:
+    reactor.incomingQueue.add((clientSocket, move remoteAddress))
+    reactor.incomingQueueNonEmpty.store(true, moSequentiallyConsistent)
+    if reactor.ioInSelect.load(moSequentiallyConsistent) and
+      not reactor.incomingEventArmed:
+      reactor.incomingEventArmed = true
+      shouldTrigger = true
+  if shouldTrigger:
+    reactor.server.trigger(reactor.incomingEvent)
 
 proc closeFrame*(
   clientSocket: SocketHandle,
@@ -102,14 +107,10 @@ proc send*(
   encodedFrame.clientId = websocket.clientId
 
   case kind:
-  of TextMessage:
-    encodedFrame.buffer1 = encodeFrameHeader(0x1, data.len)
-  of BinaryMessage:
-    encodedFrame.buffer1 = encodeFrameHeader(0x2, data.len)
-  of Ping:
-    encodedFrame.buffer1 = encodeFrameHeader(0x9, data.len)
-  of Pong:
-    encodedFrame.buffer1 = encodeFrameHeader(0xA, data.len)
+  of TextMessage: encodedFrame.buffer1 = encodeFrameHeader(0x1, data.len)
+  of BinaryMessage: encodedFrame.buffer1 = encodeFrameHeader(0x2, data.len)
+  of Ping: encodedFrame.buffer1 = encodeFrameHeader(0x9, data.len)
+  of Pong: encodedFrame.buffer1 = encodeFrameHeader(0xA, data.len)
 
   encodedFrame.buffer2 = move data
 
@@ -197,6 +198,231 @@ proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
   discard websocket.enqueueClose(0)
 
 
+proc findHeader(headers: var HttpHeaders, key: string): int {.raises: [], gcsafe.} =
+  for i, (k, _) in headers:
+    if cmpIgnoreCase(k, key) == 0:
+      return i
+  -1
+
+proc mergeResponseHeaders*(
+  headers: var HttpHeaders,
+  extra: HttpHeaders
+) {.raises: [], gcsafe.} =
+  ## Folds `request.responseHeaders` into the headers a handler passed to
+  ## `respond`/`startStream` (DX-2). `Set-Cookie` keeps one value per line
+  ## (RFC 6265 5.4), `Vary` merges its tokens into one line, `Link` appends,
+  ## and every other header keeps the caller's value.
+  for (k, v) in extra:
+    if cmpIgnoreCase(k, "Set-Cookie") == 0:
+      headers.add((k, v))
+    elif cmpIgnoreCase(k, "Vary") == 0:
+      let idx = headers.findHeader(k)
+      if idx < 0:
+        headers.add((k, v))
+        continue
+      var merged = headers.toBase[idx][1]
+      for token in v.split(','):
+        let t = token.strip()
+        if t.len > 0 and not valueContainsToken(merged, t):
+          if merged.len > 0:
+            merged.add(", ")
+          merged.add(t)
+      headers.toBase[idx][1] = merged
+    elif cmpIgnoreCase(k, "Link") == 0:
+      let idx = headers.findHeader(k)
+      if idx < 0:
+        headers.add((k, v))
+      else:
+        headers.toBase[idx][1] = headers.toBase[idx][1] & ", " & v
+    elif not headers.contains(k):
+      headers[k] = v
+
+proc closeOutgoingFile*(outgoingBuffer: ptr OutgoingBuffer) {.raises: [].} =
+  ## Closes the buffer's file body exactly once (`INVARIANTS.md` I-2). Every
+  ## path that drops or finishes an `OutgoingBuffer` calls this; the descriptor
+  ## is set to -1 first so a second call is a no-op.
+  if outgoingBuffer.hasFile:
+    let fd = outgoingBuffer.fileFd
+    outgoingBuffer.hasFile = false
+    outgoingBuffer.fileFd = -1
+    outgoingBuffer.fileRemaining = 0
+    when defined(posix) and not defined(nimdoc):
+      if fd >= 0:
+        closeFd(fd)
+
+when defined(linux) and not defined(nimdoc):
+  proc sendfile(
+    outFd, inFd: cint, offset: ptr Off, count: csize_t
+  ): int {.importc, header: "<sys/sendfile.h>".}
+elif defined(macosx) and not defined(nimdoc):
+  proc sendfile(
+    inFd, outFd: cint, offset: Off, len: ptr Off, headers: pointer, flags: cint
+  ): cint {.importc, header: "<sys/socket.h>".}
+
+proc trySendFile(
+  outgoingBuffer: ptr OutgoingBuffer,
+  clientSocket: SocketHandle,
+  bytesOut: var int
+): SendResult {.raises: [].} =
+  ## One file-body send step, capped at `512 KiB` so a large cold file cannot
+  ## starve other connections. Uses `sendfile` on Linux/macOS and a `pread` +
+  ## `send` fallback on other POSIX targets.
+  bytesOut = 0
+  when not defined(posix) or defined(nimdoc):
+    return srError
+  else:
+    const maxChunk = 512 * 1024
+    let chunk = min(outgoingBuffer.fileRemaining, maxChunk.int64).int
+    if chunk <= 0:
+      return srSent
+    when defined(macosx):
+      var len = chunk.Off
+      let ret = sendfile(
+        outgoingBuffer.fileFd, clientSocket.cint,
+        outgoingBuffer.fileOffset.Off, addr len, nil, 0
+      )
+      let sent = len.int64
+      if sent > 0:
+        outgoingBuffer.fileOffset += sent
+        outgoingBuffer.fileRemaining -= sent
+        bytesOut = sent.int
+        if outgoingBuffer.fileRemaining <= 0 or ret == 0:
+          return srSent
+      if ret < 0:
+        let err = osLastError()
+        if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
+          return srWouldBlock
+      return srError
+    elif defined(linux):
+      var offset = outgoingBuffer.fileOffset.Off
+      let sent = sendfile(
+        clientSocket.cint, outgoingBuffer.fileFd, addr offset, chunk.csize_t
+      )
+      if sent > 0:
+        outgoingBuffer.fileOffset += sent.int64
+        outgoingBuffer.fileRemaining -= sent.int64
+        bytesOut = sent.int
+        return srSent
+      if sent == 0:
+        return srError
+      let err = osLastError()
+      if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
+        return srWouldBlock
+      return srError
+    else:
+      const fallbackBufSize = 64 * 1024
+      var buf: array[fallbackBufSize, char]
+      let nRead = preadFd(
+        outgoingBuffer.fileFd, addr buf[0],
+        min(chunk, fallbackBufSize).csize_t, outgoingBuffer.fileOffset.Off
+      )
+      if nRead <= 0:
+        if nRead < 0 and osLastError().cint == EINTR:
+          return srWouldBlock
+        return srError
+      let sendFlags = when declared(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0'i32
+      let sent = clientSocket.send(addr buf[0], nRead.cint, sendFlags).int
+      if sent > 0:
+        outgoingBuffer.fileOffset += sent.int64
+        outgoingBuffer.fileRemaining -= sent.int64
+        bytesOut = sent
+        return srSent
+      if sent == 0:
+        return srError
+      let err = osLastError()
+      if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
+        return srWouldBlock
+      return srError
+
+proc dispatchEncoded*(
+  request: Request,
+  encodedResponse: sink OutgoingBuffer
+) {.raises: [], gcsafe.} =
+  ## Hands an encoded response to the owning reactor, either through the inline
+  ## fast path or by queueing it. Shared by `respond` and `respondFileFd` so a
+  ## file body and an in-memory body are dispatched identically.
+  let reactor = request.server.owningReactor(request.reactorIdx)
+  if request.inlineDataEntry != nil:
+    if request.inlineNeedsClose != nil and request.inlineNeedsClose[]:
+      closeOutgoingFile(addr encodedResponse)
+      return
+    doAssert reactor.deliverInline != nil
+    try:
+      if reactor.deliverInline(
+        reactor,
+        request.clientSocket,
+        request.inlineDataEntry,
+        move encodedResponse
+      ):
+        if request.inlineNeedsClose != nil:
+          request.inlineNeedsClose[] = true
+    except Exception:
+      request.inlineDataEntry.markClose(crSelectorError)
+      if request.inlineNeedsClose != nil:
+        request.inlineNeedsClose[] = true
+  else:
+    reactor.enqueueResponse(move encodedResponse)
+
+proc respondFileFd*(
+  request: Request,
+  statusCode: int,
+  headers: sink HttpHeaders,
+  fileFd: cint,
+  fileOffset: int64,
+  fileLength: int64
+) {.raises: [], gcsafe.} =
+  ## Answers with a body streamed from an already opened regular file. Takes
+  ## ownership of `fileFd`: it is closed here when the request can no longer
+  ## be answered, and by the reactor once the body is sent, dropped, or the
+  ## transfer deadline expires.
+  if request.responseState != rsFresh:
+    when defined(posix) and not defined(nimdoc):
+      if fileFd >= 0:
+        closeFd(fileFd)
+    request.server.log(
+      InfoLevel,
+      "Ignoring respondFile() on a request that has already been answered"
+    )
+    return
+
+  if request.responseHeaders.len > 0:
+    mergeResponseHeaders(headers, request.responseHeaders)
+
+  var closeConnection = request.httpVersion == Http10
+  if request.reqClose:
+    closeConnection = true
+  elif request.reqKeepAlive:
+    closeConnection = false
+  if not closeConnection:
+    for (k, v) in headers:
+      if cmpIgnoreCase(k, "Connection") == 0 and valueContainsToken(v, "close"):
+        closeConnection = true
+        break
+  if closeConnection:
+    headers["Connection"] = "close"
+  elif request.httpVersion == Http10:
+    headers["Connection"] = "keep-alive"
+  if headers["Date"].len == 0 and statusCode >= 200 and statusCode < 500:
+    headers["Date"] = httpDate()
+
+  var encodedResponse = OutgoingBuffer()
+  encodedResponse.clientSocket = request.clientSocket
+  encodedResponse.clientId = request.clientId
+  encodedResponse.closeConnection = closeConnection
+  encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
+  encodedResponse.hasFile = fileFd >= 0
+  encodedResponse.fileFd = fileFd
+  encodedResponse.fileOffset = fileOffset
+  encodedResponse.fileRemaining = fileLength
+  if fileLength > 0 and request.server.fileTransferTimeout > 0:
+    encodedResponse.fileDeadlineAt =
+      epochTime() + request.server.fileTransferTimeout
+
+  request.responseStatus = statusCode
+  request.responseState = rsResponded
+  request.server.countStatusClass(statusCode)
+  request.dispatchEncoded(move encodedResponse)
+
 proc respond*(
   request: Request,
   statusCode: int,
@@ -231,6 +457,9 @@ proc respond*(
 
   let isInformationalNonUpgrade =
     statusCode >= 100 and statusCode < 200 and statusCode != 101
+
+  if (statusCode < 100 or statusCode >= 200) and request.responseHeaders.len > 0:
+    mergeResponseHeaders(headers, request.responseHeaders)
 
   var encodedResponse = OutgoingBuffer()
   encodedResponse.clientSocket = request.clientSocket
@@ -337,56 +566,39 @@ proc respond*(
     # Mark that this request has received a non-informational (non-1xx) response
     request.responseStatus = statusCode
     request.responseState = rsResponded
+    request.server.countStatusClass(statusCode)
   elif statusCode == 101:
     # 101 Switching Protocols ends the HTTP response cycle for this request
     request.responseStatus = 101
     request.responseState = rsUpgraded
 
-  let reactor = request.server.owningReactor(request.reactorIdx)
-  if request.inlineDataEntry != nil:
-    if request.inlineNeedsClose != nil and request.inlineNeedsClose[]:
-      return
-    doAssert reactor.deliverInline != nil
-    try:
-      if reactor.deliverInline(
-        reactor,
-        request.clientSocket,
-        request.inlineDataEntry,
-        move encodedResponse
-      ):
-        if request.inlineNeedsClose != nil:
-          request.inlineNeedsClose[] = true
-    except Exception:
-      request.inlineDataEntry.markClose(crSelectorError)
-      if request.inlineNeedsClose != nil:
-        request.inlineNeedsClose[] = true
-  else:
-    reactor.enqueueResponse(move encodedResponse)
+  request.dispatchEncoded(move encodedResponse)
 
 proc dispatchStreamBuffer(
   stream: ResponseStream,
-  encoded: sink OutgoingBuffer
-) {.inline, raises: [], gcsafe.} =
+  encoded: sink OutgoingBuffer,
+  op: StreamOp
+): bool {.inline, raises: [], gcsafe.} =
   let reactor = stream.server.owningReactor(stream.reactorIdx)
   if stream.inlineDataEntry != nil:
     if stream.inlineNeedsClose != nil and stream.inlineNeedsClose[]:
-      return
+      return false
     doAssert reactor.deliverInline != nil
     try:
       if reactor.deliverInline(
-        reactor,
-        stream.clientSocket,
-        stream.inlineDataEntry,
-        move encoded
+        reactor, stream.clientSocket, stream.inlineDataEntry, move encoded
       ):
         if stream.inlineNeedsClose != nil:
           stream.inlineNeedsClose[] = true
+        return false
+      return true
     except Exception:
       stream.inlineDataEntry.markClose(crSelectorError)
       if stream.inlineNeedsClose != nil:
         stream.inlineNeedsClose[] = true
+      return false
   else:
-    reactor.enqueueResponse(move encoded)
+    reactor.enqueueStreamBuffer(stream, move encoded, op)
 
 proc startStream*(
   request: Request,
@@ -411,6 +623,9 @@ proc startStream*(
 
   # Strip caller Content-Length / Transfer-Encoding to keep chunked framing
   # RFC 9112 compliant while scanning Connection and Date in one pass.
+  if request.responseHeaders.len > 0:
+    mergeResponseHeaders(headers, request.responseHeaders)
+
   var
     cleanedHeaders: HttpHeaders
     respClose, hasDate: bool
@@ -441,6 +656,7 @@ proc startStream*(
   let isHead = request.httpMethod == "HEAD"
   request.responseStatus = statusCode
   request.responseState = rsStreaming
+  request.server.countStatusClass(statusCode)
 
   result = ResponseStream(
     server: request.server,
@@ -460,17 +676,19 @@ proc startStream*(
   encoded.clientId = request.clientId
   encoded.isStreamContinuation = true
   encoded.buffer1 = encodeResponse(statusCode, cleanedHeaders, "")
-  result.dispatchStreamBuffer(move encoded)
+  discard result.dispatchStreamBuffer(move encoded, soStart)
 
 proc writeChunk*(
   stream: var ResponseStream,
   data: sink string
-) {.raises: [], gcsafe.} =
+): bool {.discardable, raises: [], gcsafe.} =
   ## Encodes `data` as a single HTTP/1.1 chunk and queues it to the owning
-  ## reactor. No-op when `data` is empty, the stream is closed, or the request
-  ## method is `HEAD`.
-  if stream.closed or stream.isHead or data.len == 0:
-    return
+  ## reactor. Returns `false` when the stream is closed, is `HEAD`, or the peer
+  ## has disconnected.
+  if stream.closed or stream.isHead or stream.server == nil:
+    return false
+  if data.len == 0:
+    return stream.isStreamAlive()
 
   var encoded = OutgoingBuffer()
   encoded.clientSocket = stream.clientSocket
@@ -492,7 +710,7 @@ proc writeChunk*(
     var body = move data
     body.add("\r\n")
     encoded.buffer2 = move body
-  stream.dispatchStreamBuffer(move encoded)
+  stream.dispatchStreamBuffer(move encoded, soChunk)
 
 proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   ## Terminates the chunked stream (idempotent), releases the in-flight request
@@ -511,7 +729,7 @@ proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   encoded.closeConnection = stream.closeConnection
   if not stream.isHead:
     encoded.buffer1 = "0\r\n\r\n"
-  stream.dispatchStreamBuffer(move encoded)
+  discard stream.dispatchStreamBuffer(move encoded, soFinish)
 
 proc rejectHttp*(
   reactor: Reactor,
@@ -530,6 +748,9 @@ proc rejectHttp*(
   # RFC 9110 6.6.1: the response carries Date too, so a rejected request is
   # answered by a cacheable-looking message rather than a bare line.
   headers["Date"] = httpDate()
+  if statusCode == 503 and reactor.server.overloadRetryAfter > 0:
+    # OPS-2: every 503 in the overload table says how long to wait.
+    headers["Retry-After"] = $reactor.server.overloadRetryAfter
 
   var encodedResponse = OutgoingBuffer()
   encodedResponse.clientSocket = clientSocket
@@ -543,6 +764,7 @@ proc rejectHttp*(
   dataEntry.phaseStartedAt = 0
   reactor.releaseRecvBuf(dataEntry)
 
+  reactor.server.countStatusClass(statusCode)
   reactor.enqueueResponse(move encodedResponse)
 
 proc upgradeToWebSocket*(
@@ -565,55 +787,28 @@ proc upgradeToWebSocket*(
     )
 
   if request.httpMethod != "GET":
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, method must be GET"
-    )
-
+    raise newException(BadRequestError, "Invalid request to upgrade, method must be GET")
   if request.httpVersion != Http11:
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, HTTP/1.1 is required"
-    )
-
+    raise newException(BadRequestError, "Invalid request to upgrade, HTTP/1.1 is required")
   if not request.headers.headerContainsToken("Connection", "Upgrade"):
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, missing 'Connection: upgrade' header"
-    )
-
+    raise newException(BadRequestError, "Invalid request to upgrade, missing 'Connection: upgrade' header")
   if not request.headers.headerContainsToken("Upgrade", "websocket"):
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, missing 'Upgrade: websocket' header"
-    )
+    raise newException(BadRequestError, "Invalid request to upgrade, missing 'Upgrade: websocket' header")
 
   let websocketKey = request.headers["Sec-WebSocket-Key"]
   if websocketKey.len != 24:
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, invalid Sec-WebSocket-Key header"
-    )
+    raise newException(BadRequestError, "Invalid request to upgrade, invalid Sec-WebSocket-Key header")
   var decodedKey: string
   try:
     decodedKey = base64.decode(websocketKey)
   except ValueError:
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, invalid Sec-WebSocket-Key header"
-    )
+    raise newException(BadRequestError, "Invalid request to upgrade, invalid Sec-WebSocket-Key header")
   if decodedKey.len != 16:
-    raise newException(
-      BadRequestError,
-      "Invalid request to upgrade, Sec-WebSocket-Key must decode to 16 bytes"
-    )
+    raise newException(BadRequestError, "Invalid request to upgrade, Sec-WebSocket-Key must decode to 16 bytes")
 
   let websocketVersion = request.headers["Sec-WebSocket-Version"]
   if websocketVersion != "13":
-    raise newException(
-      WebSocketVersionError,
-      "Unsupported Sec-WebSocket-Version: " & websocketVersion
-    )
+    raise newException(WebSocketVersionError, "Unsupported Sec-WebSocket-Version: " & websocketVersion)
 
   # Looks good to upgrade
 
@@ -653,6 +848,20 @@ proc trySendHead*(
   ## (`srError`) so the Write-event path retries on EAGAIN/EWOULDBLOCK/EINTR
   ## and `writeQueuedNow` closes dead sockets immediately.
   let outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
+  # The file body is only reached once both in-memory buffers are on the wire,
+  # so a header that spans several sends never interleaves with file bytes.
+  if outgoingBuffer.hasFile and
+    outgoingBuffer.bytesSent ==
+      outgoingBuffer.buffer1.len + outgoingBuffer.buffer2.len:
+    var fileBytesSent = 0
+    let fileResult = outgoingBuffer.trySendFile(clientSocket, fileBytesSent)
+    if fileBytesSent > 0:
+      if reactor != nil and reactor.server != nil:
+        discard reactor.server.totalBytesWritten.fetchAdd(fileBytesSent, moRelaxed)
+      let now = reactor.loopNow()
+      dataEntry.lastActivityAt = now
+      dataEntry.lastWriteAt = now
+    return fileResult
   let sendFlags =
     when defined(posix) and not defined(nimdoc):
       when declared(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0'i32

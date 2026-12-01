@@ -287,6 +287,19 @@ proc validUtf8*(s: string): bool {.raises: [].} =
   ## above U+10FFFF.
   var i = 0
   while i < s.len:
+    # Eight ASCII bytes per iteration: a word with no high bit set is all
+    # ASCII, which is the common case for text messages. A word that holds a
+    # non-ASCII byte stops on that byte and falls through to the decoder below.
+    while i + 8 <= s.len:
+      var word: uint64
+      copyMem(addr word, s[i].unsafeAddr, 8)
+      if (word and 0x8080808080808080'u64) != 0:
+        while s[i].uint8 < 0x80:
+          inc i
+        break
+      i += 8
+    if i >= s.len:
+      return true
     let b = s[i].uint8
     if b < 0x80:
       inc i

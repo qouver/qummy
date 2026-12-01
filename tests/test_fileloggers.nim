@@ -3,7 +3,7 @@
 ## reporting, write-error one-shot stderr reporting, and multithreaded close.
 
 import qummy/common, qummy/fileloggers
-import std/os, std/sequtils, std/strutils
+import std/[json, os, osproc, sequtils, strutils, unicode]
 when defined(posix):
   import std/posix
 
@@ -191,5 +191,49 @@ block:
   removeFile(path)
   doAssert lines.len == numWorkers * linesPerWorker, $lines.len
   echo "  concurrent multithreaded logging + clean close"
+
+# 7. JSON log format enforces RFC 3629 UTF-8 (overlong, surrogates, > U+10FFFF).
+block:
+  let path = tempPath("json-utf8")
+  removeFile(path)
+  let logger = newFileLogger(path, format = lfJson)
+  let cases = [
+    ("overlong-2", "a\xC0\x80b", "a\uFFFD\uFFFDb"),
+    ("overlong-3", "a\xE0\x80\x80b", "a\uFFFD\uFFFD\uFFFDb"),
+    ("overlong-4", "a\xF0\x80\x80\x80b", "a\uFFFD\uFFFD\uFFFD\uFFFDb"),
+    ("surrogate-lo", "a\xED\xA0\x80b", "a\uFFFD\uFFFD\uFFFDb"),
+    ("surrogate-hi", "a\xED\xBF\xBFb", "a\uFFFD\uFFFD\uFFFDb"),
+    ("above-max-f4", "a\xF4\x90\x80\x80b", "a\uFFFD\uFFFD\uFFFD\uFFFDb"),
+    ("above-max-f5", "a\xF5\x80\x80\x80b", "a\uFFFD\uFFFD\uFFFD\uFFFDb"),
+    ("valid-utf8", "caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80",
+      "caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80"),
+  ]
+  for (_, payload, _) in cases:
+    logger.info(payload)
+  logger.close()
+
+  let raw = readFile(path)
+  doAssert validateUtf8(raw) == -1, "JSON log output must be strictly valid UTF-8"
+  let lines = raw.splitLines().filterIt(it.len > 0)
+  doAssert lines.len == cases.len, $lines.len
+  for i, (label, _, expected) in cases:
+    let obj = parseJson(lines[i])
+    doAssert obj["msg"].getStr() == expected,
+      label & ": got " & repr(obj["msg"].getStr())
+
+  # Also verify every line with strict Python UTF-8 + json.loads.
+  let py = findExe("python3")
+  if py.len > 0:
+    let script =
+      "import json, sys; " &
+      "lines = open(sys.argv[1], 'r', encoding='utf-8', errors='strict').read().splitlines(); " &
+      "objs = [json.loads(l) for l in lines]; " &
+      "assert len(objs) == " & $cases.len
+    let (output, code) = execCmdEx(
+      quoteShell(py) & " -c " & quoteShell(script) & " " & quoteShell(path)
+    )
+    doAssert code == 0, "strict python json.loads failed: " & output
+  removeFile(path)
+  echo "  JSON RFC 3629 UTF-8 validation (overlong, surrogates, > U+10FFFF)"
 
 echo "Done"

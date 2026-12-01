@@ -58,6 +58,10 @@ let
   http10* = "HTTP/1.0"
   http11* = "HTTP/1.1"
 
+const peerLimiterShards* = 64
+  ## Shard count for the per-peer connection cap. More shards trade memory for
+  ## less lock contention on the accept path; 64 is plenty.
+
 type
   WebSocketVersionError* = object of QummyError
     ## A WebSocket handshake that offered a version other than 13 (RFC 6455
@@ -85,6 +89,11 @@ type
     pathParams*: PathParams ## Router named path parameter key-value pairs.
     headers*: HttpHeaders ## HTTP headers key-value pairs.
     body*: string ## Request body.
+    responseHeaders*: HttpHeaders ## Headers merged into the response on `respond`/`startStream`.
+    cookiesParsed*: bool ## Per-request cookie parse cache, reset with the pool slot.
+    parsedCookies*: seq[(string, string)] ## Cached result of `cookies()`.
+    clientIpCached*: bool ## Per-request `clientIp()` cache, reset with the pool slot.
+    cachedClientIp*: string ## Cached result of `clientIp()`.
     remoteAddress*: string ## Network address of the request sender.
     locals*: RequestLocals ## Per-request key-value storage reset on pool reuse.
     responseStatus*: int ## HTTP status code written for this request (0 if none yet).
@@ -132,6 +141,45 @@ type
   MessageKind* = enum
     TextMessage, BinaryMessage, Ping, Pong
 
+  PeerShard* = object
+    counts*: Table[string, int]
+    lock*: Lock
+
+  PeerConnectionLimiterObj* = object
+    maxPerPeer*: int
+    shards*: array[64, PeerShard] # 64 shards: see `peerLimiterShards`
+
+  PeerConnectionLimiter* = ptr PeerConnectionLimiterObj
+
+  ServerMetrics* = object
+    ## A weakly consistent point-in-time snapshot of the server's atomic
+    ## counters: no lock is taken, so a value can be one response stale.
+    activeConnections*: int
+    activeWebSockets*: int
+    queuedTasks*: int
+    busyWorkers*: int
+    requestsTotal*: int
+    responses2xxTotal*: int
+    responses3xxTotal*: int
+    responses4xxTotal*: int
+    responses5xxTotal*: int
+    bytesReadTotal*: int
+    bytesWrittenTotal*: int
+    connectionsRejectedTotal*: int
+    perPeerConnectionsRejectedTotal*: int
+    tasksRejectedTotal*: int
+    acceptFailuresTotal*: int
+    slowConsumersClosedTotal*: int
+    websocketsDroppedTotal*: int
+    retainedEventBytes*: int
+    eventBytesDroppedTotal*: int
+
+  CidrBlock* = object
+    ## One `trustedProxies` entry, parsed from `10.0.0.0/8` or `::1/128`.
+    isIpv6*: bool
+    v4Net*, v4Mask*: uint32
+    v6Net*, v6Mask*: array[16, uint8]
+
   ServerConfig* = object
     ## Configuration options for `newServer`. Construct via
     ## `defaultServerConfig()` or `serverConfig(...)` and validate via
@@ -154,6 +202,13 @@ type
     writeTimeout*: float64
     websocketIdleTimeout*: float64
     shutdownDrainTimeout*: float64
+    fileTransferTimeout*: float64
+    trustedProxies*: seq[string]
+      ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
+    maxConnectionsPerPeer*: int
+      ## Cap on simultaneous connections from one transport peer (0 = no cap).
+    overloadRetryAfter*: int
+      ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).
 
   CloseReason* = enum
     ## Why the select loop closed a client connection. Diagnostic counters only:
@@ -169,11 +224,13 @@ type
     crHeaderTimeout
     crBodyTimeout
     crWriteTimeout
+    crFileTransferTimeout
     crHalfCloseSweep ## Read-closed with nothing in flight, closed by the sweep
     crWebSocketDeadline ## A WebSocket close dance ran past its deadline
     crWebSocketQueuedClose ## A queued WebSocket Close frame never left
     crWebSocketIdleTimeout ## A WebSocket was silent past websocketIdleTimeout
     crMaxConnections ## 503 past maxConnections
+    crMaxConnectionsPerPeer ## 503 past maxConnectionsPerPeer
     crDraining ## Shutdown drain: nothing left to deliver
     crDrainDeadline ## Shutdown drain window ran out
     crSelectorError ## The selector refused an update on an open connection
@@ -225,7 +282,7 @@ type
     ioRequestPool*: seq[Request] # IO-thread-local batch cache refilled from requestPool
     selector*: Selector[DataEntry]
     responseQueued*, sendQueued*, shutdown*: SelectEvent
-    incomingEvent*: SelectEvent # Non-nil on non-Linux secondary reactors (id > 0)
+    incomingEvent*: SelectEvent # Non-nil on secondary reactors (id > 0)
     clientSockets*: HashSet[SocketHandle]
     locksInitialized*: bool
     responseQueue*: seq[OutgoingBuffer]
@@ -245,6 +302,8 @@ type
     closingWebSockets*: HashSet[WebSocket]
     activeWebSockets*: HashSet[WebSocket]
     activeWebSocketsLen*: Atomic[int]
+    activeStreams*: HashSet[tuple[clientSocket: SocketHandle, clientId: uint64]]
+    activeStreamsLen*: Atomic[int]
     liveWebSocketCount*: int
     goneEventQueuesPending*: int
     closeDancesPending*: int
@@ -265,7 +324,24 @@ type
     headerTimeout*, bodyTimeout*, idleTimeout*, writeTimeout*: float64 # Seconds
     websocketIdleTimeout*: float64 # Seconds
     shutdownDrainTimeout*: float64 # Seconds
+    fileTransferTimeout*: float64 # Seconds, total deadline for one file body
+    trustedProxies*: seq[string]
+      ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
+    maxConnectionsPerPeer*: int
+      ## Cap on simultaneous connections from one transport peer (0 = no cap).
+    overloadRetryAfter*: int
+      ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).
     closeReasonsPrinted*: bool
+    unixSocketPath*: string # Empty unless `serveUnix` bound this server
+    unixSocketDev*: uint64
+    unixSocketIno*: uint64
+    unixSocketOwned*: bool
+    unixListener*: bool # Accepts on AF_UNIX: no TCP options, peer is "unix"
+    trustedCidrs*: seq[CidrBlock]
+    trustUnixPeer*: bool
+    peerLimiter*: PeerConnectionLimiter
+    rejectedPerPeer*: Atomic[int]
+    responses2xx*, responses3xx*, responses4xx*, responses5xx*: Atomic[int]
     reactors*: seq[Reactor]
     reactorThreads*: seq[Thread[Reactor]]
     reactorThreadsStarted*: int
@@ -304,7 +380,7 @@ type
     maxAwaitingDispatch*: int
     maxQueuedEventBytes*: int
     lastDroppedLogAt*, lastEventDropLogAt*: Atomic[int64] # Monotonic ticks
-    retainedEventBytes*: int
+    retainedEventBytes*: Atomic[int] # Lock-free: `metrics()` reads it without a lock
 
   Server* = ptr ServerObj
 
@@ -342,6 +418,7 @@ type
       readClosed*: bool
       inInlineHandler*: bool
       countedInActive*: bool
+      countedInPeerTable*: bool # Holds a slot in the per-peer limiter
       pipelinedQueued*: bool
       sendsWaitingForUpgrade*: seq[OutgoingBuffer]
       requestCounter*: int # Incoming request incs, outgoing response decs
@@ -360,6 +437,11 @@ type
     srSent
     srWouldBlock
     srError
+
+  StreamOp* = enum
+    soStart
+    soChunk
+    soFinish
 
   IncomingRequestState* = object
     headersParsed*: bool
@@ -390,6 +472,11 @@ type
     countedBytes*: int
     buffer1*, buffer2*: string
     bytesSent*: int
+    hasFile*: bool ## True when the body streams from `fileFd`.
+    fileFd*: cint ## Open file body descriptor, valid only while `hasFile`.
+    fileOffset*: int64 ## Next byte of the file to send.
+    fileRemaining*: int64 ## Bytes of the file still to send.
+    fileDeadlineAt*: float64 ## epochTime() deadline, 0.0 disables it.
 
   WebSocketUpdate* = object
     event*: WebSocketEvent
@@ -433,6 +520,16 @@ proc shouldLogRateLimited*(
     if stamp.compareExchange(prev, now, moRelaxed, moRelaxed):
       return true
 
+proc countStatusClass*(server: Server, statusCode: int) {.inline, raises: [].} =
+  ## OPS-1: one relaxed atomic add on response commit, so an operator can alert
+  ## on 5xx rate without a latency histogram on the hot path.
+  case statusCode div 100
+  of 2: discard server.responses2xx.fetchAdd(1, moRelaxed)
+  of 3: discard server.responses3xx.fetchAdd(1, moRelaxed)
+  of 4: discard server.responses4xx.fetchAdd(1, moRelaxed)
+  of 5: discard server.responses5xx.fetchAdd(1, moRelaxed)
+  else: discard # 1xx is not a final response class
+
 proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].} =
   if server.logHandler == nil:
     return
@@ -461,11 +558,13 @@ proc closeReasonName*(reason: CloseReason): string {.raises: [].} =
   of crHeaderTimeout: "header-timeout"
   of crBodyTimeout: "body-timeout"
   of crWriteTimeout: "write-timeout"
+  of crFileTransferTimeout: "file-transfer-timeout"
   of crHalfCloseSweep: "half-close-sweep"
   of crWebSocketDeadline: "websocket-deadline"
   of crWebSocketQueuedClose: "websocket-queued-close"
   of crWebSocketIdleTimeout: "websocket-idle-timeout"
   of crMaxConnections: "max-connections"
+  of crMaxConnectionsPerPeer: "max-connections-per-peer"
   of crDraining: "draining"
   of crDrainDeadline: "drain-deadline"
   of crSelectorError: "selector-error"
@@ -576,3 +675,89 @@ proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
       ErrorLevel,
       "Error triggering event ", $err, " ", osErrorMsg(err)
     )
+
+proc clearActiveStream*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  clientId: uint64
+) {.inline, raises: [], gcsafe.} =
+  if reactor.activeStreamsLen.load(moAcquire) > 0:
+    withLock reactor.responseQueueLock:
+      reactor.activeStreams.excl((clientSocket, clientId))
+      reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+
+proc isStreamAlive*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
+  if stream.closed or stream.isHead or stream.server == nil:
+    return false
+  if stream.inlineNeedsClose != nil:
+    return not stream.inlineNeedsClose[]
+  let reactor = stream.server.owningReactor(stream.reactorIdx)
+  if reactor.activeStreamsLen.load(moAcquire) == 0:
+    return false
+  withLock reactor.responseQueueLock:
+    result = (stream.clientSocket, stream.clientId) in reactor.activeStreams
+
+proc enqueueStreamBuffer*(
+  reactor: Reactor,
+  stream: ResponseStream,
+  encoded: sink OutgoingBuffer,
+  op: StreamOp
+): bool {.inline, raises: [], gcsafe.} =
+  let key = (stream.clientSocket, stream.clientId)
+  var shouldTrigger = false
+  withLock reactor.responseQueueLock:
+    case op
+    of soStart:
+      if not stream.isHead:
+        reactor.activeStreams.incl(key)
+        reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+      result = true
+    of soChunk:
+      if key notin reactor.activeStreams:
+        return false
+      result = true
+    of soFinish:
+      reactor.activeStreams.excl(key)
+      reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+      result = true
+    reactor.responseQueue.add(move encoded)
+    reactor.responseQueueNonEmpty.store(true, moSequentiallyConsistent)
+    if reactor.ioInSelect.load(moSequentiallyConsistent) and
+      not reactor.responseEventArmed:
+      reactor.responseEventArmed = true
+      shouldTrigger = true
+  if shouldTrigger:
+    reactor.server.trigger(reactor.responseQueued)
+
+proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
+  ## WebSocket connections tracked as active across all reactors.
+  for r in server.reactors:
+    if r == nil:
+      continue
+    result += r.activeWebSocketsLen.load(moAcquire)
+
+proc metrics*(server: Server): ServerMetrics {.raises: [], gcsafe.} =
+  ## A weakly consistent snapshot of every counter. Each field is one atomic
+  ## load, so two fields can disagree by one event; nothing here takes a lock.
+  ServerMetrics(
+    activeConnections: server.activeConnections.load(moRelaxed),
+    activeWebSockets: server.activeWebSocketsTotal(),
+    queuedTasks: server.queuedTasks.load(moRelaxed),
+    busyWorkers: server.busyWorkers.load(moRelaxed),
+    requestsTotal: server.totalRequests.load(moRelaxed),
+    responses2xxTotal: server.responses2xx.load(moRelaxed),
+    responses3xxTotal: server.responses3xx.load(moRelaxed),
+    responses4xxTotal: server.responses4xx.load(moRelaxed),
+    responses5xxTotal: server.responses5xx.load(moRelaxed),
+    bytesReadTotal: server.totalBytesRead.load(moRelaxed),
+    bytesWrittenTotal: server.totalBytesWritten.load(moRelaxed),
+    connectionsRejectedTotal: server.rejectedConnections.load(moRelaxed),
+    perPeerConnectionsRejectedTotal: server.rejectedPerPeer.load(moRelaxed),
+    tasksRejectedTotal: server.rejectedTasks.load(moRelaxed),
+    acceptFailuresTotal: server.acceptFailures.load(moRelaxed),
+    slowConsumersClosedTotal: server.slowConsumerCloses.load(moRelaxed),
+    websocketsDroppedTotal: server.websocketsDropped.load(moRelaxed),
+    retainedEventBytes: server.retainedEventBytes.load(moRelaxed),
+    eventBytesDroppedTotal: server.eventBytesDropped.load(moRelaxed)
+  )
+

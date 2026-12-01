@@ -4,6 +4,89 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.9.0 - 2026-12-01
+
+Zero breaking API changes. Kernel-assisted file transfer, a UNIX-domain
+listener, a portable UTF-8 fast path, opt-in per-peer limits, a rate limiter,
+Prometheus metrics, and a trusted-proxy resolver. Everything added is opt-in or
+additive; a 0.8.0 server keeps its behaviour unless it asks for a 0.9.0 feature.
+
+### Added
+
+- **`respondFile` and `staticDirHandler` (`qummy/static_files`, `PERF-1..7`):**
+  kernel-assisted `sendfile` for file bodies, `ETag`/`If-None-Match` (`304`),
+  `Range`/`206`/`416` with overflow-safe parsing, and a `staticDirHandler` whose
+  containment check runs on the open descriptor (`/proc/self/fd` on Linux,
+  `fcntl(F_GETPATH)` on macOS), so a symlink or a path swap cannot escape the
+  root. `EMFILE` answers `503`. `fileTransferTimeout` bounds one file body, and
+  the descriptor is released at every teardown path, including a client that
+  stops reading.
+- **`serveUnix` (`AF_UNIX`, `PERF-7`):** `server.serveUnix("/run/app.sock",
+  permissions = 0o660)` listens on a UNIX stream socket. An existing socket is
+  replaced only when nothing is listening on it; a regular file at the path
+  raises `QummyError`. `close()` unlinks the socket only while it is still the
+  one this server bound (`(st_dev, st_ino)` match).
+- **`qummy/middlewares` (`DX-2`, `DX-4`):** `corsMiddleware` (origin allowlist,
+  `Vary: Origin`, refuses `*` next to credentials), `securityHeadersMiddleware`,
+  `requestIdMiddleware`, and `recoveryMiddleware`. `request.responseHeaders`
+  lets a handler add headers that are folded into `respond()`'s output with the
+  right multi-value rules: `Set-Cookie` stays on separate lines, `Vary` is
+  token-merged, `Link` is comma-appended, and an explicit header on the
+  response wins.
+- **`qummy/cookies` (`DX-5`):** RFC 6265 parsing and formatting, with
+  `__Host-`/`__Secure-` prefix enforcement and `SameSite=None` requiring
+  `Secure`. A value that could break out of its header line is rejected with
+  `ValueError`. Parsing is cached per request.
+- **`qummy/helpers` (`DX-6`):** `respondText`, `respondHtml`, `respondJson`,
+  `redirect`, `startSse`, `sendEvent`, `sendComment`, `lastEventId`, and
+  `isOpen` for a stream.
+- **`maxConnectionsPerPeer` (`SEC-2`):** sharded per-transport-peer connection
+  cap. IPv6 peers are counted by their `/64` and IPv4-mapped IPv6 collapses to
+  the IPv4 address, so one host cannot multiply its allowance by walking its own
+  address space. `perPeerConnectionsRejected()` reports the count.
+- **`qummy/trusted_proxy` (`SEC-1`, `SEC-4`, `SEC-5`):** `trustedProxies` CIDR
+  parsing and a fail-closed `clientIp()` that walks `X-Forwarded-For` right to
+  left and stops at the first untrusted entry, so a client cannot prepend a
+  spoofed address. `validateOrigin` is the opt-in exact-match WebSocket `Origin`
+  check.
+- **`qummy/ratelimit` (`SEC-3`):** token-bucket limiter with an O(1) LRU bound,
+  `maxKeys >= 32`, an injectable clock, `destroy()`, and a `middleware` that
+  answers `429` with `Retry-After` and adds `X-RateLimit-Limit` /
+  `X-RateLimit-Remaining`.
+- **`qummy/metrics` (`OPS-1`):** `metricsHandler`, `prometheusMetrics`, and
+  `formatPrometheus` for the Prometheus text exposition format **0.0.4**,
+  including a `qummy_build_info{version=...}` gauge. `ServerMetrics` and
+  `metrics()` give a weakly consistent snapshot of every counter without taking
+  a lock.
+- **Overload shedding (`OPS-1`, `OPS-2`):** `overloadRetryAfter` adds
+  `Retry-After` to every `503` the server answers, and four status-class
+  counters (`2xx`..`5xx`) plus `countStatusClass` expose the response mix.
+- **`LogFormat.lfJson` (`OPS-4`):** `newFileLogger(path, format = lfJson)` writes
+  one RFC 8259 object per line, sanitising invalid UTF-8 to U+FFFD so one bad
+  byte cannot corrupt the log.
+- **Portable UTF-8 fast path (`PERF-8`):** `validUtf8` validates ASCII eight
+  bytes at a time on both 64-bit targets, with a differential test against the
+  byte-by-byte oracle over every alignment and length.
+- **Tooling:** `tests/coverage_gate.sh --min-pct 80` measures line coverage of
+  every 0.9.0 module, `tests/soak.py` gained a `chaos` phase (mixed load under an
+  RSS ceiling, a post-warm-up growth bound, and an fd-baseline check) plus
+  `--duration`/`--max-rss-mb`/`--max-growth-mb`, and
+  `.github/workflows/soak.yml` runs the whole soak weekly. A non-required
+  `macos-latest` CI job builds and runs the `sendfile` and `AF_UNIX` suites.
+
+### Changed
+
+- `retainedEventBytes` is now an atomic, so `metrics()` reads it without taking
+  `websocketQueuesLock`; the lock taken during a scrape would stall the reactor.
+
+### Notes
+
+- `metricsHandler` is unauthenticated by design. Mount it behind a proxy, a
+  middleware allowlist, or on an internal listener.
+- Only `X-Forwarded-For` is read. RFC 7239 `Forwarded` is not, and a deployment
+  that emits only `Forwarded` gets the transport peer.
+- The 5 required CI check contexts are unchanged; `macos` is non-required.
+
 ## 0.8.0 - 2026-12-01
 
 Core modularization, `ServerConfig`, response lifecycle safety, composable

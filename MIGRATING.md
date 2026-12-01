@@ -68,6 +68,26 @@ inspect how many routes are registered (for example, replace
 responses now include the RFC 9110 §15.5.6 `Allow` header, and custom
 `methodNotAllowedHandler` procs can read it via `request.allowedMethods()`.
 
+## Upgrading from 0.8.0 to 0.9.0
+
+**No breaking changes.** Every 0.9.0 addition is opt-in or additive; a server
+that compiles against 0.8.0 compiles unchanged. The things worth knowing about:
+
+- **New config fields.** `serverConfig(...)` gained `trustedProxies`,
+  `maxConnectionsPerPeer`, `overloadRetryAfter`, and `fileTransferTimeout`.
+  Their defaults keep the 0.8.0 behaviour: no proxy is trusted, there is no
+  per-peer cap, `fileTransferTimeout` defaults to `300.0` seconds for
+  `sendfile` transfers, and `503`s do carry the new `Retry-After: 1`. Set
+  `overloadRetryAfter = 0` to keep the old header-less `503`.
+- **`retainedEventBytes` is still a `proc` with the same signature** and now
+  reads an atomic. Nothing to change.
+- **`respond()` gained no new required arguments.** Headers added through
+  `request.responseHeaders` are folded in; an explicitly passed header wins.
+
+```sh
+nimble install qummy@0.9.0
+```
+
 ---
 
 ## One release at a time
@@ -79,7 +99,7 @@ vendored 0.4.8 with the `copyMem` -> `moveMem` patches copied in by hand, delete
 the vendor directory and install the package through Nimble:
 
 ```sh
-nimble install qummy@0.8.0
+nimble install qummy@0.9.0
 ```
 
 Qummy carries those patches with regression and mutation gates that upstream's
@@ -117,6 +137,13 @@ additive capabilities and hardening:
   `Request.locals`, `Router` middleware/groups and RFC 9110 `405 Allow`
   (`BK-03`), 8/8 ASan mutation coverage (including `multipart.nim`), and a
   deterministic quality gate.
+- **0.9.0**: `sendfile` file responses and `staticDirHandler`, `serveUnix`,
+  portable UTF-8 fast path, `request.responseHeaders` and the middleware suite,
+  cookies, helpers, `maxConnectionsPerPeer`, trusted-proxy resolution with a
+  fail-closed `X-Forwarded-For` walk, an O(1) LRU token-bucket rate limiter,
+  Prometheus 0.0.4 metrics and a lock-free `ServerMetrics` snapshot, `503
+  Retry-After`, JSON file logging, an 80% coverage gate, and a chaos soak
+  harness. Zero breaking API changes.
 - CI also builds and tests on Alpine/musl, which is what production runs.
 
 Fork point, upstream commits and attribution: [NOTICE](NOTICE). Release notes:
