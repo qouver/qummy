@@ -33,6 +33,7 @@ proc requesterProc() =
     ("HTAB in URI", "GET /\tfoo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
     ("bare LF in URI", "GET /\nfoo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
     ("DEL in URI", "GET /\x7F HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+    ("empty request target", "GET  HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
   ]:
     let before = handlerCalls.load(moRelaxed)
     let response = exchange(port, wire)

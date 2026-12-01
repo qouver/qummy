@@ -2348,6 +2348,10 @@ proc parseRequests(
           )
         if space2 == -1:
           return prClose # Invalid request line, close the connection
+        if space2 <= space1 + 1:
+          server.log(DebugLevel, "Dropped connection, empty request target")
+          discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+          return prRejected
         let uriLen = space2 - (space1 + 1)
         var simplePath =
           uriLen > 0 and dataEntry.recvBuf[space1 + 1] == '/' and
