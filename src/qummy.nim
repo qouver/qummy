@@ -119,6 +119,7 @@ const
   # before logging stuck workers and returning without hanging indefinitely.
   workerJoinGraceNs = 1_000_000_000'i64 # 1 second
   requestPoolCap = 256
+  maxRecvBufPool = 256
 
 let
   http10 = "HTTP/1.0"
@@ -239,6 +240,7 @@ type
     recvErrorErrnos: Table[cint, int]
     nextClientId: uint64
     passNow: int64 # Cached monotonic ticks for the current selectInto pass
+    recvBufPool: seq[string] # IO-thread-local pool of initialRecvBufLen buffers
     workerThreads: seq[Thread[Server]]
     threadsStarted: int
     exitedWorkers: Atomic[int]
@@ -548,6 +550,21 @@ proc loopNow(server: Server): int64 {.inline, raises: [].} =
     server.passNow
   else:
     getMonoTime().ticks
+
+proc acquireRecvBuf(server: Server): string {.inline, raises: [].} =
+  if server.recvBufPool.len > 0:
+    result = move server.recvBufPool[^1]
+    server.recvBufPool.setLen(server.recvBufPool.len - 1)
+  else:
+    result = newString(initialRecvBufLen)
+
+proc releaseRecvBuf(server: Server, dataEntry: DataEntry) {.inline, raises: [].} =
+  if dataEntry.bytesReceived == 0 and dataEntry.recvBuf.len > 0:
+    if dataEntry.recvBuf.len == initialRecvBufLen and
+      server.recvBufPool.len < maxRecvBufPool:
+      server.recvBufPool.add(move dataEntry.recvBuf)
+    else:
+      dataEntry.recvBuf = ""
 
 proc valueContainsToken(v, token: string): bool {.inline, raises: [].} =
   var first = 0
@@ -1151,6 +1168,7 @@ proc rejectHttp(
   dataEntry.requestState = IncomingRequestState()
   dataEntry.bytesReceived = 0
   dataEntry.phaseStartedAt = 0
+  server.releaseRecvBuf(dataEntry)
 
   var queueWasEmpty: bool
   withLock server.responseQueueLock:
@@ -2497,11 +2515,10 @@ proc parseRequests(
 
     # If this request has a body
     if dataEntry.requestState.contentLength > 0:
-      # If the receive buffer only has the body in it, just move it and reset
-      # the receive buffer
+      # If the receive buffer only has the body in it, just move it and leave
+      # recvBuf empty until the next Read acquires one from the pool
       if dataEntry.requestState.contentLength == dataEntry.bytesReceived:
         dataEntry.requestState.body = move dataEntry.recvBuf
-        dataEntry.recvBuf.setLen(initialRecvBufLen)
         dataEntry.bytesReceived = 0
       else:
         # Copy the body out of the buffer
@@ -2529,10 +2546,12 @@ proc parseRequests(
         # that fits it would be the hot path paying for a saving it does not get.
         if dataEntry.recvBuf.len > recvBufReclaimThreshold and
           bytesRemaining <= initialRecvBufLen:
-          var fresh = newString(initialRecvBufLen)
           if bytesRemaining > 0:
+            var fresh = server.acquireRecvBuf()
             copyMem(fresh[0].addr, dataEntry.recvBuf[0].addr, bytesRemaining)
-          dataEntry.recvBuf = fresh
+            dataEntry.recvBuf = move fresh
+          else:
+            dataEntry.recvBuf = ""
 
     server.dispatch(clientSocket, dataEntry)
     return prDispatched
@@ -2710,6 +2729,7 @@ proc afterSend(
   # flushed, so the connection is closed here instead of arming Read for a
   # request that will never come.
   if dataEntry.outgoingBuffers.len == 0:
+    server.releaseRecvBuf(dataEntry)
     if dataEntry.readClosed:
       if server.closeReadClosedOrParse(clientSocket, dataEntry):
         return true
@@ -2800,6 +2820,8 @@ proc drainPipelinedParse(
       continue
     if server.afterRecvHttp(clientSocket, dataEntry):
       needClosing.incl(clientSocket)
+    else:
+      server.releaseRecvBuf(dataEntry)
 
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   server.lifecycleState.store(ssClosed.uint8, moRelease)
@@ -3332,7 +3354,6 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
               inc server.nextClientId
               let dataEntry = DataEntry(kind: ClientSocketEntry)
               dataEntry.clientId = server.nextClientId
-              dataEntry.recvBuf.setLen(initialRecvBufLen)
               dataEntry.lastActivityAt = passNow
               dataEntry.markClose(crMaxConnections)
               server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
@@ -3349,7 +3370,6 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             let dataEntry = DataEntry(kind: ClientSocketEntry)
             dataEntry.clientId = server.nextClientId
             dataEntry.remoteAddress = remoteAddress
-            dataEntry.recvBuf.setLen(initialRecvBufLen)
             dataEntry.lastActivityAt = passNow
             # No queue state is cleared here any more: it is keyed by connection
             # identity (`clientSocket`, `clientId`), and `clientId` is freshly
@@ -3377,8 +3397,10 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         let dataEntry = server.selector.getData(readyKey.fd)
 
         if Read in readyKey.events and not server.draining:
-          # Expand the buffer if it is full
-          if dataEntry.bytesReceived == dataEntry.recvBuf.len:
+          # Acquire from the idle pool on first read, or expand if full
+          if dataEntry.recvBuf.len == 0:
+            dataEntry.recvBuf = server.acquireRecvBuf()
+          elif dataEntry.bytesReceived == dataEntry.recvBuf.len:
             dataEntry.recvBuf.setLen(dataEntry.recvBuf.len * 2)
 
           let bytesReceived = readyKey.fd.SocketHandle.recv(
@@ -3400,6 +3422,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             # already sent still has to be written. Read is dropped instead of
             # re-armed, which would report this EOF on every pass.
             dataEntry.readClosed = true
+            server.releaseRecvBuf(dataEntry)
             if dataEntry.requestCounter == 0 and
               dataEntry.outgoingBuffers.len == 0:
               # Nothing in flight. A request the peer sent before the EOF is
@@ -3454,6 +3477,8 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         needsClosing = server.afterRecv(clientSocket, dataEntry)
       if needsClosing:
         needClosing.incl(clientSocket)
+      else:
+        server.releaseRecvBuf(dataEntry)
 
     for clientSocket in sentTo:
       if clientSocket in needClosing:
@@ -3499,6 +3524,11 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
 
     for clientSocket in needClosing:
       let dataEntry = server.selector.getData(clientSocket)
+      if dataEntry.recvBuf.len == initialRecvBufLen and
+        server.recvBufPool.len < maxRecvBufPool:
+        server.recvBufPool.add(move dataEntry.recvBuf)
+      else:
+        dataEntry.recvBuf = ""
       # Plan-performance row 4: counted here, exactly once, whatever path put
       # the socket in the set. An unmarked entry closed through a path that
       # does not mark shows up as "none" rather than being guessed at.

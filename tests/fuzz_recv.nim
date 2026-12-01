@@ -227,7 +227,8 @@ block:
 
       block:
         # Truncated
-        dataEntry.recvBuf.setLen(rand(0 ..< dataEntry.recvBuf.len))
+        if dataEntry.recvBuf.len > 0:
+          dataEntry.recvBuf.setLen(rand(0 ..< dataEntry.recvBuf.len))
 
         dataEntry.bytesReceived = dataEntry.recvBuf.len
 
