@@ -5,7 +5,7 @@
 ## failing case reports the bytes it got instead of waiting out a read timeout.
 
 import qummy, qummy/routers, qummy/middlewares, ./raw_tcp
-import std/strutils
+import std/[sets, strutils]
 
 const port = Port(8141)
 
@@ -25,11 +25,17 @@ proc handler(request: Request) =
     stream.finish()
   of "/raise":
     raise newException(ValueError, "handler blew up")
+  of "/raise-bad-request":
+    raise newException(BadRequestError, "malformed body")
+  of "/raise-ws-version":
+    raise newException(WebSocketVersionError, "unsupported ws version")
   of "/raise-after":
     request.respond(200, body = "committed")
     raise newException(ValueError, "raised after commit")
   of "/echo-id":
     request.respond(200, body = request.locals["requestId"])
+  of "/options-ok":
+    request.respond(200, body = "custom-options")
   else:
     request.respond(200, body = "ok")
 
@@ -53,8 +59,11 @@ proc buildRouter(): Router =
   router.put("/multi", handler)
   router.get("/stream", handler)
   router.get("/raise", handler)
+  router.get("/raise-bad-request", handler)
+  router.get("/raise-ws-version", handler)
   router.get("/raise-after", handler)
   router.get("/echo-id", handler)
+  router.options("/options-ok", handler)
   router.group("/scoped", proc(g: var RouteGroup) =
     g.use(scopedMiddleware)
     g.get("/x", proc(request: Request) {.gcsafe.} =
@@ -86,18 +95,37 @@ proc clientProc() {.thread.} =
   server.waitUntilReady()
 
   block corsPreflightIsAnswered:
-    let raw = ask("OPTIONS / HTTP/1.1", "Origin: https://app.test\r\n")
+    let raw = ask(
+      "OPTIONS / HTTP/1.1",
+      "Origin: https://app.test\r\nAccess-Control-Request-Method: POST\r\n"
+    )
     doAssert raw.contains("204"), raw
     doAssert headerValue(raw, "Access-Control-Allow-Origin") == "https://app.test"
     doAssert headerValue(raw, "Access-Control-Allow-Methods").contains("GET")
     doAssert headerValue(raw, "Access-Control-Max-Age") == "600"
     doAssert headerValues(raw, "Vary") == @["Origin"]
+    # RFC 9110 §8.6: 204 No Content must not carry Content-Length.
+    doAssert headerValues(raw, "Content-Length").len == 0, raw
 
   block rejectedOriginStillVaries:
-    let raw = ask("OPTIONS / HTTP/1.1", "Origin: https://evil.test\r\n")
+    let raw = ask(
+      "OPTIONS / HTTP/1.1",
+      "Origin: https://evil.test\r\nAccess-Control-Request-Method: POST\r\n"
+    )
     doAssert raw.contains("403"), raw
     doAssert headerValues(raw, "Vary") == @["Origin"]
     doAssert headerValue(raw, "Access-Control-Allow-Origin") == ""
+
+  block nonCorsOptionsPassesThrough:
+    # Plain OPTIONS (no Origin) and OPTIONS with Origin but no
+    # Access-Control-Request-Method are not CORS preflights.
+    let plain = ask("OPTIONS /options-ok HTTP/1.1")
+    doAssert plain.contains("200"), plain
+    doAssert bodyOf(plain) == "custom-options", plain
+
+    let noAcrm = ask("OPTIONS /options-ok HTTP/1.1", "Origin: https://app.test\r\n")
+    doAssert noAcrm.contains("200"), noAcrm
+    doAssert bodyOf(noAcrm) == "custom-options", noAcrm
 
   block multiValueMergeKeepsEveryVaryToken:
     let raw = ask(
@@ -120,9 +148,45 @@ proc clientProc() {.thread.} =
     doAssert headerValue(raw, "X-Request-Id").len > 0
 
   block callerRequestIdIsEchoedBack:
-    let raw = ask("GET /echo-id HTTP/1.1", "X-Request-Id: trace-123\r\n")
-    doAssert headerValue(raw, "X-Request-Id") == "trace-123", raw
-    doAssert bodyOf(raw) == "trace-123", raw
+    let raw = ask("GET /echo-id HTTP/1.1", "X-Request-Id: trace_123.abc-Z\r\n")
+    doAssert headerValue(raw, "X-Request-Id") == "trace_123.abc-Z", raw
+    doAssert bodyOf(raw) == "trace_123.abc-Z", raw
+
+  block invalidRequestIdsAreReplaced:
+    for bad in ["has space", "semi;colon", "slash/path", "quote\"id",
+                repeat("a", 129)]:
+      let raw = ask("GET /echo-id HTTP/1.1", "X-Request-Id: " & bad & "\r\n")
+      let echoed = headerValue(raw, "X-Request-Id")
+      doAssert echoed.len > 0 and echoed != bad, raw
+      doAssert bodyOf(raw) == echoed, raw
+      for c in echoed:
+        doAssert c in {'0'..'9', 'a'..'z', 'A'..'Z', '-', '_', '.'}, echoed
+
+  block concurrentGeneratedRequestIdsAreUnique:
+    const
+      numClients = 4
+      perClient = 15
+    var results: array[numClients, array[perClient, string]]
+
+    proc idClient(dst: ptr array[perClient, string]) {.thread.} =
+      for i in 0 ..< perClient:
+        let raw = ask("GET /echo-id HTTP/1.1")
+        let id = headerValue(raw, "X-Request-Id")
+        doAssert id.len > 0, raw
+        dst[][i] = id
+
+    var clients: array[numClients, Thread[ptr array[perClient, string]]]
+    for i in 0 ..< numClients:
+      createThread(clients[i], idClient, addr results[i])
+    for i in 0 ..< numClients:
+      joinThread(clients[i])
+
+    var seenIds: HashSet[string]
+    for i in 0 ..< numClients:
+      for id in results[i]:
+        doAssert id notin seenIds, "duplicate request ID: " & id
+        seenIds.incl(id)
+    doAssert seenIds.len == numClients * perClient, $seenIds.len
 
   block setCookieIsNeverCommaJoined:
     let raw = ask("GET /scoped/x HTTP/1.1")
@@ -138,6 +202,20 @@ proc clientProc() {.thread.} =
   block recoveryAnswers500BeforeCommit:
     let raw = ask("GET /raise HTTP/1.1")
     doAssert raw.contains("500"), raw
+
+  block recoveryPreservesProtocolErrors:
+    let badReq = ask("GET /raise-bad-request HTTP/1.1")
+    doAssert badReq.contains("400"), badReq
+    doAssert not badReq.contains("500"), badReq
+
+    let wsVer = ask("GET /raise-ws-version HTTP/1.1")
+    doAssert wsVer.contains("426"), wsVer
+    doAssert headerValue(wsVer, "Sec-WebSocket-Version") == "13", wsVer
+
+  block middlewaresReExportsRateLimit:
+    let rl = newRateLimiter(defaultRateLimitConfig())
+    doAssert rl != nil
+    rl.destroy()
 
   block recoveryDoesNotRewriteACommittedResponse:
     let raw = ask("GET /raise-after HTTP/1.1")

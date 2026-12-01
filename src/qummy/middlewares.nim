@@ -2,9 +2,11 @@
 ## recovery wrapper. Nothing here runs unless a `Router` registers it, and
 ## routes without middlewares keep their zero-wrapper dispatch.
 
-import ./common, ./server_types, ./routers, ./response_io, std/[
-  monotimes, strutils
+import ./common, ./server_types, ./routers, ./response_io, ./ratelimit, std/[
+  atomics, monotimes, strutils
 ], webby/httpheaders
+
+export ratelimit
 
 type
   CorsConfig* = object
@@ -88,7 +90,8 @@ proc corsMiddleware*(
         headers["Access-Control-Expose-Headers"] = exposeHeaders
       mergeResponseHeaders(request.responseHeaders, headers)
 
-    if request.httpMethod == "OPTIONS":
+    if request.httpMethod == "OPTIONS" and origin.len > 0 and
+      request.headers["Access-Control-Request-Method"].len > 0:
       if not allowed:
         request.respond(403)
         return
@@ -97,7 +100,6 @@ proc corsMiddleware*(
       if allowHeaders.len > 0:
         headers["Access-Control-Allow-Headers"] = allowHeaders
       headers["Access-Control-Max-Age"] = $cfg.maxAge
-      headers["Content-Length"] = "0"
       request.respond(204, headers)
       return
 
@@ -122,18 +124,36 @@ proc securityHeadersMiddleware*(
     mergeResponseHeaders(request.responseHeaders, headers)
     next(request)
 
+var requestIdCounter: Atomic[uint64]
+
+proc isValidRequestId(id: string): bool {.raises: [], gcsafe.} =
+  if id.len == 0 or id.len > 128:
+    return false
+  for c in id:
+    if c notin {'0'..'9', 'a'..'z', 'A'..'Z', '-', '_', '.'}:
+      return false
+  true
+
+proc nextRequestId(): string {.raises: [], gcsafe.} =
+  ## Mixes monotonic ticks with a process-wide atomic sequence counter so
+  ## concurrent worker threads never collide on generated request IDs.
+  let ticks = uint64(getMonoTime().ticks)
+  var seqNum: uint64
+  {.gcsafe.}:
+    seqNum = requestIdCounter.fetchAdd(1'u64, moRelaxed)
+  toHex(ticks) & "-" & toHex(seqNum)
+
 proc requestIdMiddleware*(
   headerName = "X-Request-Id",
   localKey = "requestId"
 ): Middleware {.raises: [], gcsafe.} =
-  ## Takes the caller's request ID when it sent one, otherwise generates one,
-  ## stores it in `request.locals` and echoes it back in `headerName`.
+  ## Takes the caller's request ID when valid (`[0-9A-Za-z._-]{1,128}`),
+  ## otherwise generates a unique one, stores it in `request.locals`, and
+  ## echoes it back in `headerName`.
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     var id = request.headers[headerName]
-    if id.len == 0 or id.len > 128:
-      # A caller-supplied ID is copied into a response header, so it is
-      # bounded: 128 bytes is far past any usable trace ID.
-      id = toHex(getMonoTime().ticks, 16)
+    if not isValidRequestId(id):
+      id = nextRequestId()
     request.locals[localKey] = id
     var headers: HttpHeaders
     headers[headerName] = id
@@ -143,12 +163,18 @@ proc requestIdMiddleware*(
 proc recoveryMiddleware*(
   onError: RequestErrorHandler = nil
 ): Middleware {.raises: [], gcsafe.} =
-  ## Catches a `CatchableError` that reached the middleware chain. It answers
+  ## Catches a `CatchableError` that reached the middleware chain, while
+  ## letting protocol-level client errors (`BadRequestError`,
+  ## `WebSocketVersionError`) propagate to Qummy's 400/426 mapping. It answers
   ## 500 only while the response is still untouched; once a response or stream
   ## is committed the error is logged and the bytes already promised stand.
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     try:
       next(request)
+    except WebSocketVersionError as e:
+      raise e
+    except BadRequestError as e:
+      raise e
     except CatchableError as e:
       if request.responseState == rsFresh:
         if onError != nil:
