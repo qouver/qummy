@@ -7,15 +7,16 @@
 #
 #   ./bench/run.sh
 #
-# Tune with WRK_ARGS, WRK_RUNS and PORT. Results describe one machine at one
-# moment. Do not compare them with measurements from other hardware.
+# Tune with WRK_ARGS, WRK_RUNS, PORT and QUMMY_WORKERS. Results describe one
+# machine at one moment. Do not compare them with measurements from other
+# hardware.
 set -eu
 
 # bash prints 0m10.030s and dash 10.03; the parser below accepts both.
 TIMEFORMAT='real %R user %U sys %S'
 export TIMEFORMAT
 
-WRK_ARGS=${WRK_ARGS:-"-t10 -c100 -d10s"}
+WRK_ARGS=${WRK_ARGS:-"-t10 -c100 -d10s --latency"}
 WRK_RUNS=${WRK_RUNS:-3}
 PORT=${PORT:-8080}
 export PORT
@@ -28,9 +29,19 @@ RAW=$BIN/raw.txt
 SKIPPED=$BIN/skipped.md
 CPU=$BIN/cpu.txt
 SERVER_PID=
+RSS_SAMPLER_PID=
 LOG=
 
+stop_rss_sampler() {
+  if [ -n "$RSS_SAMPLER_PID" ]; then
+    kill "$RSS_SAMPLER_PID" 2>/dev/null || true
+    wait "$RSS_SAMPLER_PID" 2>/dev/null || true
+    RSS_SAMPLER_PID=
+  fi
+}
+
 cleanup() {
+  stop_rss_sampler
   if [ -n "$SERVER_PID" ]; then
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
@@ -77,6 +88,71 @@ cpu_seconds() {
       exit
     }
     END { if (!NF) printf "0" }'
+}
+
+# rss_kb <pid>: resident set size in KiB (`ps` reports KiB on macOS and Linux).
+rss_kb() {
+  ps -o rss= -p "$1" 2>/dev/null | awk '
+    NF && $1 ~ /^[0-9]+$/ { v = $1; exit }
+    END { print (v != "" ? v : 0) }'
+}
+
+# sample_rss <pid> <out> <initial_peak>: polls server RSS while alive and keeps
+# the highest KiB observed in <out>.
+sample_rss() {
+  pid=$1
+  out=$2
+  peak=$3
+  while kill -0 "$pid" 2>/dev/null; do
+    rss=$(rss_kb "$pid")
+    if [ "$rss" -gt "$peak" ]; then
+      peak=$rss
+      printf '%s\n' "$peak" > "$out.tmp" 2>/dev/null &&
+        mv -f "$out.tmp" "$out" 2>/dev/null || true
+    fi
+    sleep 0.2
+  done
+}
+
+# wrk_percentile <pct> <wrk_output>: extracts latency token (e.g. "1.23ms") for
+# <pct> ("50%" / "99%") from wrk's Latency Distribution block, or empty when
+# --latency was not passed.
+wrk_percentile() {
+  printf '%s\n' "$2" | awk -v pct="$1" '
+    /Latency Distribution/ { in_dist = 1; next }
+    in_dist && $1 == pct { print $2; exit }
+    in_dist && NF != 2 { in_dist = 0 }'
+}
+
+# median_latency <token...>: median of wrk latency tokens (us/ms/s/m/h) sorted
+# numerically in microseconds and formatted back, or "-" if none.
+median_latency() {
+  if [ $# -eq 0 ]; then
+    printf '%s' "-"
+    return
+  fi
+  printf '%s\n' "$@" | awk '
+    function to_us(s) {
+      if (s ~ /^[0-9.]+us$/) { sub(/us$/, "", s); return s + 0 }
+      if (s ~ /^[0-9.]+ms$/) { sub(/ms$/, "", s); return (s + 0) * 1000 }
+      if (s ~ /^[0-9.]+s$/)  { sub(/s$/,  "", s); return (s + 0) * 1000000 }
+      if (s ~ /^[0-9.]+m$/)  { sub(/m$/,  "", s); return (s + 0) * 60000000 }
+      if (s ~ /^[0-9.]+h$/)  { sub(/h$/,  "", s); return (s + 0) * 3600000000 }
+      return -1
+    }
+    {
+      u = to_us($1)
+      if (u >= 0) printf "%.6f\n", u
+    }' | sort -n | awk '
+    { v[NR] = $1 }
+    END {
+      if (NR == 0) { printf "-"; exit }
+      mid = int((NR + 1) / 2)
+      med = (NR % 2 == 1) ? v[mid] : (v[mid] + v[mid + 1]) / 2
+      if (med < 1000) printf "%.2fus", med
+      else if (med < 1000000) printf "%.2fms", med / 1000
+      else printf "%.2fs", med / 1000000
+    }'
 }
 
 # seconds <real|user|sys> <timefile>: one figure out of `time`'s output.
@@ -132,6 +208,7 @@ wait_port_closed() {
 }
 
 stop_server() {
+  stop_rss_sampler
   if [ -n "$SERVER_PID" ]; then
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
@@ -157,10 +234,18 @@ measure() {
     exit 1
   fi
   sleep 1
+  rss_file=$BIN/rss.txt
+  rss_init=$(rss_kb "$SERVER_PID")
+  printf '%s\n' "$rss_init" > "$rss_file"
+  sample_rss "$SERVER_PID" "$rss_file" "$rss_init" &
+  RSS_SAMPLER_PID=$!
   runs=
+  p50_runs=
+  p99_runs=
   run=1
   while [ "$run" -le "$WRK_RUNS" ]; do
     srv_cpu_before=$(cpu_seconds "$SERVER_PID")
+    # shellcheck disable=SC2086
     if ! { time wrk $WRK_ARGS "http://127.0.0.1:$PORT/" >"$BIN/wrk.out" 2>&1; } 2>"$BIN/time.txt"; then
       stop_server
       die "wrk failed against $label"
@@ -175,6 +260,10 @@ measure() {
                   'BEGIN { printf "%.2f", b - a }')
     rps=$(printf '%s\n' "$raw" | awk '/Requests\/sec:/ {print $2}')
     [ -n "$rps" ] || { stop_server; die "wrk printed no Requests/sec for $label"; }
+    p50=$(wrk_percentile "50%" "$raw")
+    p99=$(wrk_percentile "99%" "$raw")
+    [ -z "$p50" ] || p50_runs="$p50_runs $p50"
+    [ -z "$p99" ] || p99_runs="$p99_runs $p99"
     # wrk prints this line only when at least one counter is non-zero, so an
     # absent line means a clean run and is recorded as such, not as a blank.
     sock=$(printf '%s\n' "$raw" | awk '/Socket errors:/ { sub(/^[ \t]+/, ""); print; exit }')
@@ -186,6 +275,16 @@ measure() {
     printf '\n=== %s run %s/%s ===\n%s\n' "$label" "$run" "$WRK_RUNS" "$raw" >> "$RAW"
     run=$((run+1))
   done
+  stop_rss_sampler
+  rss_now=$(rss_kb "$SERVER_PID")
+  rss_sampled=$(cat "$rss_file" 2>/dev/null || echo 0)
+  peak_rss=$(awk -v a="$rss_now" -v b="$rss_sampled" '
+    BEGIN {
+      m = (a + 0 > b + 0 ? a + 0 : b + 0)
+      if (m > 0) printf "%.1f MB", m / 1024.0
+      else printf "-"
+    }')
+  # shellcheck disable=SC2086
   stats=$(printf '%s\n' $runs | sort -n | awk '
     { v[NR] = $1 }
     END {
@@ -194,7 +293,12 @@ measure() {
       else median = (v[mid] + v[mid + 1]) / 2
       printf "%.2f | %.2f | %.2f", median, v[1], v[NR]
     }')
-  printf '| %s | %s |\n' "$label" "$stats" >> "$TABLE"
+  # shellcheck disable=SC2086
+  p50_med=$(median_latency $p50_runs)
+  # shellcheck disable=SC2086
+  p99_med=$(median_latency $p99_runs)
+  printf '| %s | %s | %s | %s | %s |\n' \
+    "$label" "$stats" "$p50_med" "$p99_med" "$peak_rss" >> "$TABLE"
   stop_server
 }
 
@@ -318,12 +422,14 @@ tree=clean
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"
   echo "| command | WRK_ARGS=\"$WRK_ARGS\" WRK_RUNS=$WRK_RUNS ./bench/run.sh |"
   echo "| wrk args | $WRK_ARGS http://127.0.0.1:$PORT/ |"
+  [ -z "${QUMMY_WORKERS:-}" ] || echo "| qummy workers | $QUMMY_WORKERS |"
   echo
   echo "## Requests per second"
   echo
   echo "Each server is started once and driven $WRK_RUNS times; the table shows the"
-  echo "median and the min-max spread. Every server returns the same 26-byte body"
-  echo "on \`GET /\`."
+  echo "median req/s with its min-max spread, median p50/p99 latency (when"
+  echo "\`--latency\` is enabled), and peak server RSS across the runs. Every server"
+  echo "returns the same 26-byte body on \`GET /\`."
   echo
   echo "- \`sleep10\`: the server sleeps 10 ms per request, as in the original"
   echo "  benchmark this project inherited. It measures how many requests 100"
@@ -331,8 +437,8 @@ tree=clean
   echo "  10,000 req/s and the differences are scheduling noise."
   echo "- \`plain\`: no sleep. This is the number that separates the servers."
   echo
-  echo "| Server | Median req/s | Min | Max |"
-  echo "| --- | --- | --- | --- |"
+  echo "| Server | Median req/s | Min | Max | p50 | p99 | Peak RSS |"
+  echo "| --- | --- | --- | --- | --- | --- | --- |"
   cat "$TABLE"
   if [ -s "$SKIPPED" ]; then
     echo
