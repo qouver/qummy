@@ -30,8 +30,9 @@ additive; a 0.8.0 server keeps its behaviour unless it asks for a 0.9.0 feature.
   `Vary: Origin`, refuses `*` next to credentials), `securityHeadersMiddleware`,
   `requestIdMiddleware`, and `recoveryMiddleware`. `request.responseHeaders`
   lets a handler add headers that are folded into `respond()`'s output with the
-  right multi-value rules: `Set-Cookie` and `Link` stay separate lines, `Vary`
-  is token-merged, and an explicit header on the response wins.
+  right multi-value rules: `Set-Cookie` stays on separate lines, `Vary` is
+  token-merged, `Link` is comma-appended, and an explicit header on the
+  response wins.
 - **`qummy/cookies` (`DX-5`):** RFC 6265 parsing and formatting, with
   `__Host-`/`__Secure-` prefix enforcement and `SameSite=None` requiring
   `Secure`. A value that could break out of its header line is rejected with
