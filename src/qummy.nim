@@ -1720,10 +1720,8 @@ proc afterRecvWebSocket(
       return false # Need to receive more bytes
 
     # Unmask the payload
-    for i in 0 ..< payloadLen:
-      let j = i mod 4
-      dataEntry.recvBuf[pos + i] =
-        (dataEntry.recvBuf[pos + i].uint8 xor mask[j]).char
+    if payloadLen > 0:
+      unmaskPayload(dataEntry.recvBuf.toOpenArray(pos, pos + payloadLen - 1), mask)
 
     if isControlFrame:
       # RFC 6455 5.4: a control frame is processed where it lands. Its payload
@@ -3198,6 +3196,9 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
           clientSocket = encodedFrame.clientSocket
           clientId = encodedFrame.clientId
           isCloseFrame = encodedFrame.isCloseFrame
+        if clientSocket in needClosing:
+          server.forgetQueuedBytes(encodedFrame)
+          continue
         if clientSocket in server.selector:
           let clientDataEntry =
             server.selector.getData(clientSocket)
@@ -3208,13 +3209,13 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                 server.log(DebugLevel, "Dropped message after WebSocket close")
                 server.forgetQueuedBytes(encodedFrame)
               else:
+                if clientDataEntry.outgoingBuffers.len == 0:
+                  clientDataEntry.lastActivityAt = passNow
                 clientDataEntry.outgoingBuffers.addLast(move encodedFrame)
                 if isCloseFrame:
                   server.noteCloseQueued(clientDataEntry)
-                server.selector.updateHandle2(
-                  clientSocket,
-                  readableEvents(server, clientDataEntry) + {Write}
-                )
+                if server.writeQueuedNow(clientSocket, clientDataEntry):
+                  needClosing.incl(clientSocket)
             else:
               # If we haven't, queue this to wait for the upgrade response
               clientDataEntry.sendsWaitingForUpgrade.add(move encodedFrame)
