@@ -70,7 +70,9 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
       deinitLock(server.taskQueueLock)
       deinitCond(server.taskQueueCond)
       deinitLock(server.websocketQueuesLock)
-    `=destroy`(server[])
+    {.gcsafe.}:
+      # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
+      `=destroy`(server[])
     deallocShared(server)
   else:
     # This is not a clean exit, leak to avoid potential segfaults for now
@@ -269,8 +271,8 @@ proc serverConfig*(
   )
 
 proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsafe.} =
-  if value < 0.0 or value != value:
-    raise newException(QummyError, name & " must be >= 0.0 (0.0 disables it)")
+  if value < 0.0 or value != value or value == Inf:
+    raise newException(QummyError, name & " must be finite and >= 0.0 (0.0 disables it)")
 
 proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
   ## Strictly validates a `ServerConfig`, failing closed with `QummyError` on
@@ -334,6 +336,13 @@ proc newServer*(
     raise newException(QummyError, "The request handler must not be nil")
 
   config.validate()
+
+  when not defined(qummyNoWorkers):
+    if websocketHandler != nil and config.workerThreads == 0:
+      raise newException(
+        QummyError,
+        "workerThreads must be >= 1 when websocketHandler is provided"
+      )
 
   var workerThreads = config.workerThreads
   when defined(qummyNoWorkers): # For testing, fuzzing etc

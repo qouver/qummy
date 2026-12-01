@@ -1138,7 +1138,14 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
       discard server.activeConnections.fetchSub(1, moRelaxed)
     r.incomingQueue.setLen(0)
 
-proc destroyReactor*(r: Reactor) {.raises: [].} =
+proc closeEvent(ev: SelectEvent) {.inline, raises: [], gcsafe.} =
+  if hasSelectEvent(ev):
+    try:
+      ev.close()
+    except Exception:
+      discard
+
+proc destroyReactor*(r: Reactor) {.raises: [], gcsafe.} =
   ## Releases a reactor's pools, locks, wake events, and backing allocation.
   ## Safe on partially initialized reactors.
   for req in r.ioRequestPool:
@@ -1148,26 +1155,12 @@ proc destroyReactor*(r: Reactor) {.raises: [].} =
     deinitLock(r.responseQueueLock)
     deinitLock(r.sendQueueLock)
     deinitLock(r.incomingLock)
-  if hasSelectEvent(r.responseQueued):
-    try:
-      r.responseQueued.close()
-    except Exception:
-      discard
-  if hasSelectEvent(r.sendQueued):
-    try:
-      r.sendQueued.close()
-    except Exception:
-      discard
-  if hasSelectEvent(r.shutdown):
-    try:
-      r.shutdown.close()
-    except Exception:
-      discard
-  if hasSelectEvent(r.incomingEvent):
-    try:
-      r.incomingEvent.close()
-    except Exception:
-      discard
-  `=destroy`(r[])
+  closeEvent(r.responseQueued)
+  closeEvent(r.sendQueued)
+  closeEvent(r.shutdown)
+  closeEvent(r.incomingEvent)
+  {.gcsafe.}:
+    # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
+    `=destroy`(r[])
   deallocShared(r)
 

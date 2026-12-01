@@ -140,6 +140,21 @@ block:
   expectInvalid serverConfig(writeTimeout = NaN)
   expectInvalid serverConfig(websocketIdleTimeout = NaN)
   expectInvalid serverConfig(shutdownDrainTimeout = NaN)
+  expectInvalid serverConfig(headerTimeout = Inf)
+  expectInvalid serverConfig(bodyTimeout = Inf)
+  expectInvalid serverConfig(idleTimeout = Inf)
+  expectInvalid serverConfig(writeTimeout = Inf)
+  expectInvalid serverConfig(websocketIdleTimeout = Inf)
+  expectInvalid serverConfig(shutdownDrainTimeout = Inf)
+  expectInvalid serverConfig(headerTimeout = NegInf)
+  when not defined(qummyNoWorkers):
+    doAssertRaises QummyError:
+      let s = newServer(
+        noopHandler,
+        noopWsHandler,
+        config = serverConfig(workerThreads = 0, inlineHandler = true)
+      )
+      s.close()
   echo "  fail-closed validate() & newServer() rejections: ok"
 
 echo "test_server_config: OK"

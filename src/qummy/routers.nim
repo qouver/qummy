@@ -581,11 +581,11 @@ proc toHandler*(router: Router): RequestHandler =
       else:
         defaultMethodNotAllowedHandler(request)
 
-    if request.path.len == 0 or request.path[0] != '/':
-      notFound()
-      return
-
     try:
+      if request.path.len == 0 or request.path[0] != '/':
+        notFound()
+        return
+
       var
         matchedSomeRoute = false
         allowed: seq[string]

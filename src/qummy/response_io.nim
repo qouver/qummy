@@ -346,8 +346,8 @@ proc respond*(
   if request.inlineDataEntry != nil:
     if request.inlineNeedsClose != nil and request.inlineNeedsClose[]:
       return
+    doAssert reactor.deliverInline != nil
     try:
-      doAssert reactor.deliverInline != nil
       if reactor.deliverInline(
         reactor,
         request.clientSocket,
@@ -371,8 +371,8 @@ proc dispatchStreamBuffer(
   if stream.inlineDataEntry != nil:
     if stream.inlineNeedsClose != nil and stream.inlineNeedsClose[]:
       return
+    doAssert reactor.deliverInline != nil
     try:
-      doAssert reactor.deliverInline != nil
       if reactor.deliverInline(
         reactor,
         stream.clientSocket,
@@ -497,10 +497,12 @@ proc writeChunk*(
 proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   ## Terminates the chunked stream (idempotent), releases the in-flight request
   ## slot on the owning reactor, and closes or resumes keep-alive as negotiated.
-  if stream.closed:
+  if stream.closed or
+    (stream.request != nil and stream.request.responseState != rsStreaming):
+    stream.closed = true
     return
   stream.closed = true
-  if stream.request != nil and stream.request.responseState == rsStreaming:
+  if stream.request != nil:
     stream.request.responseState = rsResponded
 
   var encoded = OutgoingBuffer()
