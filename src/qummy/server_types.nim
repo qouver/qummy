@@ -6,6 +6,9 @@ import common, std/[
   sets, tables
 ], webby/[httpheaders, queryparams]
 
+when defined(posix) and not defined(nimdoc):
+  import std/posix
+
 const
   listenBacklogLen* =
     when defined(posix): 4096'i32
@@ -272,6 +275,11 @@ type
     shutdownDrainTimeout*: float64 # Seconds
     fileTransferTimeout*: float64 # Seconds, total deadline for one file body
     closeReasonsPrinted*: bool
+    unixSocketPath*: string # Empty unless `serveUnix` bound this server
+    unixSocketDev*: Dev
+    unixSocketIno*: Ino
+    unixSocketOwned*: bool
+    unixListener*: bool # Accepts on AF_UNIX: no TCP options, peer is "unix"
     reactors*: seq[Reactor]
     reactorThreads*: seq[Thread[Reactor]]
     reactorThreadsStarted*: int

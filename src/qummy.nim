@@ -10,7 +10,12 @@ import qummy/common, qummy/internal, qummy/listener, qummy/reactor,
     std/[atomics, cpuinfo, deques, locks, monotimes, nativesockets, os,
     selectors, times], webby/[httpheaders, queryparams]
 
+when defined(posix) and not defined(nimdoc):
+  import std/posix
+
 export Port, common, httpheaders, queryparams
+when defined(posix) and not defined(nimdoc):
+  export unlinkUnixSocketIfOwned
 export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.RequestObj, server_types.Request, server_types.ResponseStream,
   server_types.WebSocket, server_types.Message, server_types.WebSocketEvent,
@@ -24,6 +29,13 @@ export response_io.send, response_io.close, response_io.respond,
 
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   server.lifecycleState.store(ssClosed.uint8, moRelease)
+  if server.unixSocketOwned:
+    # PERF-7: remove the socket file only while it is still the one this
+    # server bound; another server may have replaced it in the meantime.
+    server.unixSocketOwned = false
+    unlinkUnixSocketIfOwned(
+      server.unixSocketPath, server.unixSocketDev, server.unixSocketIno
+    )
   if server.locksInitialized:
     withLock server.taskQueueLock:
       server.destroyCalled = true
@@ -203,6 +215,64 @@ proc serve*(
       server.destroy(false)
       raise newException(QummyError, "Reactor loop failed")
     server.destroy(true)
+
+proc serveUnix*(
+  server: Server,
+  socketPath: string,
+  permissions: int = 0o660
+) {.raises: [QummyError].} =
+  ## Serves on an `AF_UNIX` stream socket at `socketPath`. POSIX only.
+  ##
+  ## The file is created with `permissions` (default `0o660`). An existing
+  ## socket is replaced only when nothing is listening on it; a live socket,
+  ## or any regular file at that path, raises `QummyError`. On `close()` the
+  ## file is removed only if this server still owns it.
+  when not defined(posix) or defined(nimdoc):
+    raise newException(QummyError, "serveUnix requires a POSIX target")
+  else:
+    var expected = ssInit.uint8
+    if not server.lifecycleState.compareExchange(
+      expected, ssServing.uint8, moAcquireRelease, moAcquire
+    ):
+      raise newException(QummyError, "Server already serving or closed")
+
+    try:
+      let socket = createUnixListenerSocket(socketPath, permissions)
+      server.reactors[0].socket = socket
+      server.unixListener = true
+      try:
+        server.reactors[0].selector.registerHandle2(
+          socket, {Read}, DataEntry(kind: ServerSocketEntry)
+        )
+      except IOSelectorsException:
+        socket.close()
+        raise newException(QummyError, "Unable to register the Unix listener")
+      var bound: Stat
+      if lstat(socketPath.cstring, bound) == 0:
+        server.unixSocketPath = socketPath
+        server.unixSocketDev = bound.st_dev
+        server.unixSocketIno = bound.st_ino
+        server.unixSocketOwned = true
+    except Exception:
+      server.waitCloseSignaling()
+      server.destroy(true)
+      raise currentExceptionAsQummyError()
+
+    server.serving.store(true, moRelease)
+
+    var loopFailed = false
+    try:
+      server.reactors[0].loopForever()
+    except Exception as e:
+      loopFailed = true
+      server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
+      server.waitCloseSignaling()
+      server.destroy(false)
+      raise currentExceptionAsQummyError()
+
+    if not loopFailed:
+      server.waitCloseSignaling()
+      server.destroy(true)
 
 proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
   ## Returns the default `ServerConfig` with production bounds and deadlines.

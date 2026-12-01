@@ -821,7 +821,10 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
               when declared(setInheritable):
                 discard setInheritable(clientSocket, false)
               clientSocket.setBlocking(false)
-            server.setNoSigPipe(clientSocket)
+            if not server.unixListener:
+              # An AF_UNIX peer has no TCP stack: TCP_NODELAY and SO_NOSIGPIPE
+              # both fail with EINVAL/ENOTSUP and would log per connection.
+              server.setNoSigPipe(clientSocket)
 
             if not server.tryAcquireConnectionSlot():
               # Past the global cap: register the socket on this reactor only
@@ -841,7 +844,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
               discard reactor.rejectHttp(clientSocket, dataEntry, 503)
               continue
 
-            if server.tcpNoDelay:
+            if server.tcpNoDelay and not server.unixListener:
               server.setNoDelay(clientSocket)
 
             when defined(linux) and not defined(nimdoc):
