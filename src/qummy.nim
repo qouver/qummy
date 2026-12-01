@@ -4050,9 +4050,9 @@ proc createListenerSocket(
 
     if nativesockets.listen(result, listenBacklogLen) < 0:
       raiseOSError(osLastError())
-  except OSError:
+  except OSError as e:
     result.close()
-    raise
+    raise e
 
 proc waitCloseSignaling(server: Server) {.raises: [].} =
   ## Ensures any concurrent `close()` that won `ssServing -> ssClosing` has
