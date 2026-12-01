@@ -5,6 +5,8 @@
 # Routes:
 #   /fast   200 "fast"
 #   /big    200 with a 200KB body
+#   /file   200 with a 4MB body served by `respondFile` (sendfile), or 404
+#           when QSOAK_FILE is unset
 #   /slow   sleeps 1s, then 200 "slow"
 #   /ws     WebSocket upgrade; on open the handler queues 1000 x 64KB frames,
 #           which is the payload a client that never reads has to absorb
@@ -26,12 +28,18 @@
 #                 probe needs that: it holds thousands of idle sockets while it
 #                 measures throughput, and the sweep itself is still the code
 #                 under measurement.
-import qummy, std/os, std/strutils, std/atomics
+#   QSOAK_FILE    path served on /file. The chaos and sendfile phases point it
+#                 at a generated 4MB file so the sendfile path, not the
+#                 in-memory body path, is what those phases churn.
+import qummy, qummy/static_files, std/os, std/strutils, std/atomics
 
 var
   server: Server
   armRequested: Atomic[bool]
   watcher: Thread[void]
+  # A GC'ed global cannot be read from a gcsafe handler, and the handler needs
+  # the path. A fixed char buffer is not GC'd, so it can.
+  filePathBuf: array[4096, char]
 
 proc watchForArm() {.thread.} =
   while not armRequested.load(moRelaxed):
@@ -44,6 +52,11 @@ proc handler(request: Request) {.gcsafe.} =
     discard request.upgradeToWebSocket()
   elif request.path == "/big":
     request.respond(200, body = repeat('x', 200_000))
+  elif request.path == "/file":
+    if filePathBuf[0] == '\0':
+      request.respond(404)
+    else:
+      request.respondFile($cast[cstring](unsafeAddr filePathBuf[0]))
   elif request.path == "/slow":
     if not armRequested.exchange(true):
       discard # the watcher thread performs the close, never the handler
@@ -62,6 +75,12 @@ proc wsHandler(
       websocket.send(repeat('a', 64 * 1024))
 
 armRequested.store(false, moRelaxed)
+block:
+  let configured = getEnv("QSOAK_FILE", "")
+  if configured.len >= filePathBuf.len:
+    quit("QSOAK_FILE is too long for the probe buffer", 2)
+  for i, c in configured:
+    filePathBuf[i] = c
 let
   workers = parseInt(getEnv("QSOAK_WORKERS", "0"))
   maxConnections = parseInt(getEnv("QSOAK_MAX_CONN", "4096"))

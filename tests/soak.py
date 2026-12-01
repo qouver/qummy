@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Qummy stability soak: one phase per stability row, run by hand, never CI.
+"""Qummy stability soak: one phase per stability row, plus a chaos mix.
 
-    python3 tests/soak.py            # run all nine
+    python3 tests/soak.py            # run all ten
     python3 tests/soak.py --strict   # same run; the mode the PR quotes
 
-Exit 0 only when all nine phases were measured and passed. A phase that fails
+The weekly `.github/workflows/soak.yml` run is the one CI use: it is not a
+required check on any pull request, and `--duration` shortens the chaos phase
+there so it fits the job timeout.
+
+Exit 0 only when all ten phases were measured and passed. A phase that fails
 prints the number that failed it; a phase that could not be measured prints why
 and is not a pass. `--skip` exists to iterate on one phase, and exit 0 is
 impossible with any phase skipped, so a subset run can never be mistaken for a
@@ -41,6 +45,11 @@ Phases, in run order:
   9 half-close   a complete request followed by shutdown(SHUT_WR), 20 times;
                  measures how many got a 200 (stability row 5: EOF is treated
                  as abort)
+ 10 chaos      24 threads mixing five request shapes (fast, big, `sendfile`
+                 dropped after 8KB, slow handler, request aborted mid-header)
+                for --duration seconds; measures peak RSS against
+                --max-rss-mb, growth against --max-growth-mb from a
+                post-warm-up baseline, and whether the TCP fd count returns
 
 Every phase owns its own server process, started from tests/soak_server.nim,
 so one phase cannot leave state for the next. Build output goes to a temp
@@ -124,6 +133,17 @@ WS_DRAIN_TIMEOUT_S = 12.0
 # The Close frame a server sends when it stops reading to protect itself:
 # opcode 0x8, length 2, code 1013 (Try Again Later) big-endian.
 WS_CLOSE_1013 = b"\x88\x02\x03\xf5"
+# The chaos phase. One mixed workload, meant to be run for minutes on a
+# machine that is not this one: RSS may not cross the ceiling, may not grow
+# past the warm-up baseline, and the TCP fd count has to come back. Defaults
+# are the numbers the PR quotes; the flags exist so the weekly CI run can be
+# shorter than a hand-run soak.
+CHAOS_THREADS = 24
+CHAOS_WARMUP_S = 5.0
+CHAOS_FILE_MB = 4
+CHAOS_MAX_RSS_MB = 256
+CHAOS_MAX_GROWTH_MB = 16
+CHAOS_FD_SLACK = 8
 CLOSE_DRAIN_MS = 300
 CLOSE_EXIT_DEADLINE_S = 11.0  # row 4 promises deadline + 1s
 HALF_CLOSE_RUNS = 20
@@ -170,7 +190,7 @@ class Probe:
         self.workdir = workdir
         self.env = dict(os.environ)
         for name in ("QSOAK_ARM_MS", "QSOAK_WORKERS", "QSOAK_MAX_CONN",
-                     "QSOAK_MAX_QUEUE"):
+                     "QSOAK_MAX_QUEUE", "QSOAK_FILE"):
             self.env.pop(name, None)
         if env:
             self.env.update(env)
@@ -978,6 +998,129 @@ def phase_half_close(probe):
     )
 
 
+
+def _chaos_worker(port, stop, counters, idx):
+    """One of five shapes, cycled by thread index, until `stop` is set.
+
+    The mix is the point: a fast body, a large in-memory body, a `sendfile`
+    the client stops reading, a slow handler, and a request aborted mid-header.
+    Each of those leaves the server in a different state, and the phase fails
+    if any combination of them grows RSS or leaks a descriptor.
+    """
+    i = idx
+    while not stop.is_set():
+        shape = i % 5
+        i += 1
+        try:
+            if shape == 0:
+                s = connect(port, timeout=5.0)
+                s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n"
+                          b"Connection: close\r\n\r\n")
+                while s.recv(65536):
+                    pass
+                s.close()
+                counters["ok"] += 1
+            elif shape == 1:
+                s = connect(port, timeout=5.0)
+                s.sendall(b"GET /big HTTP/1.1\r\nHost: soak\r\n"
+                          b"Connection: close\r\n\r\n")
+                while s.recv(65536):
+                    pass
+                s.close()
+                counters["ok"] += 1
+            elif shape == 2:
+                # A `sendfile` response read 8KB and dropped: the server has to
+                # notice the closed socket and release the file, every time.
+                s = connect(port, timeout=5.0)
+                s.sendall(b"GET /file HTTP/1.1\r\nHost: soak\r\n"
+                          b"Connection: close\r\n\r\n")
+                try:
+                    s.recv(8192)
+                except OSError:
+                    pass
+                s.close()
+                counters["slowread"] += 1
+            elif shape == 3:
+                s = connect(port, timeout=5.0)
+                s.sendall(b"GET /slow HTTP/1.1\r\nHost: soak\r\n"
+                          b"Connection: close\r\n\r\n")
+                read_response(s, timeout=10.0)
+                s.close()
+                counters["ok"] += 1
+            else:
+                s = connect(port, timeout=5.0)
+                s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n")
+                s.close()
+                counters["aborted"] += 1
+        except OSError:
+            counters["error"] += 1
+        if i % 17 == 0:
+            try:
+                sock = ws_upgrade(port)
+                sock.close()
+            except OSError:
+                counters["error"] += 1
+
+
+def phase_chaos(args):
+    """Mixed workload for `--duration` seconds under RSS, growth, and fd bounds.
+
+    The growth bound is measured from a baseline taken after `CHAOS_WARMUP_S`,
+    not from process start: a first pass through every request shape allocates
+    buffers the server keeps, and counting that as a leak would fail a healthy
+    server. The fd check is at the end and after a settle, because a descriptor
+    is freed by the reactor, not by the client's close.
+    """
+    def run():
+        with Probe(args.binary, args.workdir, env={"QSOAK_FILE": args.file}) as probe:
+            # Baseline before any load: the fd question is "did the server give
+            # every descriptor back", which only a quiet baseline can answer.
+            idle_fds = server_tcp_fds(probe.proc.pid)
+            stop = threading.Event()
+            counters = {"ok": 0, "aborted": 0, "slowread": 0, "error": 0}
+            threads = [threading.Thread(target=_chaos_worker,
+                                        args=(probe.port, stop, counters, i),
+                                        daemon=True)
+                       for i in range(CHAOS_THREADS)]
+            for t in threads:
+                t.start()
+            peak = 0
+            warm_done = time.time() + CHAOS_WARMUP_S
+            warm_baseline = None
+            deadline = time.time() + args.duration
+            while time.time() < deadline:
+                rss = server_rss_mb(probe.proc.pid)
+                peak = max(peak, rss)
+                if warm_baseline is None and time.time() >= warm_done:
+                    warm_baseline = rss
+                time.sleep(0.25)
+            stop.set()
+            for t in threads:
+                t.join(timeout=5.0)
+            time.sleep(2.0)
+            final_rss = server_rss_mb(probe.proc.pid)
+            final_fds = server_tcp_fds(probe.proc.pid)
+            peak = max(peak, final_rss)
+            if warm_baseline is None:
+                warm_baseline = final_rss
+            growth = peak - warm_baseline
+            fd_growth = final_fds - idle_fds
+            ok = (peak <= args.max_rss_mb and growth <= args.max_growth_mb
+                  and fd_growth <= CHAOS_FD_SLACK)
+            return record(
+                "chaos",
+                ok,
+                f"{args.duration:g}s mixed load: peak RSS {peak}MB "
+                f"(limit {args.max_rss_mb}MB), growth after warm-up {growth}MB "
+                f"(limit {args.max_growth_mb}MB), TCP fds +{fd_growth} "
+                f"(limit +{CHAOS_FD_SLACK}); "
+                f"{counters['ok']} ok, {counters['slowread']} sendfile "
+                f"dropped, {counters['aborted']} aborted, "
+                f"{counters['error']} errors",
+            )
+
+    return run
+
 # --- driver ---------------------------------------------------------------
 
 
@@ -1009,6 +1152,15 @@ def main():
     p.add_argument("--ws-wait", type=float, default=15.0,
                    help="seconds the ws phase holds its non-reading clients "
                         "(default 15)")
+    p.add_argument("--duration", type=float, default=60.0,
+                   help="seconds the chaos phase holds its mixed load "
+                        "(default 60; CI runs it shorter)")
+    p.add_argument("--max-rss-mb", type=int, default=CHAOS_MAX_RSS_MB,
+                   help=f"chaos peak RSS ceiling in MB "
+                        f"(default {CHAOS_MAX_RSS_MB})")
+    p.add_argument("--max-growth-mb", type=int, default=CHAOS_MAX_GROWTH_MB,
+                   help=f"chaos RSS growth after warm-up in MB "
+                        f"(default {CHAOS_MAX_GROWTH_MB})")
     p.add_argument("--skip", action="append", default=[], metavar="PHASE",
                    help="skip a phase by name (repeatable); a skipped phase "
                         "fails --strict")
@@ -1018,11 +1170,18 @@ def main():
         # phase left out is exactly the one that would have caught the
         # regression, so it is an error before the first measurement, not a
         # line in the report.
-        p.error("--strict does not take --skip; run all nine phases")
+        p.error("--strict does not take --skip; run every phase")
 
     started = time.time()
     workdir = tempfile.mkdtemp(prefix="qummy-soak-")
     binary = build_probe(workdir)
+    args.binary = binary
+    args.workdir = workdir
+    # The 4MB file the chaos phase's `sendfile` shape reads and drops. Written
+    # once: rewriting it per iteration would measure the disk, not the server.
+    args.file = os.path.join(workdir, "chaos.bin")
+    with open(args.file, "wb") as f:
+        f.write(os.urandom(1024) * (CHAOS_FILE_MB * 1024))
 
     def in_probe(fn, **kwargs):
         def run():
@@ -1042,6 +1201,7 @@ def main():
          in_probe(lambda probe: phase_ws_cap(probe, args.ws_wait))),
         ("close-drain", lambda: phase_close_drain(binary, workdir)),
         ("half-close", in_probe(phase_half_close)),
+        ("chaos", phase_chaos(args)),
     ]
     for name, run in phases:
         print(f"phase {name}", flush=True)
@@ -1059,7 +1219,7 @@ def main():
     skipped = [name for name, verdict, _ in results if verdict == "SKIP"]
     print(f"\nran {len(results)} phases in {elapsed:.1f}s", flush=True)
     if skipped:
-        # Exit 0 needs all nine measured and passing. A skipped phase is not a
+        # Exit 0 needs every phase measured and passing. A skipped phase is not a
         # pass: --strict changes only the wording, so no run can look green by
         # dropping the phase that would have caught the regression.
         print(f"not measured: {', '.join(skipped)}", flush=True)
