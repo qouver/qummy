@@ -152,11 +152,27 @@ type
     reqClose: bool
     reqKeepAlive: bool
     responded: bool
+    streaming: bool
     upgraded: bool
     inlineDataEntry: DataEntry
     inlineNeedsClose: ptr bool
 
   Request* = ptr RequestObj
+
+  ResponseStream* = object
+    ## Handle for writing an HTTP/1.1 chunked response incrementally (e.g.
+    ## Server-Sent Events or large streamed payloads) via `startStream`,
+    ## `writeChunk`, and `finish`.
+    server: Server
+    clientSocket: SocketHandle
+    clientId: uint64
+    reactorIdx: uint16
+    request: Request
+    inlineDataEntry: DataEntry
+    inlineNeedsClose: ptr bool
+    closeConnection: bool
+    isHead: bool
+    closed: bool
 
   WebSocket* = object
     server: Server
@@ -467,6 +483,7 @@ type
     clientSocket: SocketHandle
     clientId: uint64
     closeConnection, isWebSocketUpgrade, isCloseFrame: bool
+    isStreamContinuation: bool
     # Bytes of this frame counted in the server's per-connection queue total,
     # so a frame that is dropped or written subtracts exactly what it added.
     countedBytes: int
@@ -1247,6 +1264,13 @@ proc respond*(
   ## Sends the response for the request.
   ## This should usually only be called once per request.
 
+  if request.streaming:
+    request.server.log(
+      InfoLevel,
+      "Ignoring respond() on a request that has already started streaming"
+    )
+    return
+
   if request.responded:
     request.server.log(
       InfoLevel,
@@ -1388,6 +1412,152 @@ proc respond*(
         request.inlineNeedsClose[] = true
   else:
     reactor.enqueueResponse(move encodedResponse)
+
+proc dispatchStreamBuffer(
+  stream: ResponseStream,
+  encoded: sink OutgoingBuffer
+) {.inline, raises: [], gcsafe.} =
+  let reactor = stream.server.owningReactor(stream.reactorIdx)
+  if stream.inlineDataEntry != nil:
+    if stream.inlineNeedsClose != nil and stream.inlineNeedsClose[]:
+      return
+    try:
+      if reactor.deliverResponse(
+        stream.clientSocket,
+        stream.inlineDataEntry,
+        move encoded
+      ):
+        if stream.inlineNeedsClose != nil:
+          stream.inlineNeedsClose[] = true
+    except Exception:
+      stream.inlineDataEntry.markClose(crSelectorError)
+      if stream.inlineNeedsClose != nil:
+        stream.inlineNeedsClose[] = true
+  else:
+    reactor.enqueueResponse(move encoded)
+
+proc startStream*(
+  request: Request,
+  statusCode: int,
+  headers: sink HttpHeaders = emptyHttpHeaders()
+): ResponseStream {.raises: [], gcsafe.} =
+  ## Begins a chunked HTTP/1.1 streaming response (such as Server-Sent Events)
+  ## by queuing the status line and headers with `Transfer-Encoding: chunked`.
+  ## Write chunks with `writeChunk` and end the response with `finish`.
+  if request.responded or request.upgraded:
+    request.server.log(
+      InfoLevel,
+      "Starting stream on a request that has already received a response"
+    )
+    return ResponseStream(closed: true)
+
+  var closeConnection = request.httpVersion == Http10
+  if request.reqClose:
+    closeConnection = true
+  elif request.reqKeepAlive:
+    closeConnection = false
+
+  # Strip caller Content-Length / Transfer-Encoding to keep chunked framing
+  # RFC 9112 compliant while scanning Connection and Date in one pass.
+  var
+    cleanedHeaders: HttpHeaders
+    respClose, hasDate: bool
+  for (k, v) in headers:
+    if cmpIgnoreCase(k, "Content-Length") == 0 or
+      cmpIgnoreCase(k, "Transfer-Encoding") == 0:
+      continue
+    if cmpIgnoreCase(k, "Connection") == 0:
+      if not respClose and valueContainsToken(v, "close"):
+        respClose = true
+    elif cmpIgnoreCase(k, "Date") == 0:
+      hasDate = true
+    cleanedHeaders.add((k, v))
+
+  if not closeConnection and respClose:
+    closeConnection = true
+
+  if closeConnection:
+    cleanedHeaders["Connection"] = "close"
+  elif request.httpVersion == Http10:
+    cleanedHeaders["Connection"] = "keep-alive"
+
+  if not hasDate and statusCode >= 200 and statusCode < 500:
+    cleanedHeaders["Date"] = httpDate()
+
+  cleanedHeaders["Transfer-Encoding"] = "chunked"
+
+  let isHead = request.httpMethod == "HEAD"
+  request.responded = true
+  request.streaming = true
+
+  result = ResponseStream(
+    server: request.server,
+    clientSocket: request.clientSocket,
+    clientId: request.clientId,
+    reactorIdx: request.reactorIdx,
+    request: request,
+    inlineDataEntry: request.inlineDataEntry,
+    inlineNeedsClose: request.inlineNeedsClose,
+    closeConnection: closeConnection,
+    isHead: isHead,
+    closed: false
+  )
+
+  var encoded = OutgoingBuffer()
+  encoded.clientSocket = request.clientSocket
+  encoded.clientId = request.clientId
+  encoded.isStreamContinuation = true
+  encoded.buffer1 = encodeResponse(statusCode, cleanedHeaders, "")
+  result.dispatchStreamBuffer(move encoded)
+
+proc writeChunk*(
+  stream: var ResponseStream,
+  data: sink string
+) {.raises: [], gcsafe.} =
+  ## Encodes `data` as a single HTTP/1.1 chunk and queues it to the owning
+  ## reactor. No-op when `data` is empty, the stream is closed, or the request
+  ## method is `HEAD`.
+  if stream.closed or stream.isHead or data.len == 0:
+    return
+
+  var encoded = OutgoingBuffer()
+  encoded.clientSocket = stream.clientSocket
+  encoded.clientId = stream.clientId
+  encoded.isStreamContinuation = true
+  let hexLen = toHexWithoutLeadingZeroes(data.len)
+  if data.len < 32 * 1024:
+    var buf = newStringOfCap(hexLen.len + 2 + data.len + 2)
+    buf.add(hexLen)
+    buf.add("\r\n")
+    buf.add(data)
+    buf.add("\r\n")
+    encoded.buffer1 = move buf
+  else:
+    var head = newStringOfCap(hexLen.len + 2)
+    head.add(hexLen)
+    head.add("\r\n")
+    encoded.buffer1 = move head
+    var body = move data
+    body.add("\r\n")
+    encoded.buffer2 = move body
+  stream.dispatchStreamBuffer(move encoded)
+
+proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
+  ## Terminates the chunked stream (idempotent), releases the in-flight request
+  ## slot on the owning reactor, and closes or resumes keep-alive as negotiated.
+  if stream.closed:
+    return
+  stream.closed = true
+  if stream.request != nil:
+    stream.request.streaming = false
+
+  var encoded = OutgoingBuffer()
+  encoded.clientSocket = stream.clientSocket
+  encoded.clientId = stream.clientId
+  encoded.closeConnection = stream.closeConnection
+  if not stream.isHead:
+    encoded.buffer1 = "0\r\n\r\n"
+  stream.dispatchStreamBuffer(move encoded)
 
 const hostChars = {
   'a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~', '!', '$', '&', '\'',
@@ -1721,7 +1891,23 @@ proc executeHttpRequest(server: Server, request: Request) {.raises: [], gcsafe.}
     )
     if not request.responded and not request.upgraded:
       request.respond(500)
-  if not request.responded and not request.upgraded:
+  if request.streaming:
+    # A handler called `startStream()` and returned (or raised) without calling
+    # `finish()`. Terminate the stream and close so `requestCounter` never leaks.
+    var fallback = ResponseStream(
+      server: request.server,
+      clientSocket: request.clientSocket,
+      clientId: request.clientId,
+      reactorIdx: request.reactorIdx,
+      request: request,
+      inlineDataEntry: request.inlineDataEntry,
+      inlineNeedsClose: request.inlineNeedsClose,
+      closeConnection: true,
+      isHead: request.httpMethod == "HEAD",
+      closed: false
+    )
+    fallback.finish()
+  elif not request.responded and not request.upgraded:
     # A handler that returns without responding would otherwise leave
     # `requestCounter` incremented forever, bypassing `idleTimeout` and
     # holding `close()` until `shutdownDrainTimeout`.
@@ -3548,12 +3734,38 @@ proc deliverResponse(
   let
     server = reactor.server
     isWebSocketUpgrade = encodedResponse.isWebSocketUpgrade
+    isStreamContinuation = encodedResponse.isStreamContinuation
+    hasPayload =
+      encodedResponse.buffer1.len > 0 or encodedResponse.buffer2.len > 0
+
+  if not isStreamContinuation:
+    clientDataEntry.requestCounter =
+      max(clientDataEntry.requestCounter - 1, 0)
+
+  if not hasPayload:
+    # Empty terminator (e.g. `finish()` on a `HEAD` stream): never push a
+    # 0-byte buffer into `outgoingBuffers`; propagate close or resume reading.
+    if clientDataEntry.outgoingBuffers.len > 0:
+      if encodedResponse.closeConnection:
+        clientDataEntry.outgoingBuffers[^1].closeConnection = true
+      elif not isStreamContinuation:
+        reactor.schedulePipelinedParse(clientSocket, clientDataEntry)
+      return false
+    if encodedResponse.closeConnection:
+      clientDataEntry.markClose(crAfterSendClose)
+      return true
+    if clientDataEntry.readClosed:
+      if not clientDataEntry.inInlineHandler and
+        reactor.closeReadClosedOrParse(clientSocket, clientDataEntry):
+        return true
+      return false
+    if not isStreamContinuation:
+      reactor.schedulePipelinedParse(clientSocket, clientDataEntry)
+    return false
+
   if clientDataEntry.outgoingBuffers.len == 0:
     clientDataEntry.lastActivityAt = reactor.loopNow()
   clientDataEntry.outgoingBuffers.addLast(move encodedResponse)
-
-  clientDataEntry.requestCounter =
-    max(clientDataEntry.requestCounter - 1, 0)
 
   if isWebSocketUpgrade:
     if not clientDataEntry.upgradedToWebSocket:
@@ -3589,7 +3801,8 @@ proc deliverResponse(
   # The next pipelined request, if the buffer already holds a
   # complete one, is parsed in this pass: no Read event is coming
   # for bytes the kernel already handed over.
-  reactor.schedulePipelinedParse(clientSocket, clientDataEntry)
+  if not isStreamContinuation:
+    reactor.schedulePipelinedParse(clientSocket, clientDataEntry)
   false
 
 proc sweepTimeouts(
