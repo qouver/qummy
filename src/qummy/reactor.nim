@@ -702,9 +702,13 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
             # Was this file descriptor reused for a different client?
             server.log(DebugLevel, "Dropped response to disconnected client")
             closeOutgoingFile(addr encodedResponse)
+            if encodedResponse.isStreamContinuation:
+              reactor.clearActiveStream(clientSocket, clientId)
         else:
           server.log(DebugLevel, "Dropped response to disconnected client")
           closeOutgoingFile(addr encodedResponse)
+          if encodedResponse.isStreamContinuation:
+            reactor.clearActiveStream(clientSocket, clientId)
 
     if sendQueuedTriggered or reactor.sendQueueNonEmpty.load(moAcquire):
       # If we have any sends queued move them to the outgoing buffer queue of
@@ -1043,6 +1047,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
         if dataEntry.countedInPeerTable:
           dataEntry.countedInPeerTable = false
           server.peerLimiter.release(dataEntry.remoteAddress)
+      reactor.clearActiveStream(clientSocket, dataEntry.clientId)
       withLock reactor.sendQueueLock:
         let key = WebSocket(
           server: server,
@@ -1197,6 +1202,8 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
         for buf in r.responseQueue.mitems:
           closeOutgoingFile(addr buf)
         r.responseQueue.setLen(0)
+        r.activeStreams.clear()
+        r.activeStreamsLen.store(0, moRelease)
     for conn in r.incomingQueue:
       conn.clientSocket.close()
       discard server.activeConnections.fetchSub(1, moRelaxed)

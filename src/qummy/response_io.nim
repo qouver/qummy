@@ -576,28 +576,29 @@ proc respond*(
 
 proc dispatchStreamBuffer(
   stream: ResponseStream,
-  encoded: sink OutgoingBuffer
-) {.inline, raises: [], gcsafe.} =
+  encoded: sink OutgoingBuffer,
+  op: StreamOp
+): bool {.inline, raises: [], gcsafe.} =
   let reactor = stream.server.owningReactor(stream.reactorIdx)
   if stream.inlineDataEntry != nil:
     if stream.inlineNeedsClose != nil and stream.inlineNeedsClose[]:
-      return
+      return false
     doAssert reactor.deliverInline != nil
     try:
       if reactor.deliverInline(
-        reactor,
-        stream.clientSocket,
-        stream.inlineDataEntry,
-        move encoded
+        reactor, stream.clientSocket, stream.inlineDataEntry, move encoded
       ):
         if stream.inlineNeedsClose != nil:
           stream.inlineNeedsClose[] = true
+        return false
+      return true
     except Exception:
       stream.inlineDataEntry.markClose(crSelectorError)
       if stream.inlineNeedsClose != nil:
         stream.inlineNeedsClose[] = true
+      return false
   else:
-    reactor.enqueueResponse(move encoded)
+    reactor.enqueueStreamBuffer(stream, move encoded, op)
 
 proc startStream*(
   request: Request,
@@ -655,6 +656,7 @@ proc startStream*(
   let isHead = request.httpMethod == "HEAD"
   request.responseStatus = statusCode
   request.responseState = rsStreaming
+  request.server.countStatusClass(statusCode)
 
   result = ResponseStream(
     server: request.server,
@@ -674,17 +676,19 @@ proc startStream*(
   encoded.clientId = request.clientId
   encoded.isStreamContinuation = true
   encoded.buffer1 = encodeResponse(statusCode, cleanedHeaders, "")
-  result.dispatchStreamBuffer(move encoded)
+  discard result.dispatchStreamBuffer(move encoded, soStart)
 
 proc writeChunk*(
   stream: var ResponseStream,
   data: sink string
-) {.raises: [], gcsafe.} =
+): bool {.discardable, raises: [], gcsafe.} =
   ## Encodes `data` as a single HTTP/1.1 chunk and queues it to the owning
-  ## reactor. No-op when `data` is empty, the stream is closed, or the request
-  ## method is `HEAD`.
-  if stream.closed or stream.isHead or data.len == 0:
-    return
+  ## reactor. Returns `false` when the stream is closed, is `HEAD`, or the peer
+  ## has disconnected.
+  if stream.closed or stream.isHead or stream.server == nil:
+    return false
+  if data.len == 0:
+    return stream.isStreamAlive()
 
   var encoded = OutgoingBuffer()
   encoded.clientSocket = stream.clientSocket
@@ -706,7 +710,7 @@ proc writeChunk*(
     var body = move data
     body.add("\r\n")
     encoded.buffer2 = move body
-  stream.dispatchStreamBuffer(move encoded)
+  stream.dispatchStreamBuffer(move encoded, soChunk)
 
 proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   ## Terminates the chunked stream (idempotent), releases the in-flight request
@@ -725,7 +729,7 @@ proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   encoded.closeConnection = stream.closeConnection
   if not stream.isHead:
     encoded.buffer1 = "0\r\n\r\n"
-  stream.dispatchStreamBuffer(move encoded)
+  discard stream.dispatchStreamBuffer(move encoded, soFinish)
 
 proc rejectHttp*(
   reactor: Reactor,
@@ -760,6 +764,7 @@ proc rejectHttp*(
   dataEntry.phaseStartedAt = 0
   reactor.releaseRecvBuf(dataEntry)
 
+  reactor.server.countStatusClass(statusCode)
   reactor.enqueueResponse(move encodedResponse)
 
 proc upgradeToWebSocket*(

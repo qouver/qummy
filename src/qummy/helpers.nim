@@ -61,12 +61,30 @@ proc startSse*(
   headers["X-Accel-Buffering"] = "no"
   request.startStream(200, headers)
 
+proc addPrefixedLines(
+  frame: var string,
+  prefix: string,
+  text: string
+) {.raises: [], gcsafe.} =
+  var lineStart = 0
+  var i = 0
+  while i <= text.len:
+    let atEnd = i == text.len
+    if atEnd or text[i] == '\n' or text[i] == '\r':
+      frame.add prefix
+      frame.add text[lineStart ..< i]
+      frame.add '\n'
+      if not atEnd and text[i] == '\r' and i + 1 < text.len and
+        text[i + 1] == '\n':
+        inc i
+      lineStart = i + 1
+    inc i
+
 proc isOpen*(stream: ResponseStream): bool {.raises: [], gcsafe.} =
-  ## True until the stream is finished. A peer that disconnects is noticed by
-  ## the reactor, which drops the queued chunks; a broadcaster should also cap
-  ## its own lifetime (the SSE `retry` note, an idle deadline) so a silent
-  ## client cannot pin a worker.
-  not stream.closed and not stream.isHead
+  ## True until the stream is finished or the peer disconnects. A broadcaster
+  ## should also cap its own lifetime (the SSE `retry` note, an idle deadline)
+  ## so a silent client cannot pin a worker indefinitely.
+  stream.isStreamAlive()
 
 proc sendEvent*(
   stream: var ResponseStream,
@@ -77,8 +95,8 @@ proc sendEvent*(
 ): bool {.raises: [], gcsafe.} =
   ## Writes one Server-Sent Event. Every line of `data` becomes its own
   ## `data:` line, as the EventSource algorithm requires; `\r\n`, `\r` and
-  ## `\n` all separate lines. Returns false once the stream is closed, so a
-  ## broadcaster can stop without a second write.
+  ## `\n` all separate lines. Returns false once the stream is closed or the
+  ## peer has disconnected, so a broadcaster can stop without a second write.
   if not stream.isOpen():
     return false
   if event.len > 0 and (event.contains('\n') or event.contains('\r')):
@@ -98,33 +116,23 @@ proc sendEvent*(
     frame.add "retry: "
     frame.add $retryMs
     frame.add '\n'
-  var lineStart = 0
-  var i = 0
-  while i <= data.len:
-    let atEnd = i == data.len
-    if atEnd or data[i] == '\n' or data[i] == '\r':
-      frame.add "data: "
-      frame.add data[lineStart ..< i]
-      frame.add '\n'
-      if not atEnd and data[i] == '\r' and i + 1 < data.len and
-        data[i + 1] == '\n':
-        inc i
-      lineStart = i + 1
-    inc i
+  frame.addPrefixedLines("data: ", data)
   frame.add '\n'
   stream.writeChunk(frame)
-  true
 
 proc sendComment*(
   stream: var ResponseStream,
   comment = "keep-alive"
 ): bool {.raises: [], gcsafe.} =
-  ## Writes one SSE comment line, the portable keep-alive. Returns false once
-  ## the stream is closed.
+  ## Writes one SSE comment line (or one `: ` line per line of `comment`), the
+  ## portable keep-alive. Returns false once the stream is closed or the peer
+  ## has disconnected.
   if not stream.isOpen():
     return false
-  stream.writeChunk(": " & comment & "\n\n")
-  true
+  var frame = newStringOfCap(comment.len + 8)
+  frame.addPrefixedLines(": ", comment)
+  frame.add '\n'
+  stream.writeChunk(frame)
 
 proc lastEventId*(request: Request): string {.raises: [], gcsafe.} =
   ## The `Last-Event-ID` a reconnecting EventSource sent, or an empty string.

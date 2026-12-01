@@ -16,6 +16,10 @@ proc handler(request: Request) =
     request.respond(404)
   of "/boom":
     request.respond(500)
+  of "/stream":
+    var s = request.startStream(200)
+    s.writeChunk("streamed")
+    s.finish()
   else:
     request.respond(200, body = "ok")
 
@@ -36,6 +40,8 @@ block retryAfterAppearsOnEveryOverloadRejection:
     doAssert refused.contains("Retry-After: 5"), refused
     doAssert refused.contains("Connection: close"), refused
     doAssert server.metrics().connectionsRejectedTotal >= 1
+    doAssert server.metrics().responses5xxTotal >= 1,
+      "503 rejectHttp must increment responses5xxTotal"
     held.close()
     server.close()
   createThread(clientThread, clientProc)
@@ -75,15 +81,15 @@ block statusCountersAndSnapshot:
   var clientThread: Thread[void]
   proc clientProc() {.thread.} =
     server.waitUntilReady()
-    for path in ["/", "/created", "/moved", "/missing", "/boom"]:
+    for path in ["/", "/created", "/moved", "/missing", "/boom", "/stream"]:
       discard exchange(port,
         "GET " & path & " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     let metrics = server.metrics()
-    doAssert metrics.responses2xxTotal == 2, $metrics.responses2xxTotal
+    doAssert metrics.responses2xxTotal == 3, $metrics.responses2xxTotal
     doAssert metrics.responses3xxTotal == 1, $metrics.responses3xxTotal
     doAssert metrics.responses4xxTotal == 1, $metrics.responses4xxTotal
     doAssert metrics.responses5xxTotal == 1, $metrics.responses5xxTotal
-    doAssert metrics.requestsTotal == 5
+    doAssert metrics.requestsTotal == 6
     doAssert metrics.bytesWrittenTotal > 0
     doAssert metrics.retainedEventBytes == 0
     server.close()

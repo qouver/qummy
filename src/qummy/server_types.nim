@@ -302,6 +302,8 @@ type
     closingWebSockets*: HashSet[WebSocket]
     activeWebSockets*: HashSet[WebSocket]
     activeWebSocketsLen*: Atomic[int]
+    activeStreams*: HashSet[tuple[clientSocket: SocketHandle, clientId: uint64]]
+    activeStreamsLen*: Atomic[int]
     liveWebSocketCount*: int
     goneEventQueuesPending*: int
     closeDancesPending*: int
@@ -435,6 +437,11 @@ type
     srSent
     srWouldBlock
     srError
+
+  StreamOp* = enum
+    soStart
+    soChunk
+    soFinish
 
   IncomingRequestState* = object
     headersParsed*: bool
@@ -668,6 +675,59 @@ proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
       ErrorLevel,
       "Error triggering event ", $err, " ", osErrorMsg(err)
     )
+
+proc clearActiveStream*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  clientId: uint64
+) {.inline, raises: [], gcsafe.} =
+  if reactor.activeStreamsLen.load(moAcquire) > 0:
+    withLock reactor.responseQueueLock:
+      reactor.activeStreams.excl((clientSocket, clientId))
+      reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+
+proc isStreamAlive*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
+  if stream.closed or stream.isHead or stream.server == nil:
+    return false
+  if stream.inlineNeedsClose != nil:
+    return not stream.inlineNeedsClose[]
+  let reactor = stream.server.owningReactor(stream.reactorIdx)
+  if reactor.activeStreamsLen.load(moAcquire) == 0:
+    return false
+  withLock reactor.responseQueueLock:
+    result = (stream.clientSocket, stream.clientId) in reactor.activeStreams
+
+proc enqueueStreamBuffer*(
+  reactor: Reactor,
+  stream: ResponseStream,
+  encoded: sink OutgoingBuffer,
+  op: StreamOp
+): bool {.inline, raises: [], gcsafe.} =
+  let key = (stream.clientSocket, stream.clientId)
+  var shouldTrigger = false
+  withLock reactor.responseQueueLock:
+    case op
+    of soStart:
+      if not stream.isHead:
+        reactor.activeStreams.incl(key)
+        reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+      result = true
+    of soChunk:
+      if key notin reactor.activeStreams:
+        return false
+      result = true
+    of soFinish:
+      reactor.activeStreams.excl(key)
+      reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+      result = true
+    reactor.responseQueue.add(move encoded)
+    reactor.responseQueueNonEmpty.store(true, moSequentiallyConsistent)
+    if reactor.ioInSelect.load(moSequentiallyConsistent) and
+      not reactor.responseEventArmed:
+      reactor.responseEventArmed = true
+      shouldTrigger = true
+  if shouldTrigger:
+    reactor.server.trigger(reactor.responseQueued)
 
 proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.

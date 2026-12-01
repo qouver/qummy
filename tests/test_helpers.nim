@@ -3,11 +3,13 @@
 ## blank line is silently dropped by the browser.
 
 import qummy, qummy/helpers, ./raw_tcp
-import std/[atomics, strutils]
+import std/[atomics, nativesockets, os, strutils]
 
 const port = Port(8145)
 
-var sseSent {.global.}: Atomic[bool]
+var
+  sseSent {.global.}: Atomic[bool]
+  disconnectDetected {.global.}: Atomic[bool]
 
 proc handler(request: Request) =
   case request.uri:
@@ -26,6 +28,7 @@ proc handler(request: Request) =
     doAssert stream.isOpen()
     doAssert stream.sendEvent("line one\nline two", event = "update", id = "7", retryMs = 1500)
     doAssert stream.sendComment()
+    doAssert stream.sendComment("first\nsecond\r\nthird\rfourth")
     doAssert stream.sendEvent("bye")
     stream.finish()
     doAssert not stream.isOpen()
@@ -33,6 +36,18 @@ proc handler(request: Request) =
     doAssert not stream.sendEvent("ignored")
     doAssert not stream.sendComment("ignored")
     sseSent.store(true)
+  of "/sse-disconnect":
+    var stream = request.startSse()
+    doAssert stream.sendEvent("hello")
+    for _ in 0 ..< 100:
+      sleep(20)
+      if not stream.sendEvent("tick"):
+        doAssert not stream.isOpen()
+        doAssert not stream.sendComment("after-disconnect")
+        doAssert not stream.writeChunk("after-disconnect")
+        disconnectDetected.store(true, moRelease)
+        break
+    stream.finish()
   of "/sse-id":
     request.respond(200, body = request.lastEventId())
   else:
@@ -75,7 +90,28 @@ proc clientProc() {.thread.} =
     doAssert raw.contains(
       "id: 7\nevent: update\nretry: 1500\ndata: line one\ndata: line two\n\n"), raw
     doAssert raw.contains(": keep-alive\n\n"), raw
+    doAssert raw.contains(": first\n: second\n: third\n: fourth\n\n"), raw
     doAssert raw.contains("data: bye\n\n"), raw
+
+  block sseDetectsPeerDisconnect:
+    let sock = openTcpSocket(port)
+    sendAll(sock,
+      "GET /sse-disconnect HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    var firstChunk = ""
+    var buf = newString(4096)
+    while not firstChunk.contains("data: hello\n\n"):
+      var readable = @[sock]
+      doAssert selectRead(readable, 2000) > 0, "timed out waiting for SSE hello"
+      let n = sock.recv(buf[0].addr, buf.len.cint, 0)
+      doAssert n > 0, "unexpected EOF before SSE hello"
+      firstChunk.add buf[0 ..< n]
+    sock.close()
+    for _ in 0 ..< 100:
+      if disconnectDetected.load(moAcquire):
+        break
+      sleep(20)
+    doAssert disconnectDetected.load(moAcquire),
+      "SSE broadcaster did not detect client disconnect"
 
   block lastEventIdIsRead:
     let raw = exchange(port,
