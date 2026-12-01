@@ -437,6 +437,7 @@ type
       requestCounter: int # Incoming request incs, outgoing response decs
       armedEvents: set[Event] # Current selector event mask registered for this socket
       lastActivityAt: int64 # Monotonic ticks of the last recv or send
+      lastWriteAt: int64 # Monotonic ticks of last write progress or queue start
       phaseStartedAt: int64 # Monotonic ticks when current header or body phase started
 
   ParseResult = enum
@@ -2895,7 +2896,9 @@ proc trySendHead(
     outgoingBuffer.bytesSent += bytesSent
     if reactor != nil and reactor.server != nil:
       discard reactor.server.totalBytesWritten.fetchAdd(bytesSent.int, moRelaxed)
-    dataEntry.lastActivityAt = reactor.loopNow()
+    let now = reactor.loopNow()
+    dataEntry.lastActivityAt = now
+    dataEntry.lastWriteAt = now
     return srSent
   if bytesSent == 0:
     return srError
@@ -3302,7 +3305,9 @@ proc deliverResponse(
     return false
 
   if clientDataEntry.outgoingBuffers.len == 0:
-    clientDataEntry.lastActivityAt = reactor.loopNow()
+    let now = reactor.loopNow()
+    clientDataEntry.lastActivityAt = now
+    clientDataEntry.lastWriteAt = now
   clientDataEntry.outgoingBuffers.addLast(move encodedResponse)
 
   if isWebSocketUpgrade:
@@ -3379,7 +3384,7 @@ proc sweepTimeouts(
       continue
     if dataEntry.outgoingBuffers.len > 0:
       if server.writeTimeout > 0 and
-        float64(now - dataEntry.lastActivityAt) / 1e9 > server.writeTimeout:
+        float64(now - dataEntry.lastWriteAt) / 1e9 > server.writeTimeout:
         server.log(DebugLevel, "Dropped connection, write deadline")
         dataEntry.markClose(crWriteTimeout)
         needClosing.incl(clientSocket)
