@@ -1,5 +1,8 @@
 # gitleaks fingerprints, one finding each. A fingerprint pins file, rule and
 # line, so a different secret in the same file still fails the scan.
 # RFC 6455 section 1.3 sample handshake key in WebSocket test fixtures.
-tests/test_overlappingrecv.nim:generic-api-key:255
-tests/test_unresponded_handler.nim:generic-api-key:79
+tests/test_duplicate_respond.nim:generic-api-key:266
+tests/test_duplicate_respond.nim:generic-api-key:282
+tests/test_duplicate_respond.nim:generic-api-key:299
+tests/test_overlappingrecv.nim:generic-api-key:327
+tests/test_unresponded_handler.nim:generic-api-key:81
