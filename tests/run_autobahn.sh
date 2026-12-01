@@ -15,6 +15,7 @@
 #   AUTOBAHN_PORT         Local TCP port (default: auto-selected free port)
 #   AUTOBAHN_BIND         Local bind address (default: 0.0.0.0)
 #   AUTOBAHN_HOST         Target hostname from container (default: host.docker.internal)
+#   AUTOBAHN_WORKDIR      Parent dir for temp workdir (default: $HOME/.cache on macOS, $TMPDIR or /tmp elsewhere)
 #   AUTOBAHN_KEEP_REPORTS Optional destination directory to copy reports into
 set -euo pipefail
 
@@ -49,7 +50,15 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/qummy-autobahn.XXXXXX")"
+# Colima on macOS mounts $HOME into the VM by default, not /var/folders ($TMPDIR),
+# so a temp directory under $TMPDIR is invisible to Docker bind mounts.
+if [ "$(uname -s)" = "Darwin" ]; then
+  work_base="${AUTOBAHN_WORKDIR:-$HOME/.cache}"
+else
+  work_base="${AUTOBAHN_WORKDIR:-${TMPDIR:-/tmp}}"
+fi
+mkdir -p "$work_base"
+work="$(mktemp -d "${work_base%/}/qummy-autobahn.XXXXXX")"
 server_pid=""
 
 cleanup() {
@@ -149,12 +158,10 @@ PY
 
 docker_args=(
   run --rm
+  --add-host=host.docker.internal:host-gateway
   -v "$work/config:/config:ro"
   -v "$work/reports:/reports"
 )
-if [ "$(uname -s)" = "Linux" ]; then
-  docker_args+=(--add-host=host.docker.internal:host-gateway)
-fi
 
 echo "==> Running Autobahn|Testsuite (${AUTOBAHN_IMAGE}) against ws://${AUTOBAHN_HOST}:${port}..."
 docker "${docker_args[@]}" "$AUTOBAHN_IMAGE" \
