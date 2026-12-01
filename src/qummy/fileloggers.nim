@@ -202,7 +202,7 @@ proc destroy(logger: FileLogger) =
     withLock logger.queueLock:
       logger.destroyCalled = true
     signal(logger.cond)
-    joinThreads(logger.writerThread)
+    joinThread(logger.writerThread)
   close(logger.file)
   deinitLock(logger.queueLock)
   deinitLock(logger.writeLock)
