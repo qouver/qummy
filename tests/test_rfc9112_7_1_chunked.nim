@@ -8,7 +8,7 @@
 ## close with no response, which the plan states.
 
 import qummy, ./raw_tcp
-import std/nativesockets
+import std/[nativesockets, os, strutils]
 
 when defined(windows):
   import winlean
@@ -196,6 +196,47 @@ proc requesterProc() =
       )
       doAssert bad.len == 0, badCl & ": " & repr(bad)
     echo "  Content-Length leading zeros accepted; signed/non-digit rejected"
+
+  block:
+    # Exact initialRecvBufLen (4087-byte) data chunk leaves bytesRemaining == 0
+    # right at recvBuf.len; shift must not index recvBuf[4087].
+    let socket = openTcpSocket(port)
+    try:
+      socket.sendAll(
+        "POST /x HTTP/1.1\r\nHost: l\r\nTransfer-Encoding: chunked\r\n" &
+        "Connection: close\r\n\r\n"
+      )
+      sleep(20)
+      let payload = repeat('A', 0xff0)
+      socket.sendAll("ff0\r\n" & payload & "\r\n")
+      sleep(20)
+      socket.sendAll("0\r\n\r\n")
+      let response = socket.recvUntilClose()
+      doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+      doAssert bodyOf(response) == payload, "len=" & $bodyOf(response).len
+      echo "  exact 4087-byte data chunk: 200, body intact"
+    finally:
+      socket.close()
+
+  block:
+    # Exact initialRecvBufLen (4087-byte) 0-chunk line leaves bytesRemaining == 0
+    # right at recvBuf.len; shift must not index recvBuf[4087].
+    let socket = openTcpSocket(port)
+    try:
+      socket.sendAll(
+        "POST /x HTTP/1.1\r\nHost: l\r\nTransfer-Encoding: chunked\r\n" &
+        "Connection: close\r\n\r\n"
+      )
+      sleep(20)
+      socket.sendAll("0;" & repeat('x', 4083) & "\r\n")
+      sleep(20)
+      socket.sendAll("\r\n")
+      let response = socket.recvUntilClose()
+      doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+      doAssert bodyOf(response) == "", repr(response)
+      echo "  exact 4087-byte 0-chunk: 200, empty body"
+    finally:
+      socket.close()
 
   echo "Done, shut down the server"
   server.close()

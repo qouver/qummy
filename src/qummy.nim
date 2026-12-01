@@ -2673,11 +2673,12 @@ proc parseRequests(
       if chunkLen == 0: # A chunk of len 0 marks the end of the request body
         # Only the chunk-size line is consumed: the trailer-section follows
         let bytesRemaining = dataEntry.bytesReceived - chunkStart
-        moveMem(
-          dataEntry.recvBuf[0].addr,
-          dataEntry.recvBuf[chunkStart].addr,
-          bytesRemaining
-        )
+        if bytesRemaining > 0:
+          moveMem(
+            dataEntry.recvBuf[0].addr,
+            dataEntry.recvBuf[chunkStart].addr,
+            bytesRemaining
+          )
         dataEntry.bytesReceived = bytesRemaining
         dataEntry.requestState.inTrailer = true
         continue
@@ -2710,11 +2711,12 @@ proc parseRequests(
       let
         nextChunkStart = chunkLenEnd + 2 + chunkLen + 2
         bytesRemaining = dataEntry.bytesReceived - nextChunkStart
-      moveMem( # overlap-shift-guard
-        dataEntry.recvBuf[0].addr,
-        dataEntry.recvBuf[nextChunkStart].addr,
-        bytesRemaining
-      )
+      if bytesRemaining > 0:
+        moveMem( # overlap-shift-guard
+          dataEntry.recvBuf[0].addr,
+          dataEntry.recvBuf[nextChunkStart].addr,
+          bytesRemaining
+        )
       dataEntry.bytesReceived = bytesRemaining
   else:
     if dataEntry.requestState.contentLength > server.maxBodyLen:
