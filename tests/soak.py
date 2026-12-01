@@ -49,7 +49,7 @@ Phases, in run order:
                  dropped after 8KB, slow handler, request aborted mid-header)
                 for --duration seconds; measures peak RSS against
                 --max-rss-mb, growth against --max-growth-mb from a
-                post-warm-up baseline, and whether the TCP fd count returns
+                post-warm-up baseline, and whether the open fd count returns
 
 Every phase owns its own server process, started from tests/soak_server.nim,
 so one phase cannot leave state for the next. Build output goes to a temp
@@ -135,7 +135,7 @@ WS_DRAIN_TIMEOUT_S = 12.0
 WS_CLOSE_1013 = b"\x88\x02\x03\xf5"
 # The chaos phase. One mixed workload, meant to be run for minutes on a
 # machine that is not this one: RSS may not cross the ceiling, may not grow
-# past the warm-up baseline, and the TCP fd count has to come back. Defaults
+# past the warm-up baseline, and the open fd count has to come back. Defaults
 # are the numbers the PR quotes; the flags exist so the weekly CI run can be
 # shorter than a hand-run soak.
 CHAOS_THREADS = 24
@@ -178,6 +178,19 @@ def server_tcp_fds(pid):
         capture_output=True, text=True, check=True,
     ).stdout.strip()
     return int(out)
+
+
+def server_open_fds(pid):
+    """Total open descriptors for `pid`, including regular files (`sendfile`)."""
+    proc_fd = f"/proc/{pid}/fd"
+    if os.path.isdir(proc_fd):
+        return len(os.listdir(proc_fd))
+    out = subprocess.run(
+        ["lsof", "-nP", "-p", str(pid)],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    # lsof prints one header line followed by one line per open entry.
+    return max(0, len(out.splitlines()) - 1)
 
 
 class Probe:
@@ -1074,8 +1087,9 @@ def phase_chaos(args):
     def run():
         with Probe(args.binary, args.workdir, env={"QSOAK_FILE": args.file}) as probe:
             # Baseline before any load: the fd question is "did the server give
-            # every descriptor back", which only a quiet baseline can answer.
-            idle_fds = server_tcp_fds(probe.proc.pid)
+            # every descriptor back", including regular files from `sendfile`,
+            # which only a quiet baseline of total open FDs can answer.
+            idle_fds = server_open_fds(probe.proc.pid)
             stop = threading.Event()
             counters = {"ok": 0, "aborted": 0, "slowread": 0, "error": 0}
             threads = [threading.Thread(target=_chaos_worker,
@@ -1099,7 +1113,7 @@ def phase_chaos(args):
                 t.join(timeout=5.0)
             time.sleep(2.0)
             final_rss = server_rss_mb(probe.proc.pid)
-            final_fds = server_tcp_fds(probe.proc.pid)
+            final_fds = server_open_fds(probe.proc.pid)
             peak = max(peak, final_rss)
             if warm_baseline is None:
                 warm_baseline = final_rss
@@ -1112,7 +1126,7 @@ def phase_chaos(args):
                 ok,
                 f"{args.duration:g}s mixed load: peak RSS {peak}MB "
                 f"(limit {args.max_rss_mb}MB), growth after warm-up {growth}MB "
-                f"(limit {args.max_growth_mb}MB), TCP fds +{fd_growth} "
+                f"(limit {args.max_growth_mb}MB), open fds +{fd_growth} "
                 f"(limit +{CHAOS_FD_SLACK}); "
                 f"{counters['ok']} ok, {counters['slowread']} sendfile "
                 f"dropped, {counters['aborted']} aborted, "
