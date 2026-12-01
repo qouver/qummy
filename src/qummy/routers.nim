@@ -333,7 +333,10 @@ proc matchCompiledRoute(
         return false
       inc i
 
-  true
+  i == route.parts.len or
+    (i == route.parts.len - 1 and
+     route.parts[i].kind == pkMultiWildcard and
+     atLeastOneMultiWildcardMatch)
 
 proc routeMatchesStaticPath(route: CompiledRoute, path: string): bool =
   var
@@ -401,12 +404,16 @@ proc toHandler*(router: Router): RequestHandler =
     ## All requests arrive here to be routed
 
     template notFound() =
+      if request.pathParams.len > 0:
+        request.pathParams.setLen(0)
       if notFoundHandler != nil:
         notFoundHandler(request)
       else:
         defaultNotFoundHandler(request)
 
     template methodNotAllowed() =
+      if request.pathParams.len > 0:
+        request.pathParams.setLen(0)
       if methodNotAllowedHandler != nil:
         methodNotAllowedHandler(request)
       else:
@@ -429,8 +436,6 @@ proc toHandler*(router: Router): RequestHandler =
               return
           matchedSomeRoute = true
           if not entry.hasLaterFallback:
-            if request.pathParams.len > 0:
-              request.pathParams.setLen(0)
             methodNotAllowed()
             return
 

@@ -892,3 +892,94 @@ proc testConcurrentDispatch() =
   freeShared(hits)
 
 testConcurrentDispatch()
+
+proc testMultiWildcardAndParamReset() =
+  var
+    router: Router
+    hit = 0
+    seenParamsLen = -1
+    capturedId = ""
+
+  router.notFoundHandler = proc(request: Request) =
+    hit = 404
+    seenParamsLen = request.pathParams.len
+  router.methodNotAllowedHandler = proc(request: Request) =
+    hit = 405
+    seenParamsLen = request.pathParams.len
+  router.errorHandler = proc(request: Request, e: ref Exception) =
+    doAssert false
+
+  router.get("/**/a/b", proc(request: Request) = hit = 1)
+  router.get("/x/y/a", proc(request: Request) = hit = 2)
+  router.get("/prefix/**/mid/**", proc(request: Request) = hit = 3)
+  router.get("/@id/only-get", proc(request: Request) =
+    hit = 4
+    capturedId = request.pathParams["id"]
+  )
+
+  let routerHandler = router.toHandler()
+  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  request.httpMethod = "GET"
+
+  # /**/a/b must not match /x/y/a (nor shadow the later static /x/y/a route)
+  request.path = "/x/y/a"
+  routerHandler(request)
+  doAssert hit == 2
+
+  request.path = "/z/y/a"
+  routerHandler(request)
+  doAssert hit == 404 and seenParamsLen == 0
+
+  request.path = "/a/b"
+  routerHandler(request)
+  doAssert hit == 404 and seenParamsLen == 0
+
+  request.path = "/x/a/b"
+  routerHandler(request)
+  doAssert hit == 1
+
+  request.path = "/x/y/a/b"
+  routerHandler(request)
+  doAssert hit == 1
+
+  # /prefix/**/mid/** must require >= 1 segment for the trailing **
+  request.path = "/prefix/one/two/mid"
+  routerHandler(request)
+  doAssert hit == 404 and seenParamsLen == 0
+
+  request.path = "/prefix/mid/tail"
+  routerHandler(request)
+  doAssert hit == 404 and seenParamsLen == 0
+
+  request.path = "/prefix/one/mid/tail"
+  routerHandler(request)
+  doAssert hit == 3
+
+  request.path = "/prefix/one/two/mid/tail/more"
+  routerHandler(request)
+  doAssert hit == 3
+
+  # Failed dynamic route must not leak partial pathParams to 404 or 405
+  request.httpMethod = "GET"
+  request.path = "/123/other"
+  routerHandler(request)
+  doAssert hit == 404 and seenParamsLen == 0 and request.pathParams.len == 0
+
+  request.httpMethod = "POST"
+  request.path = "/123/only-get"
+  routerHandler(request)
+  doAssert hit == 405 and seenParamsLen == 0 and request.pathParams.len == 0
+
+  request.httpMethod = "GET"
+  request.path = "/123/only-get"
+  routerHandler(request)
+  doAssert hit == 4 and capturedId == "123"
+
+  # Invalid path after a dynamic match must also clear stale pathParams
+  request.path = ""
+  routerHandler(request)
+  doAssert hit == 404 and seenParamsLen == 0 and request.pathParams.len == 0
+
+  deallocShared(request)
+
+testMultiWildcardAndParamReset()
