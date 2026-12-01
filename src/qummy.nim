@@ -3200,6 +3200,13 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
       return
     for i in 0 ..< server.threadsStarted:
       joinThread(server.workerThreads[i])
+    while server.taskQueue.len > 0:
+      let task = server.taskQueue.popFirst()
+      if task.request != nil:
+        {.gcsafe.}:
+          `=destroy`(task.request[])
+        deallocShared(task.request)
+    server.queuedTasks.store(0, moRelaxed)
     for i in 0 ..< server.requestPoolLen:
       deallocShared(server.requestPool[i])
     server.requestPoolLen = 0
