@@ -75,6 +75,77 @@ block kkVuBoundEvictsInConstantTime:
   doAssert limiter.take("key0", nowNs + 3000).allowed,
     "an evicted key is treated as new"
 
+block maxKeys32StrictlyHonorsBound:
+  # Pick 33 keys that would land in 33 distinct buckets mod 64. With 32 shards
+  # and maxKeys = 32 (maxPerShard = 1), at least one must be evicted.
+  proc hashMod64(s: string): int =
+    var h = 0'u32
+    for c in s:
+      h = h * 31'u32 + uint32(ord(c))
+    int(h mod 64'u32)
+
+  var
+    seen: array[64, bool]
+    keys: seq[string]
+    n = 0
+  while keys.len < 33:
+    let k = "k" & $n
+    inc n
+    let b = hashMod64(k)
+    if not seen[b]:
+      seen[b] = true
+      keys.add k
+
+  var config = defaultRateLimitConfig()
+  config.requestsPerSecond = 1.0
+  config.burst = 1
+  config.maxKeys = 32
+  config.clock = fakeClock
+  let limiter = newRateLimiter(config)
+  defer: limiter.destroy()
+
+  for k in keys:
+    doAssert limiter.take(k, nowNs).allowed
+  var evictedAny = false
+  for k in keys:
+    if limiter.take(k, nowNs).allowed:
+      evictedAny = true
+      break
+  doAssert evictedAny, "33 distinct keys must evict at least one when maxKeys = 32"
+
+block tinyRateClampsRetryAfterWithoutOverflow:
+  for rps in [1e-20, 1e-300, 1e-320]:
+    var config = defaultRateLimitConfig()
+    config.requestsPerSecond = rps
+    config.burst = 1
+    config.clock = fakeClock
+    let limiter = newRateLimiter(config)
+    doAssert limiter.take("slow", nowNs).allowed
+    let refused = limiter.take("slow", nowNs)
+    doAssert not refused.allowed
+    doAssert refused.retryAfterMs >= 1
+    doAssert refused.retryAfterMs <= 1_000_000_000
+    limiter.destroy()
+
+block destroyFreesMultiNodeShardsAndClosure:
+  proc runDestroyTest(seed: int64) =
+    let capturedPrefix = "tenant-" & $seed
+    var config = defaultRateLimitConfig()
+    config.requestsPerSecond = 10.0
+    config.burst = 2
+    config.maxKeys = 128
+    config.clock = fakeClock
+    config.keyExtractor = proc(request: Request): string {.gcsafe.} =
+      capturedPrefix & request.remoteAddress
+    let limiter = newRateLimiter(config)
+    for i in 0 ..< 128:
+      discard limiter.take("multi-" & $i, nowNs)
+    # Promote middle nodes to exercise unlink/linkFront before destroy.
+    for i in 0 ..< 64:
+      discard limiter.take("multi-" & $i, nowNs)
+    limiter.destroy()
+  runDestroyTest(nowNs)
+
 block ipv6AggregatesBySlashSixtyFour:
   var config = defaultRateLimitConfig()
   config.requestsPerSecond = 1.0
@@ -132,7 +203,9 @@ block concurrentTakesNeverOverGrant:
 
 const port = Port(8159)
 
-var limiter: RateLimiter
+var
+  limiter: RateLimiter
+  slowLimiter: RateLimiter
 
 proc handler(request: Request) =
   request.respond(200, body = "ok")
@@ -143,34 +216,57 @@ proc buildRouter(): Router =
   config.burst = 2
   config.keyExtractor = proc(request: Request): string {.gcsafe.} = "test-peer"
   limiter = newRateLimiter(config)
+
+  var slowConfig = defaultRateLimitConfig()
+  slowConfig.requestsPerSecond = 0.6 # 1 token every 1667 ms -> Retry-After: 2
+  slowConfig.burst = 1
+  slowConfig.keyExtractor = proc(request: Request): string {.gcsafe.} = "slow-peer"
+  slowConfig.clock = fakeClock
+  slowLimiter = newRateLimiter(slowConfig)
+
   var router: Router
-  router.use(limiter.middleware())
-  router.get("/limited", handler)
+  router.group("/limited", proc(g: var RouteGroup) =
+    g.use(limiter.middleware())
+    g.get("/hit", handler)
+  )
+  router.group("/slow", proc(g: var RouteGroup) =
+    g.use(slowLimiter.middleware())
+    g.get("/hit", handler)
+  )
   router
 
 let server = newServer(buildRouter())
 
 proc clientProc() {.thread.} =
   server.waitUntilReady()
-  proc ask(): string =
+  proc ask(path: string): string =
     exchange(port,
-      "GET /limited HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      "GET " & path & " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
 
-  let first = ask()
+  let first = ask("/limited/hit")
   doAssert first.contains("200"), first
   doAssert first.contains("X-RateLimit-Limit: 2"), first
   doAssert first.contains("X-RateLimit-Remaining: 1"), first
-  let second = ask()
+  let second = ask("/limited/hit")
   doAssert second.contains("200"), second
   doAssert second.contains("X-RateLimit-Remaining: 0"), second
-  let third = ask()
+  let third = ask("/limited/hit")
   doAssert third.contains("429"), third
-  doAssert third.contains("Retry-After: "), third
+  doAssert third.contains("Retry-After: 1"), third
   doAssert third.contains("X-RateLimit-Remaining: 0"), third
+
+  # Retry-After rounds up via ceil: 1667 ms becomes 2 seconds, never 1.
+  let slowFirst = ask("/slow/hit")
+  doAssert slowFirst.contains("200"), slowFirst
+  let slowSecond = ask("/slow/hit")
+  doAssert slowSecond.contains("429"), slowSecond
+  doAssert slowSecond.contains("Retry-After: 2"), slowSecond
 
   echo "test_rate_limit: PASS"
   limiter.destroy()
   limiter = nil
+  slowLimiter.destroy()
+  slowLimiter = nil
   server.close()
 
 var clientThread: Thread[void]

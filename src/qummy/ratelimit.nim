@@ -10,6 +10,11 @@ import ./common, ./server_types, ./routers, ./response_io, ./ip_limits,
   locks, math, monotimes, tables
 ], webby/httpheaders
 
+const
+  limiterShards = 32
+  noSlot = -1
+  maxRetryAfterMs = 1_000_000_000 # ~11.5 days; fits in int32 with +999 headroom
+
 type
   RateLimitKeyExtractor* = proc(request: Request): string {.gcsafe.}
   ClockProc* = proc(): int64 {.raises: [], gcsafe.}
@@ -24,27 +29,27 @@ type
     clock*: ClockProc
       ## Injectable for deterministic tests; `nil` reads the real clock.
 
-  Bucket = ref object
+  BucketNode = object
     key: string
     tokens: float64
     lastRefill: int64
-    prev, next: Bucket
+    prev, next: int
 
   Shard = object
-    buckets: Table[string, Bucket]
-    head, tail: Bucket # head = most recently used
+    buckets: Table[string, int]
+    nodes: seq[BucketNode]
+    freeSlots: seq[int]
+    head, tail: int # head = most recently used, noSlot = empty
     lock: Lock
     count: int
 
   RateLimiterObj = object
     config: RateLimitConfig
-    shards: array[64, Shard]
+    shards: array[limiterShards, Shard]
     refillPerNs: float64
     maxPerShard: int
 
   RateLimiter* = ptr RateLimiterObj
-
-const limiterShards = 64
 
 proc defaultRateLimitConfig*(): RateLimitConfig {.raises: [], gcsafe.} =
   ## 100 requests per second with a burst of 200, keeping up to 65,536 keys.
@@ -62,33 +67,38 @@ proc shardOf(key: string): int {.inline, raises: [].} =
     h = h * 31'u32 + uint32(ord(c))
   int(h mod limiterShards.uint32)
 
-proc unlink(shard: var Shard, bucket: Bucket) {.raises: [].} =
-  if bucket.prev != nil:
-    bucket.prev.next = bucket.next
+proc unlink(shard: var Shard, idx: int) {.raises: [].} =
+  let
+    prevIdx = shard.nodes[idx].prev
+    nextIdx = shard.nodes[idx].next
+  if prevIdx != noSlot:
+    shard.nodes[prevIdx].next = nextIdx
   else:
-    shard.head = bucket.next
-  if bucket.next != nil:
-    bucket.next.prev = bucket.prev
+    shard.head = nextIdx
+  if nextIdx != noSlot:
+    shard.nodes[nextIdx].prev = prevIdx
   else:
-    shard.tail = bucket.prev
-  bucket.prev = nil
-  bucket.next = nil
+    shard.tail = prevIdx
+  shard.nodes[idx].prev = noSlot
+  shard.nodes[idx].next = noSlot
 
-proc linkFront(shard: var Shard, bucket: Bucket) {.raises: [].} =
-  bucket.next = shard.head
-  bucket.prev = nil
-  if shard.head != nil:
-    shard.head.prev = bucket
-  shard.head = bucket
-  if shard.tail == nil:
-    shard.tail = bucket
+proc linkFront(shard: var Shard, idx: int) {.raises: [].} =
+  shard.nodes[idx].next = shard.head
+  shard.nodes[idx].prev = noSlot
+  if shard.head != noSlot:
+    shard.nodes[shard.head].prev = idx
+  shard.head = idx
+  if shard.tail == noSlot:
+    shard.tail = idx
 
 proc evictTail(shard: var Shard) {.raises: [].} =
   let victim = shard.tail
-  if victim == nil:
+  if victim == noSlot:
     return
   shard.unlink(victim)
-  shard.buckets.del(victim.key)
+  shard.buckets.del(shard.nodes[victim].key)
+  shard.nodes[victim].key.setLen(0)
+  shard.freeSlots.add(victim)
   dec shard.count
 
 proc newRateLimiter*(
@@ -111,15 +121,21 @@ proc newRateLimiter*(
   result.maxPerShard = max(config.maxKeys div limiterShards, 1)
   for shard in result.shards.mitems:
     initLock(shard.lock)
+    shard.head = noSlot
+    shard.tail = noSlot
 
 proc destroy*(limiter: RateLimiter) {.raises: [], gcsafe.} =
-  ## Frees every shard. Safe on `nil`.
+  ## Frees every shard and stored config closures. Safe on `nil`.
   if limiter == nil:
     return
   for shard in limiter.shards.mitems:
     deinitLock(shard.lock)
     {.gcsafe.}:
       `=destroy`(shard.buckets)
+      `=destroy`(shard.nodes)
+      `=destroy`(shard.freeSlots)
+  {.gcsafe.}:
+    `=destroy`(limiter.config)
   deallocShared(limiter)
 
 proc take*(
@@ -130,32 +146,53 @@ proc take*(
   let shard = addr limiter.shards[shardOf(key)]
   let burst = limiter.config.burst.float64
   withLock shard.lock:
-    var bucket = shard.buckets.getOrDefault(key)
-    if bucket != nil:
+    var idx = shard.buckets.getOrDefault(key, noSlot)
+    if idx != noSlot:
       # Refill by elapsed time and promote to most recently used.
-      let elapsed = max(now - bucket.lastRefill, 0'i64)
-      bucket.tokens = min(burst, bucket.tokens + elapsed.float64 * limiter.refillPerNs)
-      bucket.lastRefill = now
-      if shard.head != bucket:
-        unlink(shard[], bucket)
-        linkFront(shard[], bucket)
+      let elapsed = max(now - shard.nodes[idx].lastRefill, 0'i64)
+      shard.nodes[idx].tokens = min(
+        burst,
+        shard.nodes[idx].tokens + elapsed.float64 * limiter.refillPerNs
+      )
+      shard.nodes[idx].lastRefill = now
+      if shard.head != idx:
+        unlink(shard[], idx)
+        linkFront(shard[], idx)
     else:
-      # A new key costs one allocation and, at the bound, one eviction.
-      bucket = Bucket(key: key, tokens: burst, lastRefill: now)
-      shard.buckets[key] = bucket
-      linkFront(shard[], bucket)
-      inc shard.count
-      while shard.count > limiter.maxPerShard and shard.tail != nil and
-        shard.tail != bucket:
+      # Evict before inserting so each shard never exceeds `maxPerShard`.
+      while shard.count >= limiter.maxPerShard and shard.tail != noSlot:
         evictTail(shard[])
-    if bucket.tokens >= 1.0:
-      bucket.tokens -= 1.0
-      return (true, int(bucket.tokens), 0)
-    # Time until one token is available.
-    let missing = 1.0 - bucket.tokens
-    let waitNs =
-      if limiter.refillPerNs > 0.0: missing / limiter.refillPerNs else: 1e9
-    return (false, 0, max(int(waitNs / 1e6), 1))
+      let node = BucketNode(
+        key: key,
+        tokens: burst,
+        lastRefill: now,
+        prev: noSlot,
+        next: noSlot
+      )
+      if shard.freeSlots.len > 0:
+        idx = shard.freeSlots.pop()
+        shard.nodes[idx] = node
+      else:
+        idx = shard.nodes.len
+        shard.nodes.add(node)
+      shard.buckets[key] = idx
+      linkFront(shard[], idx)
+      inc shard.count
+    if shard.nodes[idx].tokens >= 1.0:
+      shard.nodes[idx].tokens -= 1.0
+      return (true, int(shard.nodes[idx].tokens), 0)
+    # Time until one token is available, clamped to avoid float-to-int overflow.
+    let missing = 1.0 - shard.nodes[idx].tokens
+    let waitMs =
+      if limiter.refillPerNs > 0.0:
+        let rawMs = (missing / limiter.refillPerNs) / 1e6
+        if rawMs.classify in {fcNan, fcInf} or rawMs >= maxRetryAfterMs.float64:
+          maxRetryAfterMs
+        else:
+          max(int(ceil(rawMs)), 1)
+      else:
+        maxRetryAfterMs
+    return (false, 0, waitMs)
 
 proc middleware*(limiter: RateLimiter): Middleware {.raises: [], gcsafe.} =
   ## A middleware that answers `429 Too Many Requests` with `Retry-After` when
@@ -163,7 +200,9 @@ proc middleware*(limiter: RateLimiter): Middleware {.raises: [], gcsafe.} =
   ## `X-RateLimit-Remaining` to the response.
   let
     cfg = limiter.config
-    limit = int(cfg.requestsPerSecond.ceil)
+    limit =
+      if cfg.requestsPerSecond >= 1e9: 1_000_000_000
+      else: max(int(cfg.requestsPerSecond.ceil), 1)
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     let key =
       if cfg.keyExtractor != nil: cfg.keyExtractor(request)
@@ -178,7 +217,7 @@ proc middleware*(limiter: RateLimiter): Middleware {.raises: [], gcsafe.} =
       # The rate-limit headers are on `responseHeaders`, which `respond` folds
       # into whatever headers it is given, so a 429 carries them too.
       var reject: HttpHeaders
-      reject["Retry-After"] = $(max(decision.retryAfterMs div 1000, 1))
+      reject["Retry-After"] = $(max((decision.retryAfterMs + 999) div 1000, 1))
       request.respond(429, reject)
       return
     next(request)
