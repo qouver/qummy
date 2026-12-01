@@ -174,10 +174,13 @@ jobs:
           nim c -r -d:useMalloc \
             --passC:-fsanitize=thread --passL:-fsanitize=thread \
             -o:/tmp/tsan_test_max_connections tests/test_max_connections.nim
+          nim c -r -d:useMalloc \
+            --passC:-fsanitize=thread --passL:-fsanitize=thread \
+            -o:/tmp/tsan_test_router_middleware tests/test_router_middleware.nim
 
   mutation:
     # asan proves the tree is correct. This job proves the test would notice
-    # the regression: each of the four overlapping shifts is reverted to
+    # the regression: each of the eight overlapping shifts is reverted to
     # copyMem on its own and the build must abort under AddressSanitizer.
     name: mutation (copyMem at every overlapping shift must abort)
     runs-on: ubuntu-latest
@@ -198,7 +201,7 @@ jobs:
           nimble install -y
           "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
       - name: Revert each moveMem to copyMem and require ASan to abort
-        # The script fails unless every one of the four sites prints the
+        # The script fails unless every one of the eight sites prints the
         # sanitizer's memcpy-param-overlap report; a bare non-zero exit is not
         # enough. See tests/mutation_overlappingrecv.sh.
         env:
