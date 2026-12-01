@@ -854,10 +854,9 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
               continue
 
             if not server.peerLimiter.tryAcquire(remoteAddress):
-              # Past this peer's cap. Same shape as the global rejection: one
-              # 503, then close. The slot was never acquired, so nothing is
-              # released on teardown (`dataEntry.countedInPeerTable` stays
-              # false).
+              # Release the global slot acquired above so per-peer rejections
+              # never leak `activeConnections`.
+              discard server.activeConnections.fetchSub(1, moRelaxed)
               let count = server.rejectedPerPeer.fetchAdd(1, moRelaxed) + 1
               if shouldLogRateLimited(server.lastRejectedLogAt, passNow):
                 server.log(

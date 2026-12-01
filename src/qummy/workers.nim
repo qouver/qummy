@@ -31,12 +31,16 @@ proc subtractQueuedEventBytes*(
   ## held, and `bytes` is what was counted when it was queued.
   if bytes <= 0:
     return
-  let left = server.queuedEventBytes.getOrDefault(websocket) - bytes
+  let
+    current = server.queuedEventBytes.getOrDefault(websocket)
+    subtracted = min(current, bytes)
+    left = current - subtracted
   if left > 0:
     server.queuedEventBytes[websocket] = left
   else:
     server.queuedEventBytes.del(websocket)
-  discard server.retainedEventBytes.fetchSub(bytes, moRelaxed)
+  if subtracted > 0:
+    discard server.retainedEventBytes.fetchSub(subtracted, moRelaxed)
 
 proc countDroppedEventBytes*(
   server: Server,
