@@ -43,43 +43,53 @@ class QualityGateRulesTest(unittest.TestCase):
             self.assertEqual(report.duplication_pct, 0.0)
 
     def test_file_length_baseline_and_new_ceilings(self) -> None:
+        qummy_limit = qg.BASELINE_FILE_LIMITS["src/qummy.nim"]
+        reactor_limit = qg.BASELINE_FILE_LIMITS["src/qummy/reactor.nim"]
+        routers_limit = qg.BASELINE_FILE_LIMITS["src/qummy/routers.nim"]
+        new_limit = qg.NEW_MODULE_MAX_LINES
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             # Exact ceiling values must pass.
-            _write_file(root, "src/qummy.nim", _unique_lines("q", 500))
-            _write_file(root, "src/qummy/reactor.nim", _unique_lines("r", 1173))
-            _write_file(root, "src/qummy/routers.nim", _unique_lines("rt", 900))
-            _write_file(root, "src/qummy/listener.nim", _unique_lines("l", 600))
-            _write_file(root, "src/qummy/middlewares.nim", _unique_lines("mw", 600))
+            _write_file(root, "src/qummy.nim", _unique_lines("q", qummy_limit))
+            _write_file(root, "src/qummy/reactor.nim", _unique_lines("r", reactor_limit))
+            _write_file(root, "src/qummy/routers.nim", _unique_lines("rt", routers_limit))
+            _write_file(root, "src/qummy/listener.nim", _unique_lines("l", new_limit))
+            _write_file(root, "src/qummy/middlewares.nim", _unique_lines("mw", new_limit))
 
             report = qg.run_gate(root)
             self.assertTrue(report.passed, report.violations)
 
             # One line over each ceiling must fail with matching scope.
-            _write_file(root, "src/qummy.nim", _unique_lines("q", 501))
-            _write_file(root, "src/qummy/reactor.nim", _unique_lines("r", 1174))
-            _write_file(root, "src/qummy/routers.nim", _unique_lines("rt", 901))
-            _write_file(root, "src/qummy/listener.nim", _unique_lines("l", 601))
-            _write_file(root, "src/qummy/future_mod.nim", _unique_lines("fm", 601))
+            _write_file(root, "src/qummy.nim", _unique_lines("q", qummy_limit + 1))
+            _write_file(root, "src/qummy/reactor.nim", _unique_lines("r", reactor_limit + 1))
+            _write_file(root, "src/qummy/routers.nim", _unique_lines("rt", routers_limit + 1))
+            _write_file(root, "src/qummy/listener.nim", _unique_lines("l", new_limit + 1))
+            _write_file(root, "src/qummy/future_mod.nim", _unique_lines("fm", new_limit + 1))
 
             report = qg.run_gate(root)
             self.assertFalse(report.passed)
             by_loc = {v.location: v for v in report.violations if v.rule_id == "QG-FILE-LENGTH"}
+            qummy_over = f"src/qummy.nim:{qummy_limit + 1}"
+            reactor_over = f"src/qummy/reactor.nim:{reactor_limit + 1}"
+            routers_over = f"src/qummy/routers.nim:{routers_limit + 1}"
+            listener_over = f"src/qummy/listener.nim:{new_limit + 1}"
+            future_over = f"src/qummy/future_mod.nim:{new_limit + 1}"
             self.assertEqual(
                 set(by_loc.keys()),
                 {
-                    "src/qummy.nim:501",
-                    "src/qummy/reactor.nim:1174",
-                    "src/qummy/routers.nim:901",
-                    "src/qummy/listener.nim:601",
-                    "src/qummy/future_mod.nim:601",
+                    qummy_over,
+                    reactor_over,
+                    routers_over,
+                    listener_over,
+                    future_over,
                 },
             )
-            self.assertEqual(by_loc["src/qummy.nim:501"].scope, "baseline")
-            self.assertEqual(by_loc["src/qummy/reactor.nim:1174"].scope, "baseline")
-            self.assertEqual(by_loc["src/qummy/routers.nim:901"].scope, "baseline")
-            self.assertEqual(by_loc["src/qummy/listener.nim:601"].scope, "new")
-            self.assertEqual(by_loc["src/qummy/future_mod.nim:601"].scope, "new")
+            self.assertEqual(by_loc[qummy_over].scope, "baseline")
+            self.assertEqual(by_loc[reactor_over].scope, "baseline")
+            self.assertEqual(by_loc[routers_over].scope, "baseline")
+            self.assertEqual(by_loc[listener_over].scope, "new")
+            self.assertEqual(by_loc[future_over].scope, "new")
 
     def test_duplication_breach_and_comment_exclusion(self) -> None:
         repeated_block = "\n".join(
