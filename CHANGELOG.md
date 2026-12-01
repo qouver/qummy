@@ -4,7 +4,14 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
-## Unreleased
+## 0.7.0 - 2026-12-01
+
+Minor release with zero breaking API changes: HTTP/1.1, WebSocket, compression,
+and multipart security hardening; bounded queues, deadlines, graceful shutdown
+draining, and ThreadSanitizer CI coverage; hot-path performance work (including
+O(1) static routing, multi-reactor `ioThreads`, and opt-in `inlineHandler`);
+and additive IPv6/dual-stack listeners, chunked streaming/SSE, incremental
+multipart parsing with safe temp-file spilling, and atomic metrics getters.
 
 ### Added
 
