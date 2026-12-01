@@ -6,7 +6,7 @@ when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
 import qummy/common, qummy/internal, qummy/listener, qummy/reactor,
-    qummy/response_io, qummy/server_types, qummy/workers,
+    qummy/response_io, qummy/server_types, qummy/trusted_proxy, qummy/workers,
     std/[atomics, cpuinfo, deques, locks, monotimes, nativesockets, os,
     selectors, times], webby/[httpheaders, queryparams]
 
@@ -14,6 +14,8 @@ when defined(posix) and not defined(nimdoc):
   import std/posix
 
 export Port, common, httpheaders, queryparams
+export trusted_proxy.clientIp, trusted_proxy.validateOrigin,
+  trusted_proxy.parseCidr, trusted_proxy.matchesCidr
 when defined(posix) and not defined(nimdoc):
   export unlinkUnixSocketIfOwned
 export server_types.WebSocketVersionError, server_types.BadRequestError,
@@ -295,7 +297,8 @@ proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
     writeTimeout: 30.0,
     websocketIdleTimeout: 0.0,
     shutdownDrainTimeout: 10.0,
-    fileTransferTimeout: 300.0
+    fileTransferTimeout: 300.0,
+    trustedProxies: @[]
   )
 
 proc serverConfig*(
@@ -317,7 +320,8 @@ proc serverConfig*(
   writeTimeout = 30.0,
   websocketIdleTimeout = 0.0,
   shutdownDrainTimeout = 10.0,
-  fileTransferTimeout = 300.0
+  fileTransferTimeout = 300.0,
+  trustedProxies: seq[string] = @[]
 ): ServerConfig {.raises: [], gcsafe.} =
   ## Convenience constructor for `ServerConfig` allowing callers to override
   ## only the fields they need while keeping production defaults for the rest.
@@ -340,7 +344,8 @@ proc serverConfig*(
     writeTimeout: writeTimeout,
     websocketIdleTimeout: websocketIdleTimeout,
     shutdownDrainTimeout: shutdownDrainTimeout,
-    fileTransferTimeout: fileTransferTimeout
+    fileTransferTimeout: fileTransferTimeout,
+    trustedProxies: trustedProxies
   )
 
 proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsafe.} =
@@ -384,6 +389,16 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
   validateTimeout("websocketIdleTimeout", config.websocketIdleTimeout)
   validateTimeout("shutdownDrainTimeout", config.shutdownDrainTimeout)
   validateTimeout("fileTransferTimeout", config.fileTransferTimeout)
+  for proxy in config.trustedProxies:
+    if proxy.len == 0:
+      raise newException(QummyError, "trustedProxies entries must not be empty")
+    if proxy != "unix":
+      try:
+        discard parseCidr(proxy)
+      except ValueError:
+        raise newException(
+          QummyError, "Invalid trustedProxies CIDR: " & proxy
+        )
 
 proc newServer*(
   handler: RequestHandler,
@@ -446,6 +461,14 @@ proc newServer*(
   result.websocketIdleTimeout = config.websocketIdleTimeout
   result.shutdownDrainTimeout = config.shutdownDrainTimeout
   result.fileTransferTimeout = config.fileTransferTimeout
+  for proxy in config.trustedProxies:
+    if proxy == "unix":
+      result.trustUnixPeer = true
+    else:
+      try:
+        result.trustedCidrs.add parseCidr(proxy)
+      except ValueError:
+        discard # Already rejected by validate()
 
   result.workerThreads.setLen(workerThreads)
   result.reactors.setLen(ioThreadCount)

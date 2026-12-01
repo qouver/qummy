@@ -1,0 +1,145 @@
+## SEC-1/4/5: trusted-proxy resolution and WebSocket `Origin` validation.
+## The fail-closed rules carry the weight: a malformed entry in
+## `X-Forwarded-For` must not fall back to trusting an attacker-authored value.
+
+import qummy, qummy/trusted_proxy, ./raw_tcp
+import std/[strutils]
+
+block parseAndMatchIpv4:
+  let cidrs = @[parseCidr("10.0.0.0/8"), parseCidr("192.168.1.0/24")]
+  doAssert matchesCidr("10.1.2.3", cidrs)
+  doAssert matchesCidr("192.168.1.255", cidrs)
+  doAssert not matchesCidr("192.168.2.1", cidrs)
+  doAssert not matchesCidr("11.0.0.1", cidrs)
+  doAssert not matchesCidr("not-an-ip", cidrs)
+  # A bare address is a single host.
+  doAssert matchesCidr("127.0.0.1", @[parseCidr("127.0.0.1")])
+  doAssert not matchesCidr("127.0.0.2", @[parseCidr("127.0.0.1")])
+  # /0 matches everything of its family.
+  doAssert matchesCidr("8.8.8.8", @[parseCidr("0.0.0.0/0")])
+
+block parseAndMatchIpv6:
+  let cidrs = @[parseCidr("::1/128"), parseCidr("2001:db8::/32")]
+  doAssert matchesCidr("::1", cidrs)
+  doAssert matchesCidr("2001:db8:1234::1", cidrs)
+  doAssert not matchesCidr("2001:db9::1", cidrs)
+  doAssert not matchesCidr("::2", cidrs)
+  # A full-form and a compressed-form address are the same address.
+  doAssert matchesCidr("2001:0db8:0000:0000:0000:0000:0000:0001", cidrs)
+  # IPv4-mapped IPv6 is matched against IPv4 blocks.
+  doAssert matchesCidr("::ffff:10.1.2.3", @[parseCidr("10.0.0.0/8")])
+
+block malformedCidrRaises:
+  for bad in ["", "10.0.0.0/33", "::1/129", "abc", "10.0.0.1/abc", "1.2.3"]:
+    var raised = false
+    try:
+      discard parseCidr(bad)
+    except ValueError:
+      raised = true
+    doAssert raised, "expected ValueError for " & repr(bad)
+
+block untrustedPeerCannotSpoof:
+  var headers: HttpHeaders
+  headers["X-Forwarded-For"] = "1.2.3.4"
+  doAssert resolveClientIp(
+    "203.0.113.9", headers, @[parseCidr("10.0.0.0/8")]
+  ) == "203.0.113.9"
+
+block trustedProxyPeelsRightToLeft:
+  var headers: HttpHeaders
+  headers["X-Forwarded-For"] = "1.2.3.4, 10.0.0.7"
+  # The rightmost entry is the peer nearest us, still inside the trusted block,
+  # so the walk continues and returns the first untrusted address.
+  doAssert resolveClientIp(
+    "10.0.0.5", headers, @[parseCidr("10.0.0.0/8")]
+  ) == "1.2.3.4"
+
+block spoofedPrefixIsNotTrusted:
+  var headers: HttpHeaders
+  # An attacker prepared "9.9.9.9" on the left; the proxy appended real peer.
+  headers["X-Forwarded-For"] = "9.9.9.9, 1.2.3.4"
+  doAssert resolveClientIp(
+    "10.0.0.5", headers, @[parseCidr("10.0.0.0/8")]
+  ) == "1.2.3.4"
+
+block malformedEntryFailsClosed:
+  let trusted = @[parseCidr("10.0.0.0/8")]
+  for bad in ["1.2.3.4, , 10.0.0.7", "1.2.3.4, garbage", "1.2.3.4,,10.0.0.7",
+              "1.2.3.4, 999.1.1.1"]:
+    var headers: HttpHeaders
+    headers["X-Forwarded-For"] = bad
+    doAssert resolveClientIp("10.0.0.5", headers, trusted) == "10.0.0.5",
+      "chain " & repr(bad) & " must fail closed"
+
+block unixPeerTrustIsExplicit:
+  var headers: HttpHeaders
+  headers["X-Forwarded-For"] = "1.2.3.4"
+  let trusted = @[parseCidr("10.0.0.0/8")]
+  doAssert resolveClientIp(
+    "unix", headers, trusted, trustUnixPeer = false
+  ) == "unix"
+  doAssert resolveClientIp(
+    "unix", headers, trusted, trustUnixPeer = true
+  ) == "1.2.3.4"
+
+const port = Port(8149)
+
+proc handler(request: Request) =
+  case request.uri:
+  of "/ip":
+    request.respond(200, body = request.clientIp() & "|" & request.remoteAddress)
+  of "/ws":
+    if validateOrigin(request, ["https://app.test"]):
+      let websocket = request.upgradeToWebSocket()
+      websocket.send("accepted")
+    else:
+      request.respond(403)
+  else:
+    request.respond(404)
+
+let server = newServer(
+  handler,
+  config = serverConfig(trustedProxies = @["10.0.0.0/8", "::1/128"])
+)
+
+block invalidTrustedProxyIsRejectedAtStartup:
+  var raised = false
+  try:
+    discard newServer(handler, config = serverConfig(trustedProxies = @["nonsense"]))
+  except QummyError:
+    raised = true
+  doAssert raised, "an invalid CIDR must fail at newServer"
+
+proc clientProc() {.thread.} =
+  server.waitUntilReady()
+
+  block endToEndClientIp:
+    # 127.0.0.1 is not in the trusted list, so the header is ignored.
+    let untrusted = exchange(port,
+      "GET /ip HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "X-Forwarded-For: 8.8.8.8\r\n\r\n")
+    doAssert bodyOf(untrusted) == "127.0.0.1|127.0.0.1", untrusted
+
+  block validateOriginExactMatchOnly:
+    let exact = exchange(port,
+      "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "Origin: https://app.test\r\n" &
+      "Connection: Upgrade\r\nUpgrade: websocket\r\n" &
+      "Sec-WebSocket-Version: 13\r\n" &
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    doAssert exact.contains("101"), exact
+    let prefixSpoof = exchange(port,
+      "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "Origin: https://app.test.evil.example\r\n\r\n")
+    doAssert prefixSpoof.contains("403"), prefixSpoof
+    let missing = exchange(port,
+      "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    doAssert missing.contains("403"), missing
+
+  echo "test_trusted_proxy: PASS"
+  server.close()
+
+var clientThread: Thread[void]
+createThread(clientThread, clientProc)
+server.serve(port)
+joinThread(clientThread)

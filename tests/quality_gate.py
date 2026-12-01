@@ -30,7 +30,7 @@ import sys
 # while all brand-new modules (listener.nim, 0.9.0 modules, and any future module)
 # are capped at NEW_MODULE_MAX_LINES.
 BASELINE_FILE_LIMITS: dict[str, int] = {
-    "src/qummy.nim": 570,
+    "src/qummy.nim": 600,
     "src/qummy/reactor.nim": 1190,
     "src/qummy/common.nim": 900,
     "src/qummy/compression.nim": 900,

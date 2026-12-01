@@ -91,6 +91,8 @@ type
     responseHeaders*: HttpHeaders ## Headers merged into the response on `respond`/`startStream`.
     cookiesParsed*: bool ## Per-request cookie parse cache, reset with the pool slot.
     parsedCookies*: seq[(string, string)] ## Cached result of `cookies()`.
+    clientIpCached*: bool ## Per-request `clientIp()` cache, reset with the pool slot.
+    cachedClientIp*: string ## Cached result of `clientIp()`.
     remoteAddress*: string ## Network address of the request sender.
     locals*: RequestLocals ## Per-request key-value storage reset on pool reuse.
     responseStatus*: int ## HTTP status code written for this request (0 if none yet).
@@ -138,6 +140,12 @@ type
   MessageKind* = enum
     TextMessage, BinaryMessage, Ping, Pong
 
+  CidrBlock* = object
+    ## One `trustedProxies` entry, parsed from `10.0.0.0/8` or `::1/128`.
+    isIpv6*: bool
+    v4Net*, v4Mask*: uint32
+    v6Net*, v6Mask*: array[16, uint8]
+
   ServerConfig* = object
     ## Configuration options for `newServer`. Construct via
     ## `defaultServerConfig()` or `serverConfig(...)` and validate via
@@ -161,6 +169,8 @@ type
     websocketIdleTimeout*: float64
     shutdownDrainTimeout*: float64
     fileTransferTimeout*: float64
+    trustedProxies*: seq[string]
+      ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
 
   CloseReason* = enum
     ## Why the select loop closed a client connection. Diagnostic counters only:
@@ -273,13 +283,17 @@ type
     headerTimeout*, bodyTimeout*, idleTimeout*, writeTimeout*: float64 # Seconds
     websocketIdleTimeout*: float64 # Seconds
     shutdownDrainTimeout*: float64 # Seconds
-    fileTransferTimeout*: float64 # Seconds, total deadline for one file body
+    fileTransferTimeout*: float64
+    trustedProxies*: seq[string]
+      ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read. # Seconds, total deadline for one file body
     closeReasonsPrinted*: bool
     unixSocketPath*: string # Empty unless `serveUnix` bound this server
     unixSocketDev*: Dev
     unixSocketIno*: Ino
     unixSocketOwned*: bool
     unixListener*: bool # Accepts on AF_UNIX: no TCP options, peer is "unix"
+    trustedCidrs*: seq[CidrBlock]
+    trustUnixPeer*: bool
     reactors*: seq[Reactor]
     reactorThreads*: seq[Thread[Reactor]]
     reactorThreadsStarted*: int
