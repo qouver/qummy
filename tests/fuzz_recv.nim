@@ -3,6 +3,7 @@ when not defined(qummyNoWorkers):
 
 include qummy
 import std/random
+from std/strutils import toLowerAscii
 
 randomize()
 

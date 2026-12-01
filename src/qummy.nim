@@ -5,13 +5,14 @@ when not defined(nimdoc):
 when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
-import qummy/common, qummy/internal, std/atomics, std/base64,
+import qummy/common, qummy/compression, qummy/http_parse, qummy/internal,
+    qummy/ws_frames, std/atomics, std/base64,
     std/cpuinfo, std/deques, std/hashes, std/monotimes, std/nativesockets,
     std/os, std/selectors, std/sets, crunchy,
     std/tables, std/times, webby/httpheaders, webby/queryparams, webby/urls,
-    zippy, std/options
+    std/options
 
-from std/strutils import find, cmpIgnoreCase, toLowerAscii
+from std/strutils import find, cmpIgnoreCase
 
 type
   WebSocketVersionError* = object of QummyError
@@ -55,12 +56,6 @@ import std/locks
 export Port, common, httpheaders, queryparams
 
 const
-  whitespace = {' ', '\t'}
-  # RFC 9110 5.6.2: tchar is everything a field-name may be built from
-  tchar = {
-    'a'..'z', 'A'..'Z', '0'..'9', '!', '#', '$', '%', '&', '\'', '*', '+',
-    '-', '.', '^', '_', '`', '|', '~'
-  }
   listenBacklogLen =
     when defined(posix): 4096'i32
     else: min(SOMAXCONN.int32, 4096'i32)
@@ -643,37 +638,6 @@ proc printCloseReasons(server: Server) {.raises: [].} =
   except Exception:
     discard # stderr is gone; there is nowhere left to report to
 
-proc findHeaderEnd(s: string, last: int): int {.inline, raises: [].} =
-  ## Equivalent to `s.find("\r\n\r\n", 0, last)` without strutils's 256-byte
-  ## Boyer-Moore table setup per call.
-  if last < 3:
-    return -1
-  var pos = 0
-  let limit = last - 3
-  while pos <= limit:
-    let cr = s.find('\r', pos, limit)
-    if cr < 0:
-      return -1
-    if s[cr + 1] == '\n' and s[cr + 2] == '\r' and s[cr + 3] == '\n':
-      return cr
-    pos = cr + 1
-  -1
-
-proc findCrLf(s: string, start, last: int): int {.inline, raises: [].} =
-  ## Equivalent to `s.find("\r\n", start, last)` without Boyer-Moore table setup.
-  let limit = last - 1
-  if limit < start:
-    return -1
-  var pos = start
-  while pos <= limit:
-    let cr = s.find('\r', pos, limit)
-    if cr < 0:
-      return -1
-    if s[cr + 1] == '\n':
-      return cr
-    pos = cr + 1
-  -1
-
 proc loopNow(reactor: Reactor): int64 {.inline, raises: [], gcsafe.} =
   if reactor != nil and reactor.passNow != 0:
     reactor.passNow
@@ -694,238 +658,6 @@ proc releaseRecvBuf(reactor: Reactor, dataEntry: DataEntry) {.inline, raises: []
       reactor.recvBufPool.add(move dataEntry.recvBuf)
     else:
       dataEntry.recvBuf = ""
-
-proc valueContainsToken(v, token: string): bool {.inline, raises: [].} =
-  var first = 0
-  while first < v.len:
-    var comma = v.find(',', start = first)
-    if comma == -1:
-      comma = v.len
-    var len = comma - first
-    while len > 0 and v[first] in whitespace:
-      inc first
-      dec len
-    while len > 0 and v[first + len - 1] in whitespace:
-      dec len
-    if len > 0 and len == token.len:
-      var matches = true
-      for i in 0 ..< len:
-        if ord(toLowerAscii(v[first + i])) != ord(toLowerAscii(token[i])):
-          matches = false
-          break
-      if matches:
-        return true
-    first = comma + 1
-
-proc headerContainsToken(headers: var HttpHeaders, key, token: string): bool =
-  # If a header looks like `Accept-Encoding: gzip,deflate` then we may want to
-  # check if the value contains a specific token (in this case gzip or deflate)
-  # This proc does a case-insensitive check while avoiding allocations
-  for (k, v) in headers:
-    if cmpIgnoreCase(k, key) == 0:
-      if valueContainsToken(v, token):
-        return true
-
-type CompressionEncoding = enum
-  ceNone, ceGzip, ceDeflate
-
-proc eqIgnoreCaseSlice(
-  s: string,
-  start, len: int,
-  lit: static string
-): bool {.inline, raises: [].} =
-  if len != lit.len:
-    return false
-  for i in 0 ..< lit.len:
-    if toLowerAscii(s[start + i]) != lit[i]:
-      return false
-  true
-
-proc parseQValue(v: string, start, stop: int): int {.raises: [].} =
-  ## Parses an RFC 9110 qvalue into 0..1000, or -1 if malformed.
-  var
-    a = start
-    b = stop
-  while a < b and v[a] in whitespace: inc a
-  while b > a and v[b - 1] in whitespace: dec b
-  let n = b - a
-  if n == 0:
-    return -1
-  if v[a] == '1':
-    if n == 1:
-      return 1000
-    if v[a + 1] != '.' or n > 5:
-      return -1
-    for i in a + 2 ..< b:
-      if v[i] != '0':
-        return -1
-    return 1000
-  elif v[a] == '0':
-    if n == 1:
-      return 0
-    if v[a + 1] != '.' or n > 5:
-      return -1
-    var
-      q = 0
-      mult = 100
-    for i in a + 2 ..< b:
-      if v[i] notin {'0'..'9'}:
-        return -1
-      q += (ord(v[i]) - ord('0')) * mult
-      mult = mult div 10
-    return q
-  else:
-    return -1
-
-proc negotiateEncoding(headers: HttpHeaders): CompressionEncoding {.raises: [].} =
-  ## RFC 9110 12.5.3 Accept-Encoding negotiation with q-values and `*`.
-  var
-    gzipQ = -1
-    deflateQ = -1
-    starQ = -1
-  for (k, v) in headers:
-    if cmpIgnoreCase(k, "Accept-Encoding") != 0:
-      continue
-    var first = 0
-    while first < v.len:
-      var comma = v.find(',', start = first)
-      if comma == -1:
-        comma = v.len
-      if comma > first:
-        let semi = v.find(';', start = first, last = comma - 1)
-        let codingEnd = if semi == -1: comma else: semi
-        var
-          cStart = first
-          cEnd = codingEnd
-        while cStart < cEnd and v[cStart] in whitespace: inc cStart
-        while cEnd > cStart and v[cEnd - 1] in whitespace: dec cEnd
-        let cLen = cEnd - cStart
-        if cLen > 0:
-          var q = 1000
-          var valid = true
-          if semi != -1:
-            var pStart = semi + 1
-            while pStart < comma:
-              var nextSemi = v.find(';', start = pStart, last = comma - 1)
-              if nextSemi == -1:
-                nextSemi = comma
-              if nextSemi > pStart:
-                let eq = v.find('=', start = pStart, last = nextSemi - 1)
-                if eq != -1:
-                  var
-                    pnStart = pStart
-                    pnEnd = eq
-                  while pnStart < pnEnd and v[pnStart] in whitespace: inc pnStart
-                  while pnEnd > pnStart and v[pnEnd - 1] in whitespace: dec pnEnd
-                  if eqIgnoreCaseSlice(v, pnStart, pnEnd - pnStart, "q"):
-                    q = parseQValue(v, eq + 1, nextSemi)
-                    if q < 0:
-                      valid = false
-                      break
-              pStart = nextSemi + 1
-          if not valid:
-            q = 0
-          if eqIgnoreCaseSlice(v, cStart, cLen, "gzip"):
-            if q == 0:
-              gzipQ = 0
-            elif gzipQ != 0 and q > gzipQ:
-              gzipQ = q
-          elif eqIgnoreCaseSlice(v, cStart, cLen, "deflate"):
-            if q == 0:
-              deflateQ = 0
-            elif deflateQ != 0 and q > deflateQ:
-              deflateQ = q
-          elif cLen == 1 and v[cStart] == '*':
-            if q == 0:
-              starQ = 0
-            elif starQ != 0 and q > starQ:
-              starQ = q
-      first = comma + 1
-  let
-    effGzip = if gzipQ >= 0: gzipQ elif starQ >= 0: starQ else: 0
-    effDeflate = if deflateQ >= 0: deflateQ elif starQ >= 0: starQ else: 0
-  if effGzip <= 0 and effDeflate <= 0:
-    return ceNone
-  if effGzip >= effDeflate:
-    return ceGzip
-  ceDeflate
-
-proc isAlreadyCompressedContentType(v: string): bool {.raises: [].} =
-  ## True for media types that are already compressed on the wire and should
-  ## not waste CPU or expand under gzip/deflate.
-  var stop = v.find(';')
-  if stop == -1:
-    stop = v.len
-  var start = 0
-  while start < stop and v[start] in whitespace: inc start
-  while stop > start and v[stop - 1] in whitespace: dec stop
-  if stop <= start:
-    return false
-  let slash = v.find('/', start = start, last = stop - 1)
-  if slash == -1:
-    return false
-  let
-    typeLen = slash - start
-    subStart = slash + 1
-    subLen = stop - subStart
-  if eqIgnoreCaseSlice(v, start, typeLen, "image"):
-    return not eqIgnoreCaseSlice(v, subStart, subLen, "svg+xml")
-  if eqIgnoreCaseSlice(v, start, typeLen, "video") or
-    eqIgnoreCaseSlice(v, start, typeLen, "audio"):
-    return true
-  if eqIgnoreCaseSlice(v, start, typeLen, "application"):
-    return eqIgnoreCaseSlice(v, subStart, subLen, "zip") or
-      eqIgnoreCaseSlice(v, subStart, subLen, "gzip") or
-      eqIgnoreCaseSlice(v, subStart, subLen, "zstd") or
-      eqIgnoreCaseSlice(v, subStart, subLen, "br")
-  if eqIgnoreCaseSlice(v, start, typeLen, "font"):
-    return eqIgnoreCaseSlice(v, subStart, subLen, "woff2")
-  false
-
-proc ensureVaryAcceptEncoding(headers: var HttpHeaders) {.raises: [].} =
-  ## RFC 9110 12.5.5: caches must key compressed variants on Accept-Encoding.
-  var firstVaryIdx = -1
-  for i, (k, v) in headers:
-    if cmpIgnoreCase(k, "Vary") == 0:
-      if valueContainsToken(v, "*") or valueContainsToken(v, "Accept-Encoding"):
-        return
-      if firstVaryIdx == -1:
-        firstVaryIdx = i
-  if firstVaryIdx == -1:
-    headers.add(("Vary", "Accept-Encoding"))
-  elif headers.toBase[firstVaryIdx][1].len == 0:
-    headers.toBase[firstVaryIdx][1] = "Accept-Encoding"
-  else:
-    headers.toBase[firstVaryIdx][1].add(", Accept-Encoding")
-
-proc transferEncodingIsChunkedOnly(value: string): bool =
-  ## True only for a Transfer-Encoding value whose coding list is exactly
-  ## `chunked`. Qummy decodes no other transfer coding, so a list that names one
-  ## (including `gzip, chunked`) cannot be framed and must not be read as
-  ## identity framing. See RFC 9112 6.1.
-  var
-    first = 0
-    codings = 0
-  while first < value.len:
-    var comma = value.find(',', start = first)
-    if comma == -1:
-      comma = value.len
-    var
-      start = first
-      len = comma - start
-    while len > 0 and value[start] in whitespace:
-      inc start
-      dec len
-    while len > 0 and value[start + len - 1] in whitespace:
-      dec len
-    if len != 7:
-      return false # Not `chunked`, or empty because of a stray comma
-    for i in 0 ..< len:
-      if toLowerAscii(value[start + i]) != "chunked"[i]:
-        return false
-    inc codings
-    first = comma + 1
-  result = codings == 1
 
 proc registerHandle2(
   selector: Selector[DataEntry],
@@ -967,6 +699,14 @@ proc readableEvents(reactor: Reactor, dataEntry: DataEntry): set[Event] {.inline
   ## nothing at all, so Read goes too and no new request is dispatched. Both
   ## cases are decided here, at each of the places that queue a write.
   if reactor.draining or dataEntry.readClosed: {} else: {Read}
+
+proc hasSelectEvent(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
+  ## Under `nim doc`, `std/selectors.SelectEvent` is a dummy `object` rather
+  ## than a pointer/ref, so direct `!= nil` fails doc generation.
+  when defined(nimdoc):
+    true
+  else:
+    ev != nil
 
 proc trigger(
   server: Server,
@@ -1189,65 +929,6 @@ proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
   ## connection closes when they cannot be written within `webSocketCloseDeadline`.
   discard websocket.enqueueClose(0)
 
-var
-  cachedDateSec {.threadvar.}: int64
-  cachedDateStr {.threadvar.}: string
-
-proc httpDate(): string {.raises: [], gcsafe.} =
-  ## The IMF-fixdate of RFC 9110 5.6.7, for the Date response header.
-  ## Cached once per second per thread to avoid per-request timezone lookups
-  ## and string allocations without cross-thread synchronization.
-  const
-    weekDays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-    months = [
-      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-    ]
-  let sec = getTime().toUnix()
-  if cachedDateStr.len == 0 or cachedDateSec != sec:
-    let
-      dt = fromUnix(sec).utc
-      wd = weekDays[(ord(dt.weekday) + 1) mod 7]
-      mo = months[ord(dt.month) - 1]
-      yr = dt.year
-      day = dt.monthday
-      hr = dt.hour
-      mi = dt.minute
-      sc = dt.second
-    var buf = newString(29)
-    buf[0] = wd[0]
-    buf[1] = wd[1]
-    buf[2] = wd[2]
-    buf[3] = ','
-    buf[4] = ' '
-    buf[5] = chr(ord('0') + day div 10)
-    buf[6] = chr(ord('0') + day mod 10)
-    buf[7] = ' '
-    buf[8] = mo[0]
-    buf[9] = mo[1]
-    buf[10] = mo[2]
-    buf[11] = ' '
-    buf[12] = chr(ord('0') + (yr div 1000) mod 10)
-    buf[13] = chr(ord('0') + (yr div 100) mod 10)
-    buf[14] = chr(ord('0') + (yr div 10) mod 10)
-    buf[15] = chr(ord('0') + yr mod 10)
-    buf[16] = ' '
-    buf[17] = chr(ord('0') + hr div 10)
-    buf[18] = chr(ord('0') + hr mod 10)
-    buf[19] = ':'
-    buf[20] = chr(ord('0') + mi div 10)
-    buf[21] = chr(ord('0') + mi mod 10)
-    buf[22] = ':'
-    buf[23] = chr(ord('0') + sc div 10)
-    buf[24] = chr(ord('0') + sc mod 10)
-    buf[25] = ' '
-    buf[26] = 'G'
-    buf[27] = 'M'
-    buf[28] = 'T'
-    cachedDateSec = sec
-    cachedDateStr = move buf
-  result = cachedDateStr
-
 proc deliverResponse(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -1336,32 +1017,18 @@ proc respond*(
   if body.len > responseCompressionThreshold and
     not hasContentEncoding and not hasContentLength and
     not skipCompressionByType:
-    case negotiateEncoding(request.headers):
-    of ceGzip:
+    let encoding = negotiateEncoding(request.headers)
+    if encoding != ceNone:
       try:
-        body = compress(body.cstring, body.len, BestSpeed, dfGzip)
-        headers["Content-Encoding"] = "gzip"
+        body = compressBody(body, encoding)
+        headers["Content-Encoding"] =
+          if encoding == ceGzip: "gzip" else: "deflate"
         headers.ensureVaryAcceptEncoding()
       except CatchableError as e:
-        # This should never happen since exceptions are only thrown if
-        # the data format is invalid or the level is invalid
         request.server.log(
           DebugLevel,
-          "Unexpected gzip error: " & e.msg
+          "Unexpected compression error: " & e.msg
         )
-    of ceDeflate:
-      try:
-        body = compress(body.cstring, body.len, BestSpeed, dfDeflate)
-        headers["Content-Encoding"] = "deflate"
-        headers.ensureVaryAcceptEncoding()
-      except CatchableError as e:
-        # See gzip
-        request.server.log(
-          DebugLevel,
-          "Unexpected deflate error: " & e.msg
-        )
-    of ceNone:
-      discard
 
   # This is usually not set by the caller, however it needs to be for HEAD
   # responses where there is a Content-Length but no body
@@ -1558,135 +1225,6 @@ proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   if not stream.isHead:
     encoded.buffer1 = "0\r\n\r\n"
   stream.dispatchStreamBuffer(move encoded)
-
-const hostChars = {
-  'a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~', '!', '$', '&', '\'',
-  '(', ')', '*', '+', ',', ';', '=', '%'
-}
-
-proc validIpv4Suffix(v: string, start, stop: int): bool {.raises: [].} =
-  var
-    i = start
-    octets = 0
-  while i < stop:
-    if octets >= 4:
-      return false
-    let octetStart = i
-    var val = 0
-    while i < stop and v[i] in {'0'..'9'}:
-      val = val * 10 + (ord(v[i]) - ord('0'))
-      if val > 255:
-        return false
-      inc i
-    let digits = i - octetStart
-    if digits == 0 or digits > 3 or (digits > 1 and v[octetStart] == '0'):
-      return false
-    inc octets
-    if i < stop:
-      if v[i] != '.' or i + 1 == stop:
-        return false
-      inc i
-  octets == 4
-
-proc validIpv6Literal(v: string, start, stop: int): bool {.raises: [].} =
-  if stop - start < 2:
-    return false
-  var
-    i = start
-    groups = 0
-    compressed = false
-    hasColon = false
-  if v[i] == ':':
-    if i + 1 >= stop or v[i + 1] != ':':
-      return false
-    compressed = true
-    hasColon = true
-    i += 2
-    if i == stop:
-      return true
-  while i < stop:
-    let segStart = i
-    var
-      hexLen = 0
-      hasDot = false
-    while i < stop and v[i] != ':':
-      if v[i] == '.':
-        hasDot = true
-        break
-      if v[i] notin {'0'..'9', 'a'..'f', 'A'..'F'}:
-        return false
-      inc hexLen
-      inc i
-    if hasDot:
-      if not validIpv4Suffix(v, segStart, stop):
-        return false
-      groups += 2
-      i = stop
-      break
-    if hexLen == 0 or hexLen > 4:
-      return false
-    inc groups
-    if i == stop:
-      break
-    hasColon = true
-    inc i
-    if i == stop:
-      return false
-    if v[i] == ':':
-      if compressed:
-        return false
-      compressed = true
-      inc i
-      if i == stop:
-        break
-      if v[i] == ':':
-        return false
-  if not hasColon:
-    return false
-  if compressed: groups < 8 else: groups == 8
-
-proc validHost(v: string): bool {.raises: [].} =
-  ## RFC 3986 3.2.2: uri-host is a reg-name, an IPv4address or an IP-literal,
-  ## followed by an optional `:port`. The comma is a legal sub-delim inside a
-  ## reg-name; a space is not, which is why `Host: a, b` is two values and
-  ## `Host: a,b` is one host.
-  if v.len == 0:
-    return false
-  var hostEnd = v.len
-  if v[0] == '[': # IP-literal
-    let closing = find(v, ']')
-    if closing < 0 or not validIpv6Literal(v, 1, closing):
-      return false
-    hostEnd = closing + 1
-  else:
-    var colon = -1
-    for i in 0 ..< v.len:
-      if v[i] == ':':
-        if colon >= 0:
-          return false # A reg-name carries no colon, and a port comes once
-        colon = i
-      elif v[i] notin hostChars:
-        return false
-    if colon == 0:
-      return false # Empty host
-    if colon > 0:
-      hostEnd = colon
-  if hostEnd < v.len: # `:port`, 1..5 DIGIT in 0..65535
-    if v[hostEnd] != ':':
-      return false
-    let
-      portStart = hostEnd + 1
-      portLen = v.len - portStart
-    if portLen == 0 or portLen > 5:
-      return false
-    var port = 0
-    for i in portStart ..< v.len:
-      if v[i] notin {'0'..'9'}:
-        return false
-      port = port * 10 + (ord(v[i]) - ord('0'))
-    if port > 65535:
-      return false
-  true
 
 proc rejectHttp(
   reactor: Reactor,
@@ -2193,12 +1731,6 @@ proc noteCloseQueued(
   if not dataEntry.closeDanceCounted:
     dataEntry.closeDanceCounted = true
     inc reactor.closeDancesPending
-
-proc validCloseCode(code: int): bool {.inline, raises: [].} =
-  ## RFC 6455 7.4.1: status codes valid on the wire.
-  (code >= 1000 and code <= 1003) or
-    (code >= 1007 and code <= 1014) or
-    (code >= 3000 and code <= 4999)
 
 proc sendCloseFrame(
   reactor: Reactor,
@@ -3668,22 +3200,22 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
         deinitLock(r.responseQueueLock)
         deinitLock(r.sendQueueLock)
         deinitLock(r.incomingLock)
-      if r.responseQueued != nil:
+      if hasSelectEvent(r.responseQueued):
         try:
           r.responseQueued.close()
         except Exception:
           discard
-      if r.sendQueued != nil:
+      if hasSelectEvent(r.sendQueued):
         try:
           r.sendQueued.close()
         except Exception:
           discard
-      if r.shutdown != nil:
+      if hasSelectEvent(r.shutdown):
         try:
           r.shutdown.close()
         except Exception:
           discard
-      if r.incomingEvent != nil:
+      if hasSelectEvent(r.incomingEvent):
         try:
           r.incomingEvent.close()
         except Exception:
@@ -3999,14 +3531,14 @@ proc loopForever(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gc
     if selectTimeout != 0:
       if reactor.responseQueueNonEmpty.load(moAcquire) or
         reactor.sendQueueNonEmpty.load(moAcquire) or
-        (reactor.incomingEvent != nil and
+        (hasSelectEvent(reactor.incomingEvent) and
           reactor.incomingQueueNonEmpty.load(moAcquire)):
         selectTimeout = 0
       else:
         reactor.ioInSelect.store(true, moSequentiallyConsistent)
         if reactor.responseQueueNonEmpty.load(moSequentiallyConsistent) or
           reactor.sendQueueNonEmpty.load(moSequentiallyConsistent) or
-          (reactor.incomingEvent != nil and
+          (hasSelectEvent(reactor.incomingEvent) and
             reactor.incomingQueueNonEmpty.load(moSequentiallyConsistent)):
           reactor.ioInSelect.store(false, moSequentiallyConsistent)
           selectTimeout = 0
@@ -4033,12 +3565,12 @@ proc loopForever(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gc
           sendQueuedTriggered = true
         elif eventDataEntry.event == reactor.shutdown:
           shutdownTriggered = true
-        elif reactor.incomingEvent != nil and
+        elif hasSelectEvent(reactor.incomingEvent) and
           eventDataEntry.event == reactor.incomingEvent:
           incomingTriggered = true
 
     if incomingTriggered or
-      (reactor.incomingEvent != nil and
+      (hasSelectEvent(reactor.incomingEvent) and
         reactor.incomingQueueNonEmpty.load(moAcquire)):
       withLock reactor.incomingLock:
         if incomingTriggered:
@@ -4460,7 +3992,7 @@ proc reactorProc(reactor: Reactor) {.thread, raises: [].} =
     server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
     server.reactorFailed.store(true, moRelease)
     for r in server.reactors:
-      if r != nil and r.shutdown != nil:
+      if r != nil and hasSelectEvent(r.shutdown):
         server.trigger(r.shutdown)
 
 proc listenerBindTarget(
@@ -4551,7 +4083,7 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
         state, ssClosing.uint8, moAcquireRelease, moAcquire
       ):
         for r in server.reactors:
-          if r != nil and r.shutdown != nil:
+          if r != nil and hasSelectEvent(r.shutdown):
             server.trigger(r.shutdown)
         server.closeSignalingDone.store(true, moRelease)
         return
