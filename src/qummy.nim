@@ -255,8 +255,10 @@ type
     taskQueueLock: Lock
     taskQueueCond: Cond
     taskQueue: Deque[WorkerTask]
+    waitingWorkers: int
     requestPool: array[requestPoolCap, Request]
     requestPoolLen: int
+    ioRequestPool: seq[Request] # IO-thread-local batch cache refilled from requestPool
     responseQueue: Deque[OutgoingBuffer]
     responseQueueLock: Lock
     sendQueue: Deque[OutgoingBuffer]
@@ -373,6 +375,7 @@ type
       readClosed: bool
       sendsWaitingForUpgrade: seq[OutgoingBuffer]
       requestCounter: int # Incoming request incs, outgoing response decs
+      armedEvents: set[Event] # Current selector event mask registered for this socket
       lastActivityAt: int64 # Monotonic ticks of the last recv or send
       phaseStartedAt: int64 # Monotonic ticks when current header or body phase started
 
@@ -544,6 +547,37 @@ proc printCloseReasons(server: Server) {.raises: [].} =
       )
   except Exception:
     discard # stderr is gone; there is nowhere left to report to
+
+proc findHeaderEnd(s: string, last: int): int {.inline, raises: [].} =
+  ## Equivalent to `s.find("\r\n\r\n", 0, last)` without strutils's 256-byte
+  ## Boyer-Moore table setup per call.
+  if last < 3:
+    return -1
+  var pos = 0
+  let limit = last - 3
+  while pos <= limit:
+    let cr = s.find('\r', pos, limit)
+    if cr < 0:
+      return -1
+    if s[cr + 1] == '\n' and s[cr + 2] == '\r' and s[cr + 3] == '\n':
+      return cr
+    pos = cr + 1
+  -1
+
+proc findCrLf(s: string, start, last: int): int {.inline, raises: [].} =
+  ## Equivalent to `s.find("\r\n", start, last)` without Boyer-Moore table setup.
+  let limit = last - 1
+  if limit < start:
+    return -1
+  var pos = start
+  while pos <= limit:
+    let cr = s.find('\r', pos, limit)
+    if cr < 0:
+      return -1
+    if s[cr + 1] == '\n':
+      return cr
+    pos = cr + 1
+  -1
 
 proc loopNow(server: Server): int64 {.inline, raises: [].} =
   if server != nil and server.passNow != 0:
@@ -818,6 +852,18 @@ proc updateHandle2(
     selector.updateHandle(socket, events)
   except ValueError: # Why ValueError?
     raise newException(IOSelectorsException, getCurrentExceptionMsg())
+
+proc setSocketEvents(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  events: set[Event]
+) {.inline, raises: [IOSelectorsException].} =
+  ## Updates the selector mask only when it actually changes, avoiding a
+  ## redundant kevent/epoll_ctl syscall on every same-pass write.
+  if dataEntry.armedEvents != events:
+    server.selector.updateHandle2(clientSocket, events)
+    dataEntry.armedEvents = events
 
 proc readableEvents(server: Server, dataEntry: DataEntry): set[Event] {.inline.} =
   ## The Read half of a connection's selector mask. A peer that half-closed its
@@ -1609,7 +1655,9 @@ proc workerProc(server: Server) {.raises: [].} =
         finishedRequest = nil
         acquire(server.taskQueueLock)
         continue
+      inc server.waitingWorkers
       wait(server.taskQueueCond, server.taskQueueLock)
+      dec server.waitingWorkers
 
     if server.destroyCalled:
       release(server.taskQueueLock)
@@ -1636,12 +1684,14 @@ proc postTask(server: Server, task: WorkerTask): bool {.raises: [].} =
   ## Queues a task for a worker thread. Returns false, and queues nothing, when
   ## the queue already holds `maxQueuedTasks`, so the caller can answer 503
   ## instead of growing the queue: 5,000 queued requests held 94MB.
+  var shouldSignal = false
   withLock server.taskQueueLock:
     result = server.maxQueuedTasks <= 0 or
       server.taskQueue.len < server.maxQueuedTasks
     if result:
       server.taskQueue.addLast(task)
-  if result:
+      shouldSignal = server.waitingWorkers > 0
+  if shouldSignal:
     signal(server.taskQueueCond)
 
 proc rejectForCapacity(
@@ -1814,7 +1864,7 @@ proc sendCloseFrame(
   outgoingBuffer.closeConnection = closeConnection
   dataEntry.outgoingBuffers.addLast(move outgoingBuffer)
   server.noteCloseQueued(dataEntry)
-  server.selector.updateHandle2(clientSocket, readableEvents(server, dataEntry) + {Write})
+  server.setSocketEvents(clientSocket, dataEntry, readableEvents(server, dataEntry) + {Write})
 
 proc afterRecvWebSocket(
   server: Server,
@@ -2162,11 +2212,15 @@ proc dispatchPendingWebSockets(server: Server) {.raises: [].} =
         )
 
 proc acquireRequest(server: Server): Request {.inline, raises: [].} =
-  withLock server.taskQueueLock:
-    if server.requestPoolLen > 0:
-      dec server.requestPoolLen
-      result = server.requestPool[server.requestPoolLen]
-  if result != nil:
+  if server.ioRequestPool.len == 0:
+    withLock server.taskQueueLock:
+      let take = min(server.requestPoolLen, 64)
+      for _ in 0 ..< take:
+        dec server.requestPoolLen
+        server.ioRequestPool.add(server.requestPool[server.requestPoolLen])
+  if server.ioRequestPool.len > 0:
+    result = server.ioRequestPool[^1]
+    server.ioRequestPool.setLen(server.ioRequestPool.len - 1)
     zeroMem(result, sizeof(RequestObj))
   else:
     result = cast[Request](allocShared0(sizeof(RequestObj)))
@@ -2240,9 +2294,8 @@ proc parseRequests(
   # Have we completed parsing the headers?
   if not dataEntry.requestState.headersParsed:
     # Not done with headers yet, look for the end of the headers
-    let headersEnd = dataEntry.recvBuf.find(
-      "\r\n\r\n",
-      0,
+    let headersEnd = findHeaderEnd(
+      dataEntry.recvBuf,
       min(dataEntry.bytesReceived, server.maxHeadersLen) - 1 # Inclusive
     )
     if headersEnd < 0: # Headers end not found
@@ -2258,8 +2311,8 @@ proc parseRequests(
 
     var lineNum, lineStart: int
     while lineStart < headersEnd:
-      var lineEnd = dataEntry.recvBuf.find(
-        "\r\n",
+      var lineEnd = findCrLf(
+        dataEntry.recvBuf,
         lineStart,
         headersEnd
       )
@@ -2554,8 +2607,8 @@ proc parseRequests(
           return prClose # Trailer-section too long, close the connection
         if dataEntry.bytesReceived < 2:
           return prWaitForData # Need to receive more bytes
-        let trailerLineEnd = dataEntry.recvBuf.find(
-          "\r\n",
+        let trailerLineEnd = findCrLf(
+          dataEntry.recvBuf,
           0,
           min(dataEntry.bytesReceived, remainingBudget) - 1
         )
@@ -2596,8 +2649,8 @@ proc parseRequests(
 
       # Look for the end of the chunk-size line. A chunk extension may follow
       # the size, separated by ';', and is skipped (RFC 9112 7.1.1)
-      let chunkLenEnd = dataEntry.recvBuf.find(
-        "\r\n",
+      let chunkLenEnd = findCrLf(
+        dataEntry.recvBuf,
         0,
         min(dataEntry.bytesReceived - 1, server.maxHeadersLen)
       )
@@ -2915,10 +2968,10 @@ proc afterSend(
         return true
       # The next buffered request was dispatched: nothing is armed until its
       # response is queued, which wakes the loop through the response queue.
-      server.selector.updateHandle2(clientSocket, {})
+      server.setSocketEvents(clientSocket, dataEntry, {})
       return false
-    server.selector.updateHandle2(
-      clientSocket, readableEvents(server, dataEntry)
+    server.setSocketEvents(
+      clientSocket, dataEntry, readableEvents(server, dataEntry)
     )
 
 proc writeQueuedNow(
@@ -2950,8 +3003,8 @@ proc writeQueuedNow(
       dataEntry.markClose(crSendError)
       return true
   if dataEntry.outgoingBuffers.len > 0:
-    server.selector.updateHandle2(
-      clientSocket, readableEvents(server, dataEntry) + {Write}
+    server.setSocketEvents(
+      clientSocket, dataEntry, readableEvents(server, dataEntry) + {Write}
     )
 
 proc schedulePipelinedParse(
@@ -3064,6 +3117,9 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
     for i in 0 ..< server.requestPoolLen:
       deallocShared(server.requestPool[i])
     server.requestPoolLen = 0
+    for req in server.ioRequestPool:
+      deallocShared(req)
+    server.ioRequestPool.setLen(0)
     if server.locksInitialized:
       deinitLock(server.taskQueueLock)
       deinitCond(server.taskQueueCond)
@@ -3260,8 +3316,9 @@ proc beginShutdownDrain(server: Server) {.raises: [IOSelectorsException].} =
       # No new request is dispatched from here on. A queued write still needs
       # Write to drain; everything else is dropped from the mask so a peer that
       # keeps sending cannot keep the loop busy for the whole window.
-      server.selector.updateHandle2(
+      server.setSocketEvents(
         clientSocket,
+        dataEntry,
         if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
       )
     except Exception as e:
@@ -3536,6 +3593,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
               dataEntry.clientId = server.nextClientId
               dataEntry.lastActivityAt = passNow
               dataEntry.markClose(crMaxConnections)
+              dataEntry.armedEvents = {Read}
               server.selector.registerHandle2(clientSocket, {Read}, dataEntry)
               discard server.rejectHttp(clientSocket, dataEntry, 503)
               continue
@@ -3551,6 +3609,7 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
             dataEntry.clientId = server.nextClientId
             dataEntry.remoteAddress = remoteAddress
             dataEntry.lastActivityAt = passNow
+            dataEntry.armedEvents = {Read}
             # No queue state is cleared here any more: it is keyed by connection
             # identity (`clientSocket`, `clientId`), and `clientId` is freshly
             # generated above, so this connection cannot inherit the totals or the
@@ -3614,8 +3673,9 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
                 needClosing.incl(readyKey.fd.SocketHandle)
                 continue
             try:
-              server.selector.updateHandle2(
+              server.setSocketEvents(
                 readyKey.fd.SocketHandle,
+                dataEntry,
                 if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
               )
             except Exception as e:
@@ -3645,8 +3705,8 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         elif Write in readyKey.events:
           # Write armed with nothing to send: drop it, or the selector reports
           # this socket writable on every pass for nothing.
-          server.selector.updateHandle2(
-            readyKey.fd.SocketHandle, readableEvents(server, dataEntry)
+          server.setSocketEvents(
+            readyKey.fd.SocketHandle, dataEntry, readableEvents(server, dataEntry)
           )
 
     for clientSocket in receivedFrom:
