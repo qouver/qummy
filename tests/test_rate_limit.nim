@@ -196,8 +196,8 @@ block concurrentTakesNeverOverGrant:
   var threads: array[4, Thread[void]]
   for t in threads.mitems:
     createThread(t, worker)
-  for t in threads:
-    joinThread(t)
+  for i in 0 ..< threads.len:
+    joinThread(threads[i])
   doAssert granted.load() == 50, "granted " & $granted.load()
   limiter.destroy()
 
