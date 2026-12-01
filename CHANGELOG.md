@@ -4,6 +4,63 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.8.0 - 2026-12-01
+
+Core modularization, `ServerConfig`, response lifecycle safety, composable
+`Router` middleware and route groups, 8/8 ASan mutation coverage, and a
+deterministic CI quality gate. Includes three focused breaking API changes
+(see `MIGRATING.md` for exact 1-line upgrades).
+
+### Breaking Changes
+
+- **`ServerConfig` replaces 18 `newServer` tuning kwargs (`BK-01`):**
+  `newServer` now takes `(handler, websocketHandler = nil, logHandler = nil,
+  config = defaultServerConfig())`, with a convenience `serverConfig(...)`
+  constructor and strict fail-closed `validate(config)` rejecting negative,
+  `NaN`, or `+Inf` timeouts, invalid bounds, and `workerThreads == 0` when
+  `inlineHandler == false` or `websocketHandler != nil`. Simple callers
+  (`newServer(handler)`, `newServer(handler, wsHandler)`) are unchanged.
+- **Duplicate `respond()` is now a safe no-op (`BK-02`):** calling `respond()`
+  after a non-1xx response, `startStream()`, or `upgradeToWebSocket()` logs at
+  `InfoLevel` and returns without writing a second response on the wire.
+  Copied `ResponseStream.finish()` calls are also strictly idempotent.
+- **`Router.routes` is now private and `405` emits `Allow` (`BK-03`):** use
+  `router.routeCount()` instead of `router.routes.len`. Default `405 Method Not
+  Allowed` responses now emit the RFC 9110 §15.5.6 `Allow` header (accessible
+  to custom `methodNotAllowedHandler` procs via `request.allowedMethods()`).
+
+### Added
+
+- **Composable `Router` middleware and `RouteGroup`:** `router.use(mw)` wraps
+  the entire router dispatch (observing `request.responseStatus` on `200`,
+  `404`, and `405`), `router.group("/prefix", ...)` and nested `g.group(...)`
+  scope prefixes and group middlewares, and every `next()` call is guarded to
+  run at most once. Routes without group middlewares keep zero wrapper overhead.
+- **`Request.locals` (`RequestLocals`) and `Request.responseStatus`:**
+  lightweight per-request key-value storage (`[]`, `[]=`, `contains`,
+  `getOrDefault`, `del`, `clear`) automatically reset across pooled requests.
+- **Reproducible Autobahn|Testsuite runner (`tests/run_autobahn.sh` +
+  `tests/autobahn_echo.nim`):** containerized 301-case RFC 6455 conformance
+  check asserting 0 failures.
+- **Deterministic CI quality gate (`tests/quality_gate.py`):** enforces file
+  length ceilings, `< 3%` duplication, zero `TODO`/`FIXME` in `src/`, strict
+  `nim check --styleCheck:error --warningAsError:UnusedImport` (without
+  `--warnings:off`) across all 16 `src/` modules, and compile checks for
+  self-contained `examples/*.nim`.
+
+### Changed
+
+- Split the 4,523-line `src/qummy.nim` monolith into focused internal modules
+  (`server_types`, `listener`, `response_io`, `workers`, `ws_conn`, `http_conn`,
+  `reactor`) behind a 480-line public facade with verified zero throughput
+  regression in alternating A/B `wrk` benchmarks vs `0.7.1` (`+0.37%` worker,
+  `+0.64%` inline) and zero internal type leakage (`test_public_api_facade`).
+- Expanded `tests/mutation_overlappingrecv.sh` from 4 to **8/8** overlapping
+  `moveMem(` sites (`http_conn` 5, `ws_conn` 2, `multipart` 1), rejecting any
+  untagged `moveMem(` in `src/` with per-file backup/restore safety.
+- Added `tests/test_router_middleware.nim` to the ThreadSanitizer CI step
+  inside the existing `asan` job (keeping the 5 required CI checks unchanged).
+
 ## 0.7.1 - 2026-12-01
 
 Minor release with zero breaking API changes: HTTP/1.1, WebSocket, compression,
