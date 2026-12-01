@@ -2,6 +2,9 @@
 
 import common, server_types, std/[nativesockets, os]
 
+when defined(posix) and not defined(nimdoc):
+  import std/posix
+
 when defined(linux) and not defined(nimdoc):
   import std/posix
   when not declared(SO_REUSEPORT):
@@ -54,6 +57,139 @@ proc listenerBindTarget*(
     if ':' in normalized: Domain.AF_INET6
     else: Domain.AF_INET
   (normalized, domain)
+
+proc createUnixListenerSocket*(
+  socketPath: string,
+  permissions: int
+): SocketHandle {.raises: [QummyError].} =
+  ## Creates a listening `AF_UNIX` socket at `socketPath`.
+  ##
+  ## PERF-7: an existing socket file is only removed after probing it with a
+  ## non-blocking `connect()`. `ECONNREFUSED` means nobody is listening, so the
+  ## file is stale and safe to replace; a socket that accepts belongs to a live
+  ## server and is never unlinked.
+  when not defined(posix) or defined(nimdoc):
+    raise newException(QummyError, "Unix sockets require a POSIX target")
+  else:
+    if socketPath.len == 0:
+      raise newException(QummyError, "Unix socket path must not be empty")
+    if socketPath.len >= Sockaddr_un_path_length:
+      raise newException(
+        QummyError,
+        "Unix socket path must be shorter than " & $Sockaddr_un_path_length &
+        " bytes"
+      )
+
+    var existing: Stat
+    let statResult = lstat(socketPath.cstring, existing)
+    if statResult == 0:
+      if not S_ISSOCK(existing.st_mode):
+        raise newException(
+          QummyError,
+          "Refusing to replace " & socketPath & ": it exists and is not a socket"
+        )
+      let probe = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
+      if probe == osInvalidSocket:
+        raise newException(QummyError, "Unable to create a probe socket")
+      try:
+        probe.setBlocking(false)
+      except OSError:
+        raise newException(QummyError, "Unable to make the probe socket non-blocking")
+      try:
+        var address: Sockaddr_un
+        try:
+          address = makeUnixAddr(socketPath)
+        except ValueError:
+          raise newException(QummyError, "Unix socket path is too long")
+        let connectResult = posix.connect(
+          probe, cast[ptr SockAddr](unsafeAddr address),
+          sizeof(Sockaddr_un).SockLen
+        )
+        if connectResult == 0:
+          raise newException(
+            QummyError,
+            "Unix socket already in use: " & socketPath
+          )
+        else:
+          let err = osLastError()
+          if err.cint == EINPROGRESS:
+            raise newException(
+              QummyError,
+              "Unix socket already in use: " & socketPath
+            )
+          if err.cint != ECONNREFUSED:
+            raise newException(
+              QummyError,
+              "Unable to probe " & socketPath & ": " & osErrorMsg(err)
+            )
+        # Only a refused connect reaches here: nothing is listening.
+        if unlink(socketPath.cstring) != 0:
+          raise newException(
+            QummyError,
+            "Unable to unlink the stale Unix socket " & socketPath
+          )
+      finally:
+        discard posix.close(probe) # The error, if any, is already reported
+
+    result = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
+    if result != osInvalidSocket:
+      # Set after creation rather than through SOCK_CLOEXEC/SOCK_NONBLOCK,
+      # which not every POSIX target defines.
+      try:
+        discard result.setInheritable(false) # Not inherited by children by design
+        result.setBlocking(false)
+      except OSError:
+        result.close()
+        result = osInvalidSocket
+    if result == osInvalidSocket:
+      raise newException(
+        QummyError, "Unable to create a Unix socket: " & osErrorMsg(osLastError())
+      )
+    try:
+      var address: Sockaddr_un
+      try:
+        address = makeUnixAddr(socketPath)
+      except ValueError:
+        raise newException(QummyError, "Unix socket path is too long")
+      if bindAddr(
+        result, cast[ptr SockAddr](addr address), sizeof(Sockaddr_un).SockLen
+      ) < 0:
+        raise newException(
+          QummyError, "Unable to bind " & socketPath & ": " &
+          osErrorMsg(osLastError())
+        )
+      if chmod(socketPath.cstring, permissions.Mode) != 0:
+        raise newException(
+          QummyError, "Unable to chmod " & socketPath & ": " &
+          osErrorMsg(osLastError())
+        )
+      if nativesockets.listen(result, listenBacklogLen) < 0:
+        raise newException(
+          QummyError, "Unable to listen on " & socketPath & ": " &
+          osErrorMsg(osLastError())
+        )
+    except QummyError:
+      result.close()
+      result = osInvalidSocket
+      raise
+    except OSError as e:
+      result.close()
+      result = osInvalidSocket
+      raise newException(QummyError, "Unix listener setup failed: " & e.msg)
+
+proc unlinkUnixSocketIfOwned*(
+  socketPath: string,
+  dev: Dev,
+  ino: Ino
+) {.raises: [].} =
+  ## Removes the socket file only while it is still the one this server bound:
+  ## a `(st_dev, st_ino)` mismatch means another server replaced it, and its
+  ## file is not ours to delete.
+  when defined(posix) and not defined(nimdoc):
+    var current: Stat
+    if lstat(socketPath.cstring, current) == 0 and
+      current.st_dev == dev and current.st_ino == ino:
+      discard unlink(socketPath.cstring) # A failed unlink leaves the file, nothing to report
 
 proc createListenerSocket*(
   address: string,

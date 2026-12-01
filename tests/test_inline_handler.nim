@@ -237,7 +237,10 @@ block:
     # then send a frame and verify the worker-dispatched echo.
     sock.sendAll(clientFrame(0x1, "ping-inline"))
     let raw = sock.readFor(300)
-    let got = frames(raw)
+    # The welcome frame can arrive in the same TCP segment as the 101, in which
+    # case `handshake` captured it and `readFor` cannot see it. Parse both.
+    var got = frames(head[head.find("\r\n\r\n") + 4 .. ^1])
+    got.add frames(raw)
     var sawWelcome, sawEcho = false
     for f in got:
       if f.opcode == 0x1 and f.payload == "welcome":

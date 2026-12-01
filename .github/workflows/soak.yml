@@ -1,0 +1,67 @@
+name: Soak
+
+# Weekly stability soak. It is NOT a required check and must never become one:
+# it binds local ports, sleeps by design, and its thresholds are a regression
+# net, not a gate on any pull request. `workflow_dispatch` exists so a release
+# can run it on demand before tagging.
+on:
+  schedule:
+    - cron: '17 3 * * 1'  # Monday 03:17 UTC, off the hour to avoid the rush
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Seconds the chaos phase holds its mixed load'
+        required: false
+        default: '90'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  soak:
+    name: soak (ubuntu, chaos mix)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
+        with:
+          nim-version: '2.4.2'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Nimble packages
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: ~/.nimble
+          key: ${{ runner.os }}-nimble-2.4.2-soak-${{ hashFiles('qummy.nimble', '.github/workflows/soak.yml') }}
+          restore-keys: ${{ runner.os }}-nimble-2.4.2-
+      - run: >
+          nimble install -y
+          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" "whisky@0.1.3"
+      - name: Install wrk
+        # The sweep-scale phase measures throughput with wrk. Without it that
+        # phase reports "could not measure", and a skipped phase fails the run.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends wrk
+      - name: Run the soak
+        # Raised fd limit: the accept-cap and sweep phases deliberately exhaust
+        # descriptors and would hit the runner's default 1024 before the
+        # server's accept path is reached. `--duration` is the chaos phase only
+        # and defaults below the 60s a hand run uses, so the whole run fits the
+        # 15-minute job budget.
+        env:
+          SOAK_DURATION: ${{ github.event.inputs.duration || '90' }}
+        run: |
+          set -euo pipefail
+          ulimit -n 8192
+          python3 tests/soak.py --strict --duration "$SOAK_DURATION"
+      - name: Keep the soak log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: soak-log
+          path: /tmp/qummy-soak-*/probe-*.log
+          if-no-files-found: ignore
+          retention-days: 7

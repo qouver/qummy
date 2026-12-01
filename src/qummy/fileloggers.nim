@@ -1,4 +1,4 @@
-import common, std/atomics, std/deques, std/locks
+import common, std/[atomics, deques, locks, times]
 
 ## Since Qummy is a multithreaded server, we need an easy way to handle incoming
 ## logs from many threads.
@@ -9,7 +9,14 @@ import common, std/atomics, std/deques, std/locks
 ## Error logs skip the queue and are flushed directly by the calling thread.
 
 type
+  LogFormat* = enum
+    lfText
+      ## The line the caller wrote, with a newline appended.
+    lfJson
+      ## One RFC 8259 object per line: `{"ts":...,"level":...,"msg":...}`.
+
   FileLoggerObj = object
+    format: LogFormat
     file: File
     queueLock, writeLock: Lock
     cond: Cond
@@ -38,6 +45,70 @@ proc reportWriteError(
     except Exception:
       discard # stderr itself is gone; there is nowhere left to report to
 
+proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
+  ## Escapes one string for an RFC 8259 object. A byte that is not valid UTF-8
+  ## becomes U+FFFD: a log line is written straight to a file, and one bad byte
+  ## from a client must not turn every following line into invalid JSON.
+  result = newStringOfCap(text.len + 8)
+  const hex = "0123456789abcdef"
+  var i = 0
+  while i < text.len:
+    let c = text[i]
+    case c
+    of '"': result.add "\\\""
+    of '\\': result.add "\\\\"
+    of '\b': result.add "\\b"
+    of '\f': result.add "\\f"
+    of '\n': result.add "\\n"
+    of '\r': result.add "\\r"
+    of '\t': result.add "\\t"
+    else:
+      let b = c.uint8
+      if b < 0x20:
+        result.add "\\u00"
+        result.add hex[b shr 4]
+        result.add hex[b and 0x0F]
+      elif b < 0x80:
+        result.add c
+      else:
+        # Validate the multi-byte sequence; anything malformed is replaced.
+        var need = 0
+        if (b and 0xE0) == 0xC0:
+          need = 1
+        elif (b and 0xF0) == 0xE0:
+          need = 2
+        elif (b and 0xF8) == 0xF0:
+          need = 3
+        else:
+          need = -1
+        var valid = need > 0 and i + need < text.len
+        if valid:
+          for k in 1 .. need:
+            if (text[i + k].uint8 and 0xC0) != 0x80:
+              valid = false
+              break
+        if valid:
+          result.add text[i .. i + need]
+          i += need + 1
+          continue
+        result.add "\\ufffd"
+    inc i
+
+proc formatLine(logger: FileLogger, level: LogLevel, message: string): string =
+  ## The bytes a queued line becomes. Text mode appends a newline; JSON mode
+  ## emits one object with a fixed key order.
+  case logger.format
+  of lfText:
+    result = message & "\n"
+  of lfJson:
+    let levelName =
+      case level
+      of DebugLevel: "debug"
+      of InfoLevel: "info"
+      of ErrorLevel: "error"
+    result = "{\"ts\":\"" & $getTime().toUnix & "\",\"level\":\"" &
+      levelName & "\",\"msg\":\"" & jsonEscape(message) & "\"}\n"
+
 proc droppedLines*(logger: FileLogger): int {.raises: [], gcsafe.} =
   ## Number of non-error log lines dropped because the queue reached
   ## `maxQueuedLines`.
@@ -54,10 +125,10 @@ proc log*(
   var lineLen = 1
   for arg in args:
     lineLen += arg.len
-  var line = newStringOfCap(lineLen)
+  var message = newStringOfCap(lineLen)
   for arg in args:
-    line.add(arg)
-  line.add('\n')
+    message.add(arg)
+  var line = logger.formatLine(level, message)
   if level == ErrorLevel:
     try:
       withLock logger.writeLock:
@@ -164,11 +235,15 @@ proc writerProc(logger: FileLogger) {.raises: [].} =
 
 proc newFileLogger*(
   file: File,
-  maxQueuedLines = 65536
+  maxQueuedLines = 65536,
+  format = lfText
 ): FileLogger {.raises: [IOError, ResourceExhaustedError].} =
+  ## Creates a logger writing to an already open `file`. `format = lfJson`
+  ## emits one RFC 8259 object per line instead of the plain text.
   result = cast[FileLogger](allocShared0(sizeof(FileLoggerObj)))
   result.file = file
   result.maxQueuedLines = maxQueuedLines
+  result.format = format
   initLock(result.queueLock)
   initLock(result.writeLock)
   initCond(result.cond)
@@ -181,7 +256,9 @@ proc newFileLogger*(
 
 proc newFileLogger*(
   filePath: string,
-  maxQueuedLines = 65536
+  maxQueuedLines = 65536,
+  format = lfText
 ): FileLogger {.raises: [IOError, ResourceExhaustedError].} =
-  newFileLogger(open(filePath, fmAppend), maxQueuedLines)
+  ## Creates a logger appending to `filePath`.
+  newFileLogger(open(filePath, fmAppend), maxQueuedLines, format)
 

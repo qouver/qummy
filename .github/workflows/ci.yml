@@ -177,6 +177,14 @@ jobs:
           nim c -r -d:useMalloc \
             --passC:-fsanitize=thread --passL:-fsanitize=thread \
             -o:/tmp/tsan_test_router_middleware tests/test_router_middleware.nim
+          # The 0.9.0 concurrency surface: the sharded per-peer table (including
+          # the cross-reactor handoff), the rate limiter's LRU, and the atomic
+          # counters that `metrics()` reads without a lock.
+          for t in test_per_peer_limit test_rate_limit test_metrics; do
+            nim c -r -d:useMalloc \
+              --passC:-fsanitize=thread --passL:-fsanitize=thread \
+              -o:"/tmp/tsan_$t" "tests/$t.nim"
+          done
 
   mutation:
     # asan proves the tree is correct. This job proves the test would notice
@@ -231,3 +239,42 @@ jobs:
             -v "$PWD:/src" -v "$PWD/.nimble-musl:/root/.nimble" -w /src \
             "nimlang/nim:2.2.6-alpine-regular@sha256:a08886c1076a40085c83fd682dcf8384facb73bd7fcba30c156272634e315806" \
             sh -c 'git config --global --add safe.directory "*" && nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" && nim c -r -d:useMalloc tests/test_overlappingrecv.nim'
+
+  macos:
+    # NON-REQUIRED context. It verifies the two paths that are macOS-only in
+    # this tree: `sendfile` (which is a different syscall family there, with
+    # its own header layout) and `AF_UNIX` listener teardown. It is not in
+    # branch protection, so a flaky runner cannot block a merge; the five
+    # required contexts are unchanged.
+    name: macos (sendfile, AF_UNIX)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
+        with:
+          nim-version: '2.4.2'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Nimble packages
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: ~/.nimble
+          key: ${{ runner.os }}-nimble-2.4.2-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
+          restore-keys: ${{ runner.os }}-nimble-2.4.2-
+      - run: >
+          nimble install -y
+          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" "whisky@0.1.3"
+      - name: Style and quality gate
+        run: |
+          set -euo pipefail
+          for f in src/qummy.nim src/qummy/*.nim; do
+            nim check --hints:off --styleCheck:error --warningAsError:UnusedImport "$f"
+          done
+          python3 tests/quality_gate.py
+      - name: sendfile and AF_UNIX tests
+        # The two suites that exercise macOS-specific syscalls. A build error
+        # here is the point: on Linux these take the other branch.
+        run: |
+          set -euo pipefail
+          nim c -r tests/test_sendfile.nim
+          nim c -r tests/test_unix_socket.nim

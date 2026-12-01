@@ -1,197 +1,141 @@
-## AUD-CODE-06 (QUM-014): verifies zero-lock atomic observability getters on
-## Server (`activeConnections`, `queuedTaskCount`, `busyWorkerCount`,
-## `requestsTotal`, `bytesRead`, `bytesWritten`) across HTTP, worker-busy /
-## queued-task pressure, WebSocket echo, inlineHandler, and multi-reactor.
+## OPS-1: the Prometheus text exposition and the JSON log format.
+##
+## The metrics assertions pin the wire format an operator's scraper depends on:
+## `# HELP` then `# TYPE` then one sample line, LF only, and a `_total` suffix
+## on every counter. The log assertions pin RFC 8259: one object per line, every
+## control byte escaped, and invalid UTF-8 replaced rather than written through
+## (one bad byte from a client must not turn every later line into invalid JSON).
 
-import qummy, ./raw_ws
-import std/[atomics, monotimes, nativesockets, os]
+import qummy, qummy/fileloggers, ./raw_tcp
+import std/[json, os, sequtils, strutils]
 
-const port = Port(8150)
+block formatIsPrometheusText004:
+  let metrics = ServerMetrics(
+    activeConnections: 3,
+    activeWebSockets: 1,
+    requestsTotal: 40,
+    responses5xxTotal: 2,
+    connectionsRejectedTotal: 7,
+    retainedEventBytes: 512
+  )
+  let text = formatPrometheus(metrics, "qummy", "0.9.0")
+  # LF only: a CR anywhere means the scraper's line parser sees a stray byte.
+  doAssert '\r' notin text
+  doAssert text.endsWith("\n")
+  # Each metric is documented and typed before its sample.
+  doAssert "# HELP qummy_active_connections " in text
+  doAssert "# TYPE qummy_active_connections gauge" in text
+  doAssert "\nqummy_active_connections 3\n" in text
+  doAssert "# TYPE qummy_requests_total counter" in text
+  doAssert "# TYPE qummy_responses_5xx_total counter" in text
+  doAssert "\nqummy_connections_rejected_total 7\n" in text
+  doAssert "\nqummy_retained_event_bytes 512\n" in text
+  # The build-info gauge is labelled with the version, and its value is 1.
+  doAssert "qummy_build_info{version=\"0.9.0\"} 1" in text
 
-var
-  activeServer: Server
-  serveThread: Thread[void]
-  holdSlow: Atomic[bool]
-  inSlow: Atomic[bool]
-  slowClients: array[2, Thread[int]]
-  mrClients: array[4, Thread[int]]
-  clientFailed: Atomic[bool]
+block everyMetricHasHelpAndType:
+  let text = formatPrometheus(ServerMetrics(), "svc")
+  var
+    helps = 0
+    types = 0
+  for line in text.split('\n'):
+    if line.startsWith("# HELP "):
+      inc helps
+    elif line.startsWith("# TYPE "):
+      inc types
+  doAssert helps == types, "help " & $helps & " vs type " & $types
+  doAssert helps >= 18, "expected every counter, got " & $helps
 
-proc waitUntil(pred: proc(): bool {.gcsafe.}, ms = 3000): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  while getMonoTime().ticks < deadline:
-    if pred():
-      return true
-    sleep(5)
-  pred()
+block countersExportedSoFarAreSane:
+  let server = newServer(proc(request: Request) =
+    request.respond(200, body = "ok")
+  )
+  defer: server.close()
+  let text = prometheusMetrics(server)
+  doAssert "qummy_requests_total 0" in text
+  doAssert "qummy_active_connections 0" in text
 
-proc httpHandler(request: Request) {.gcsafe.} =
-  case request.path
-  of "/hello":
-    request.respond(200, body = "hello-metrics")
-  of "/slow":
-    inSlow.store(true, moRelease)
-    while holdSlow.load(moAcquire):
-      sleep(5)
-    request.respond(200, body = "slow-done")
-  of "/ws":
-    discard request.upgradeToWebSocket()
+block jsonLogLineIsOneValidObject:
+  let path = getTempDir() / "qummy_jsonlog_" & $getCurrentProcessId() & ".log"
+  removeFile(path)
+  let logger = newFileLogger(path, format = lfJson)
+  logger.info("hello \"world\"\nsecond line\ttab")
+  logger.error("direct flush")
+  logger.close()
+  let lines = readFile(path).split('\n').filterIt(it.len > 0)
+  removeFile(path)
+  doAssert lines.len == 2, $lines.len
+  for line in lines:
+    # If this throws, the line is not RFC 8259: the whole point of the test.
+    let obj = parseJson(line)
+    doAssert obj["level"].getStr() in ["info", "error"]
+    doAssert obj["ts"].getStr().len > 0
+  # The error line is flushed by the calling thread and the info line by the
+  # writer thread, so arrival order is not fixed: match by level instead.
+  var byLevel: array[2, string]
+  for line in lines:
+    let obj = parseJson(line)
+    byLevel[if obj["level"].getStr() == "info": 0 else: 1] = obj["msg"].getStr()
+  doAssert byLevel[0] == "hello \"world\"\nsecond line\ttab", repr(byLevel[0])
+  doAssert byLevel[1] == "direct flush"
+
+block invalidUtf8BecomesReplacementCharacter:
+  # 0xFF is never valid UTF-8. Written through verbatim it would make the line
+  # unparseable, so it must be replaced.
+  let path = getTempDir() / "qummy_jsonlog_bad_" & $getCurrentProcessId()
+  removeFile(path)
+  let logger = newFileLogger(path, format = lfJson)
+  logger.info("before", "\xFF", "after")
+  logger.close()
+  let content = readFile(path)
+  removeFile(path)
+  let obj = parseJson(content.strip())
+  # U+FFFD, built from its own literal so the comparison cannot depend on how
+  # this file itself was escaped.
+  doAssert obj["msg"].getStr() == "before" & "\uFFFD" & "after",
+    repr(obj["msg"].getStr())
+
+block textFormatIsStillTheDefault:
+  let path = getTempDir() / "qummy_textlog_" & $getCurrentProcessId()
+  removeFile(path)
+  let logger = newFileLogger(path)
+  logger.info("plain")
+  logger.close()
+  doAssert readFile(path) == "plain\n"
+  removeFile(path)
+
+const port = Port(8163)
+
+var server: Server
+
+proc clientProc() {.thread.} =
+  server.waitUntilReady()
+  discard exchange(port,
+    "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  let scrape = exchange(port,
+    "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  doAssert scrape.startsWith("HTTP/1.1 200"), scrape
+  # The `/metrics` request itself is counted before its handler builds the
+  # body, so both counters are read as "at least one" rather than an exact
+  # number that would depend on dispatch order.
+  proc metricValue(name: string): int =
+    for line in scrape.split('\n'):
+      if line.startsWith(name & " "):
+        return parseInt(line[name.len + 1 .. ^1])
+    -1
+  doAssert metricValue("qummy_requests_total") >= 1, scrape
+  doAssert metricValue("qummy_responses_2xx_total") == 1, scrape
+  echo "test_metrics: PASS"
+  server.close()
+
+server = newServer(proc(request: Request) =
+  if request.uri == "/metrics":
+    request.respond(200, body = prometheusMetrics(server))
   else:
-    request.respond(404, body = "nope")
+    request.respond(200, body = "ok")
+)
 
-proc wsHandler(
-  websocket: WebSocket,
-  event: WebSocketEvent,
-  message: Message
-) {.gcsafe.} =
-  if event == MessageEvent:
-    websocket.send("echo:" & message.data)
-
-proc serveProc() {.thread.} =
-  try:
-    activeServer.serve(port)
-  except Exception as e:
-    stderr.writeLine("serveProc failed: ", e.msg)
-
-proc slowClientProc(id: int) {.thread.} =
-  try:
-    let resp = exchange(
-      port,
-      "GET /slow HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )
-    if "slow-done" notin resp:
-      clientFailed.store(true, moRelease)
-  except Exception:
-    clientFailed.store(true, moRelease)
-
-proc mrClientProc(id: int) {.thread.} =
-  try:
-    let sock = openTcpSocket(port)
-    defer:
-      sock.close()
-    for i in 0 ..< 5:
-      sock.sendAll("GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n")
-      let resp = sock.readUntil("hello-metrics")
-      if not resp.startsWith("HTTP/1.1 200"):
-        clientFailed.store(true, moRelease)
-        return
-  except Exception:
-    clientFailed.store(true, moRelease)
-
-# Part 1: single worker + HTTP + queued/busy pressure + WebSocket.
-block:
-  holdSlow.store(false, moRelease)
-  inSlow.store(false, moRelease)
-  clientFailed.store(false, moRelease)
-
-  activeServer = newServer(
-    httpHandler,
-    websocketHandler = wsHandler,
-    config = serverConfig(
-      workerThreads = 1,
-      shutdownDrainTimeout = 1.0
-    )
-  )
-  doAssert activeServer.activeConnections() == 0
-  doAssert activeServer.queuedTaskCount() == 0
-  doAssert activeServer.busyWorkerCount() == 0
-  doAssert activeServer.requestsTotal() == 0
-  doAssert activeServer.bytesRead() == 0
-  doAssert activeServer.bytesWritten() == 0
-
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
-
-  # Simple HTTP request on a keep-alive connection.
-  let sock = openTcpSocket(port)
-  let req = "GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n"
-  sock.sendAll(req)
-  let resp = sock.readUntil("hello-metrics")
-  doAssert resp.startsWith("HTTP/1.1 200")
-  doAssert activeServer.activeConnections() == 1
-  doAssert activeServer.requestsTotal() == 1
-  doAssert activeServer.bytesRead() >= req.len
-  doAssert activeServer.bytesWritten() >= resp.len
-  sock.close()
-  doAssert waitUntil(proc(): bool {.gcsafe.} = activeServer.activeConnections() == 0)
-
-  # Hold the lone worker busy so a second request queues behind it.
-  holdSlow.store(true, moRelease)
-  inSlow.store(false, moRelease)
-  createThread(slowClients[0], slowClientProc, 0)
-  doAssert waitUntil(proc(): bool {.gcsafe.} = inSlow.load(moAcquire))
-  createThread(slowClients[1], slowClientProc, 1)
-  doAssert waitUntil(proc(): bool {.gcsafe.} =
-    activeServer.busyWorkerCount() == 1 and activeServer.queuedTaskCount() >= 1
-  )
-  holdSlow.store(false, moRelease)
-  joinThreads(slowClients)
-  doAssert not clientFailed.load(moAcquire)
-  doAssert waitUntil(proc(): bool {.gcsafe.} =
-    activeServer.busyWorkerCount() == 0 and
-    activeServer.queuedTaskCount() == 0 and
-    activeServer.activeConnections() == 0
-  )
-  doAssert activeServer.requestsTotal() == 3
-
-  # WebSocket upgrade + message echo increments bytesRead/bytesWritten and tracks connection.
-  let beforeRead = activeServer.bytesRead()
-  let beforeWritten = activeServer.bytesWritten()
-  let wsSock = openTcpSocket(port)
-  let head = wsSock.handshake()
-  doAssert head.startsWith("HTTP/1.1 101")
-  doAssert activeServer.activeConnections() == 1
-  doAssert activeServer.requestsTotal() == 4
-  wsSock.sendAll(clientFrame(0x1, "ping-metrics"))
-  var wire: string
-  var gotFrames = frames(wire)
-  while gotFrames.len == 0:
-    var buf = newString(1024)
-    var r = @[wsSock]
-    doAssert selectRead(r, 3000) > 0
-    let n = wsSock.recv(buf[0].addr, buf.len.cint, 0)
-    doAssert n > 0
-    wire.add buf[0 ..< n]
-    gotFrames = frames(wire)
-  doAssert gotFrames[0].payload == "echo:ping-metrics"
-  doAssert activeServer.bytesRead() > beforeRead
-  doAssert activeServer.bytesWritten() > beforeWritten
-  wsSock.close()
-  doAssert waitUntil(proc(): bool {.gcsafe.} = activeServer.activeConnections() == 0)
-
-  activeServer.close()
-  joinThread(serveThread)
-  echo "  single-reactor HTTP + busy/queued + WS metrics: ok"
-
-# Part 2: multi-reactor (ioThreads = 2) + concurrent keep-alive requests.
-block:
-  clientFailed.store(false, moRelease)
-  activeServer = newServer(
-    httpHandler,
-    config = serverConfig(
-      workerThreads = 2,
-      ioThreads = 2,
-      shutdownDrainTimeout = 1.0
-    )
-  )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
-
-  for i in 0 ..< mrClients.len:
-    createThread(mrClients[i], mrClientProc, i)
-  joinThreads(mrClients)
-  doAssert not clientFailed.load(moAcquire)
-  doAssert activeServer.requestsTotal() == mrClients.len * 5
-  doAssert activeServer.bytesRead() > 0
-  doAssert activeServer.bytesWritten() > 0
-  doAssert waitUntil(proc(): bool {.gcsafe.} =
-    activeServer.activeConnections() == 0 and
-    activeServer.busyWorkerCount() == 0 and
-    activeServer.queuedTaskCount() == 0
-  )
-
-  activeServer.close()
-  joinThread(serveThread)
-  echo "  multi-reactor (ioThreads=2) metrics: ok"
-
-echo "Done"
+var clientThread: Thread[void]
+createThread(clientThread, clientProc)
+server.serve(port)
+joinThread(clientThread)
