@@ -40,12 +40,15 @@ when defined(linux):
 
 when defined(windows):
   from std/winlean import TCP_NODELAY, WSAEWOULDBLOCK
-elif defined(posix):
-  from std/posix import
-    TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg,
-    MSG_NOSIGNAL, accept
+elif defined(posix) and (not defined(linux) or defined(nimdoc)):
   when defined(macosx):
-    from std/posix import SO_NOSIGPIPE
+    from std/posix import
+      TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg,
+      MSG_NOSIGNAL, accept, SO_NOSIGPIPE
+  else:
+    from std/posix import
+      TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg,
+      MSG_NOSIGNAL, accept
 
 import std/locks
 
@@ -283,6 +286,11 @@ type
     # past its connection must be inert, not queue bytes for, mute, or mark the
     # connection that reuses its descriptor.
     activeWebSockets: HashSet[WebSocket]
+    activeWebSocketsLen: Atomic[int]
+    # Live WebSocket connections currently registered on this reactor (select
+    # loop only). `sweepTimeouts` skips copying `activeWebSockets` unless
+    # `activeWebSocketsLen > liveWebSocketCount`.
+    liveWebSocketCount: int
     # How many connections owned by this reactor in `websocketGoneSince` still
     # hold queued events, as this reactor last saw it.
     goneEventQueuesPending: int
@@ -411,6 +419,7 @@ type
       readClosed: bool
       inInlineHandler: bool
       countedInActive: bool
+      pipelinedQueued: bool
       sendsWaitingForUpgrade: seq[OutgoingBuffer]
       requestCounter: int # Incoming request incs, outgoing response decs
       armedEvents: set[Event] # Current selector event mask registered for this socket
@@ -946,7 +955,7 @@ proc trigger(
 ) {.raises: [].} =
   try:
     event.trigger()
-  except Exception as e:
+  except Exception:
     # A Defect is caught too: this runs inside the select loop, where an
     # escaping exception ends `serve()` instead of losing one wake-up.
     let err = osLastError()
@@ -1006,21 +1015,22 @@ proc enqueueResponse(
   if shouldTrigger:
     reactor.server.trigger(reactor.responseQueued)
 
-proc enqueueIncoming(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  remoteAddress: sink string
-) {.inline, raises: [], gcsafe.} =
-  var shouldTrigger = false
-  withLock reactor.incomingLock:
-    reactor.incomingQueue.add((clientSocket, move remoteAddress))
-    reactor.incomingQueueNonEmpty.store(true, moSequentiallyConsistent)
-    if reactor.ioInSelect.load(moSequentiallyConsistent) and
-      not reactor.incomingEventArmed:
-      reactor.incomingEventArmed = true
-      shouldTrigger = true
-  if shouldTrigger:
-    reactor.server.trigger(reactor.incomingEvent)
+when not defined(linux) or defined(nimdoc):
+  proc enqueueIncoming(
+    reactor: Reactor,
+    clientSocket: SocketHandle,
+    remoteAddress: sink string
+  ) {.inline, raises: [], gcsafe.} =
+    var shouldTrigger = false
+    withLock reactor.incomingLock:
+      reactor.incomingQueue.add((clientSocket, move remoteAddress))
+      reactor.incomingQueueNonEmpty.store(true, moSequentiallyConsistent)
+      if reactor.ioInSelect.load(moSequentiallyConsistent) and
+        not reactor.incomingEventArmed:
+        reactor.incomingEventArmed = true
+        shouldTrigger = true
+    if shouldTrigger:
+      reactor.server.trigger(reactor.incomingEvent)
 
 proc closeFrame(
   clientSocket: SocketHandle,
@@ -1613,6 +1623,7 @@ proc upgradeToWebSocket*(
   let reactor = request.server.owningReactor(request.reactorIdx)
   withLock reactor.sendQueueLock:
     reactor.activeWebSockets.incl(result)
+    reactor.activeWebSocketsLen.store(reactor.activeWebSockets.len, moRelease)
 
   let hash = sha1(websocketKey & "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
 
@@ -3328,12 +3339,10 @@ proc schedulePipelinedParse(
   ## those bytes: the kernel handed them over in an earlier `recv`, and the
   ## socket has nothing left to wake the selector for. `drainPipelinedParse`
   ## runs the parse after the ready sockets of the pass have had their turn.
-  if dataEntry.requestCounter == 0 and dataEntry.bytesReceived > 0 and
+  if not dataEntry.pipelinedQueued and
+    dataEntry.requestCounter == 0 and dataEntry.bytesReceived > 0 and
     not dataEntry.httpRejected and not dataEntry.upgradedToWebSocket:
-    for pending in reactor.pipelinedPending:
-      if pending.clientSocket == clientSocket and
-        pending.clientId == dataEntry.clientId:
-        return
+    dataEntry.pipelinedQueued = true
     reactor.pipelinedPending.add(
       (clientSocket: clientSocket, clientId: dataEntry.clientId)
     )
@@ -3359,9 +3368,11 @@ proc drainPipelinedParse(
     # The fd can have been reused by a later accept while this entry waited for
     # its pass; the response queue compares clientId for the same reason, and a
     # stale entry that parsed here would read another connection's bytes.
-    if dataEntry.clientId != clientId or dataEntry.upgradedToWebSocket or
-      dataEntry.httpRejected or dataEntry.requestCounter > 0 or
-      dataEntry.bytesReceived == 0:
+    if dataEntry.clientId != clientId:
+      continue
+    dataEntry.pipelinedQueued = false
+    if dataEntry.upgradedToWebSocket or dataEntry.httpRejected or
+      dataEntry.requestCounter > 0 or dataEntry.bytesReceived == 0:
       continue
     let shouldClose =
       if dataEntry.readClosed:
@@ -3397,7 +3408,7 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
             dataEntry.countedInActive = false
             discard server.activeConnections.fetchSub(1, moRelaxed)
           counted = true
-        except Exception as e:
+        except Exception:
           # Tolerated: the descriptor is already gone from the selector, so there
           # is no entry to read and the connection still has to be closed.
           discard
@@ -3410,7 +3421,7 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
     if r.selector != nil:
       try:
         r.selector.close()
-      except Exception as e:
+      except Exception:
         # Tolerated: the selector is already closed, or its descriptor is gone
         # because the process is tearing down. Nothing is left to unregister.
         discard
@@ -3460,22 +3471,22 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
       if r.responseQueued != nil:
         try:
           r.responseQueued.close()
-        except Exception as e:
+        except Exception:
           discard
       if r.sendQueued != nil:
         try:
           r.sendQueued.close()
-        except Exception as e:
+        except Exception:
           discard
       if r.shutdown != nil:
         try:
           r.shutdown.close()
-        except Exception as e:
+        except Exception:
           discard
       if r.incomingEvent != nil:
         try:
           r.incomingEvent.close()
-        except Exception as e:
+        except Exception:
           discard
       `=destroy`(r[])
       deallocShared(r)
@@ -3531,7 +3542,9 @@ proc deliverResponse(
     max(clientDataEntry.requestCounter - 1, 0)
 
   if isWebSocketUpgrade:
-    clientDataEntry.upgradedToWebSocket = true
+    if not clientDataEntry.upgradedToWebSocket:
+      clientDataEntry.upgradedToWebSocket = true
+      inc reactor.liveWebSocketCount
     let websocket = WebSocket(
       server: server,
       clientSocket: clientSocket,
@@ -3632,22 +3645,27 @@ proc sweepTimeouts(
       needClosing.incl(clientSocket)
 
   # Heal stale `activeWebSockets` entries whose connection closed before the
-  # handler finished registering them.
-  var staleWebSockets: seq[WebSocket]
-  withLock reactor.sendQueueLock:
-    if reactor.activeWebSockets.len > 0:
-      for websocket in reactor.activeWebSockets:
-        staleWebSockets.add websocket
-  if staleWebSockets.len > 0:
-    for websocket in staleWebSockets:
-      if reactor.liveWebSocket(websocket):
-        continue
-      withLock reactor.sendQueueLock:
-        reactor.activeWebSockets.excl(websocket)
-        reactor.queuedBytes.del(websocket)
-        reactor.closingWebSockets.excl(websocket)
+  # handler finished registering them. Skip the lock and set copy whenever no
+  # upgrade-race mismatch exists (`activeWebSocketsLen <= liveWebSocketCount`).
+  if reactor.activeWebSocketsLen.load(moAcquire) > reactor.liveWebSocketCount:
+    var staleWebSockets: seq[WebSocket]
+    withLock reactor.sendQueueLock:
+      if reactor.activeWebSockets.len > reactor.liveWebSocketCount:
+        for websocket in reactor.activeWebSockets:
+          staleWebSockets.add websocket
+    if staleWebSockets.len > 0:
+      for websocket in staleWebSockets:
+        if reactor.liveWebSocket(websocket):
+          continue
+        withLock reactor.sendQueueLock:
+          reactor.activeWebSockets.excl(websocket)
+          reactor.activeWebSocketsLen.store(
+            reactor.activeWebSockets.len, moRelease
+          )
+          reactor.queuedBytes.del(websocket)
+          reactor.closingWebSockets.excl(websocket)
 
-proc beginShutdownDrain(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
+proc beginShutdownDrain(reactor: Reactor) {.raises: [], gcsafe.} =
   ## `close()` was called and a drain window is configured: stop accepting and
   ## stop reading on this reactor, while still draining in-flight responses.
   let server = reactor.server
@@ -3661,7 +3679,7 @@ proc beginShutdownDrain(reactor: Reactor) {.raises: [IOSelectorsException], gcsa
     not reactor.listenerClosed:
     try:
       reactor.selector.unregister(reactor.socket)
-    except Exception as e:
+    except Exception:
       server.log(DebugLevel, "Error unregistering server socket")
     reactor.socket.close()
     reactor.listenerClosed = true
@@ -3689,7 +3707,7 @@ proc beginShutdownDrain(reactor: Reactor) {.raises: [IOSelectorsException], gcsa
         dataEntry,
         if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
       )
-    except Exception as e:
+    except Exception:
       server.log(DebugLevel, "Error updating draining client socket")
 
 proc registerAcceptedClient(
@@ -3935,7 +3953,7 @@ proc loopForever(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gc
                   if socket != osInvalidSocket:
                     try:
                       getAddrString(sockAddr.addr)
-                    except Exception as e:
+                    except Exception:
                       ""
                   else:
                     ""
@@ -4060,7 +4078,7 @@ proc loopForever(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gc
                 dataEntry,
                 if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
               )
-            except Exception as e:
+            except Exception:
               dataEntry.markClose(crSelectorError)
               needClosing.incl(readyKey.fd.SocketHandle)
             continue
@@ -4139,7 +4157,7 @@ proc loopForever(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gc
       reactor.noteClose(dataEntry)
       try:
         reactor.selector.unregister(clientSocket)
-      except Exception as e:
+      except Exception:
         server.log(DebugLevel, "Error unregistering client socket")
       finally:
         clientSocket.close()
@@ -4157,9 +4175,14 @@ proc loopForever(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gc
         reactor.queuedBytes.del(key)
         reactor.closingWebSockets.excl(key)
         reactor.activeWebSockets.excl(key)
+        reactor.activeWebSocketsLen.store(
+          reactor.activeWebSockets.len, moRelease
+        )
       if dataEntry.closeDanceCounted and reactor.closeDancesPending > 0:
         dec reactor.closeDancesPending
       if dataEntry.upgradedToWebSocket:
+        if reactor.liveWebSocketCount > 0:
+          dec reactor.liveWebSocketCount
         let websocket = WebSocket(
           server: server,
           clientSocket: clientSocket,
@@ -4191,7 +4214,7 @@ proc loopForever(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gc
         for clientSocket in reactor.clientSockets:
           try:
             reactor.selector.getData(clientSocket).markClose(crDrainDeadline)
-          except Exception as e:
+          except Exception:
             discard
         return
 
@@ -4328,7 +4351,7 @@ proc serve*(
     for i in 1 ..< server.ioThreads:
       createThread(server.reactorThreads[i - 1], reactorProc, server.reactors[i])
       inc server.reactorThreadsStarted
-  except Exception as e:
+  except Exception:
     # Stop any secondary reactors already spawned before destroying shared state.
     for i in 1 ..< server.reactorThreadsStarted + 1:
       server.trigger(server.reactors[i].shutdown)
@@ -4587,7 +4610,7 @@ proc newServer*(
     for i in 0 ..< workerThreads:
       createThread(result.workerThreads[i], workerProc, result)
       inc result.threadsStarted
-  except Exception as e:
+  except Exception:
     # Defect included: whatever was initialised is torn down before the
     # failure is reported, so a half-built server is never handed back.
     result.destroy(true)
