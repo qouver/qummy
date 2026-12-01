@@ -128,12 +128,13 @@ jobs:
         # developer gets locally.
         run: nimble test
       - name: Run the fuzzers
-        # Compile and execute only: these two have no pass/fail verdict, and
-        # `nimble test` does not pick them up.
+        # `nimble test` only runs `tests/test_*.nim`, so the fuzzers and the
+        # parser smoke suite run here explicitly.
         run: |
           set -euo pipefail
           nim c -r -d:qummyNoWorkers tests/fuzz_recv.nim
           nim c -r -d:qummyNoWorkers tests/fuzz_multipart.nim
+          nim c -r -d:qummyNoWorkers tests/smoke_parsers.nim
 
   asan:
     name: asan (overlapping receive buffer)
