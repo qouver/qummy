@@ -3022,9 +3022,13 @@ proc afterSend(
         return false
       if reactor.closeReadClosedOrParse(clientSocket, dataEntry):
         return true
-      # The next buffered request was dispatched: nothing is armed until its
-      # response is queued, which wakes the loop through the response queue.
-      reactor.setSocketEvents(clientSocket, dataEntry, {})
+      # The next buffered request was dispatched or blocked mid-write: keep
+      # Write armed if outgoing bytes remain, otherwise wait for its response.
+      reactor.setSocketEvents(
+        clientSocket,
+        dataEntry,
+        if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
+      )
       return false
     reactor.setSocketEvents(
       clientSocket, dataEntry, readableEvents(reactor, dataEntry)

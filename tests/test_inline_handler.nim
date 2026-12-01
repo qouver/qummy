@@ -27,6 +27,8 @@ proc httpHandler(request: Request) {.gcsafe.} =
   case request.path
   of "/echo":
     request.respond(200, body = request.body)
+  of "/big":
+    request.respond(200, body = repeat('B', 1024 * 1024))
   of "/boom":
     raise newException(ValueError, "intentional boom")
   of "/bad":
@@ -122,6 +124,43 @@ block:
       echo "  inline pipelined x3 + half-close: ok"
     finally:
       sock.close()
+
+  # Pipelined large responses + half-close: afterSend -> closeReadClosedOrParse
+  # must keep Write armed when a subsequent inline response hits srWouldBlock.
+  when defined(posix):
+    block:
+      const count = 12
+      const bigLen = 1024 * 1024
+      let sock = openTcpSocket(port)
+      try:
+        var reqs = ""
+        for i in 0 ..< count:
+          reqs.add "GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        sock.sendAll(reqs)
+        doAssert shutdown(sock, SHUT_WR) == 0
+        var buf = newString(65536)
+        var totalBytes = 0
+        var closed = false
+        let deadline = getMonoTime().ticks + 5_000_000_000'i64
+        while getMonoTime().ticks < deadline:
+          let remaining = int((deadline - getMonoTime().ticks) div 1_000_000)
+          if remaining <= 0:
+            break
+          var readable = @[sock]
+          if selectRead(readable, remaining) == 0:
+            break
+          let n = sock.recv(buf[0].addr, buf.len.cint, 0)
+          if n <= 0:
+            closed = true
+            break
+          totalBytes += n
+        doAssert closed,
+          "inline pipelined large half-close hung after " & $totalBytes & " bytes"
+        doAssert totalBytes > count * bigLen,
+          "truncated pipelined large responses: " & $totalBytes
+        echo "  inline pipelined x12 1MB + half-close: ok"
+      finally:
+        sock.close()
 
   # 500 on handler exception.
   block:
