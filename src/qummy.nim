@@ -146,6 +146,8 @@ type
     reqKeepAlive: bool
     responded: bool
     upgraded: bool
+    inlineDataEntry: DataEntry
+    inlineNeedsClose: ptr bool
 
   Request* = ptr RequestObj
 
@@ -212,6 +214,7 @@ type
     maxHeadersLen, maxBodyLen, maxMessageLen: int
     maxConnections, maxQueuedTasks, maxQueuedBytes: int
     tcpNoDelay: bool
+    inlineHandler: bool
     headerTimeout, bodyTimeout, idleTimeout, writeTimeout: float64 # Seconds
     websocketIdleTimeout: float64 # Seconds
     # How long a `close()` may wait for responses already in flight. On
@@ -388,6 +391,7 @@ type
       # still reads the response. Read is not armed again for this connection,
       # because a level-triggered selector would report the EOF every pass.
       readClosed: bool
+      inInlineHandler: bool
       sendsWaitingForUpgrade: seq[OutgoingBuffer]
       requestCounter: int # Incoming request incs, outgoing response decs
       armedEvents: set[Event] # Current selector event mask registered for this socket
@@ -1149,6 +1153,13 @@ proc httpDate(): string {.raises: [], gcsafe.} =
     cachedDateStr = move buf
   result = cachedDateStr
 
+proc deliverResponse(
+  server: Server,
+  clientSocket: SocketHandle,
+  clientDataEntry: DataEntry,
+  encodedResponse: sink OutgoingBuffer
+): bool {.raises: [IOSelectorsException], gcsafe.}
+
 proc respond*(
   request: Request,
   statusCode: int,
@@ -1281,7 +1292,23 @@ proc respond*(
     # 101 Switching Protocols ends the HTTP response cycle for this request
     request.upgraded = true
 
-  request.server.enqueueResponse(move encodedResponse)
+  if request.inlineDataEntry != nil:
+    if request.inlineNeedsClose != nil and request.inlineNeedsClose[]:
+      return
+    try:
+      if request.server.deliverResponse(
+        request.clientSocket,
+        request.inlineDataEntry,
+        move encodedResponse
+      ):
+        if request.inlineNeedsClose != nil:
+          request.inlineNeedsClose[] = true
+    except Exception:
+      request.inlineDataEntry.markClose(crSelectorError)
+      if request.inlineNeedsClose != nil:
+        request.inlineNeedsClose[] = true
+  else:
+    request.server.enqueueResponse(move encodedResponse)
 
 const hostChars = {
   'a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~', '!', '$', '&', '\'',
@@ -1579,6 +1606,48 @@ proc countDroppedEventBytes(
       " bytes dropped so far)"
     )
 
+proc executeHttpRequest(server: Server, request: Request) {.raises: [], gcsafe.} =
+  ## Runs the HTTP request handler with Qummy's standard error-to-status mapping
+  ## (426 / 400 / 500) and unresponded-handler guard. Shared by worker threads
+  ## and the opt-in inline fast path so both paths behave identically.
+  try:
+    server.handler(request)
+  except WebSocketVersionError:
+    # RFC 6455 4.2.2: name the version we speak instead of a 500. A
+    # deliberate rejection is not a server error, so no stack trace.
+    if not request.responded and not request.upgraded:
+      var headers: HttpHeaders
+      headers["Sec-WebSocket-Version"] = "13"
+      headers["Connection"] = "close"
+      request.respond(426, headers)
+  except BadRequestError:
+    # A request the library refused as malformed, answered 400 for the same
+    # reason: no stack trace for a client's mistake. Nothing more is read
+    # from it, so the connection closes with the response.
+    if not request.responded and not request.upgraded:
+      var headers: HttpHeaders
+      headers["Connection"] = "close"
+      request.respond(400, headers)
+  except Exception as e:
+    # A Defect from a caller's handler is caught here on purpose: a bug in
+    # one handler answers 500 for that request instead of killing the
+    # thread and every connection it serves. This is why the 500 is
+    # kept for Defects as well as CatchableError.
+    server.log(
+      ErrorLevel,
+      "Handler exception: " & e.msg & " " & e.getStackTrace()
+    )
+    if not request.responded and not request.upgraded:
+      request.respond(500)
+  if not request.responded and not request.upgraded:
+    # A handler that returns without responding would otherwise leave
+    # `requestCounter` incremented forever, bypassing `idleTimeout` and
+    # holding `close()` until `shutdownDrainTimeout`.
+    server.log(ErrorLevel, "Handler returned without responding")
+    var headers: HttpHeaders
+    headers["Connection"] = "close"
+    request.respond(500, headers)
+
 proc workerProc(server: Server) {.raises: [].} =
   # The worker threads run the task queue here
   let server = server
@@ -1587,43 +1656,7 @@ proc workerProc(server: Server) {.raises: [].} =
 
   proc runTask(task: WorkerTask): Request =
     if task.request != nil:
-      try:
-        server.handler(task.request)
-      except WebSocketVersionError:
-        # RFC 6455 4.2.2: name the version we speak instead of a 500. A
-        # deliberate rejection is not a server error, so no stack trace.
-        if not task.request.responded and not task.request.upgraded:
-          var headers: HttpHeaders
-          headers["Sec-WebSocket-Version"] = "13"
-          headers["Connection"] = "close"
-          task.request.respond(426, headers)
-      except BadRequestError:
-        # A request the library refused as malformed, answered 400 for the same
-        # reason: no stack trace for a client's mistake. Nothing more is read
-        # from it, so the connection closes with the response.
-        if not task.request.responded and not task.request.upgraded:
-          var headers: HttpHeaders
-          headers["Connection"] = "close"
-          task.request.respond(400, headers)
-      except Exception as e:
-        # A Defect from a caller's handler is caught here on purpose: a bug in
-        # one handler answers 500 for that request instead of killing the
-        # worker thread and every connection it serves. This is why the 500 is
-        # kept for Defects as well as CatchableError.
-        server.log(
-          ErrorLevel,
-          "Handler exception: " & e.msg & " " & e.getStackTrace()
-        )
-        if not task.request.responded and not task.request.upgraded:
-          task.request.respond(500)
-      if not task.request.responded and not task.request.upgraded:
-        # A handler that returns without responding would otherwise leave
-        # `requestCounter` incremented forever, bypassing `idleTimeout` and
-        # holding `close()` until `shutdownDrainTimeout`.
-        server.log(ErrorLevel, "Handler returned without responding")
-        var headers: HttpHeaders
-        headers["Connection"] = "close"
-        task.request.respond(500, headers)
+      server.executeHttpRequest(task.request)
       {.gcsafe.}:
         `=destroy`(task.request[])
       return task.request
@@ -2252,7 +2285,7 @@ proc dispatchPendingWebSockets(server: Server) {.raises: [].} =
         )
 
 proc acquireRequest(server: Server): Request {.inline, raises: [].} =
-  if server.ioRequestPool.len == 0:
+  if server.ioRequestPool.len == 0 and not server.inlineHandler:
     withLock server.taskQueueLock:
       let take = min(server.requestPoolLen, 64)
       for _ in 0 ..< take:
@@ -2264,6 +2297,30 @@ proc acquireRequest(server: Server): Request {.inline, raises: [].} =
     zeroMem(result, sizeof(RequestObj))
   else:
     result = cast[Request](allocShared0(sizeof(RequestObj)))
+
+proc executeInlineRequest(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  request: Request
+): bool {.raises: [], gcsafe.} =
+  ## Runs a parsed HTTP request directly on the owning reactor thread,
+  ## bypassing the task queue, response queue, and SelectEvent wakeup.
+  var needsClose = false
+  dataEntry.inInlineHandler = true
+  request.inlineDataEntry = dataEntry
+  request.inlineNeedsClose = addr needsClose
+  server.executeHttpRequest(request)
+  dataEntry.inInlineHandler = false
+  request.inlineDataEntry = nil
+  request.inlineNeedsClose = nil
+  {.gcsafe.}:
+    `=destroy`(request[])
+  if server.ioRequestPool.len < requestPoolCap:
+    server.ioRequestPool.add(request)
+  else:
+    deallocShared(request)
+  needsClose
 
 proc popRequest(
   server: Server,
@@ -2376,7 +2433,7 @@ proc parseRequests(
   clientSocket: SocketHandle,
   dataEntry: DataEntry,
   parsedRequest: var Request
-): ParseResult {.raises: [].} =
+): ParseResult {.raises: [], gcsafe.} =
   ## Parses at most one request out of `recvBuf` and dispatches it when it is
   ## complete. `afterRecvHttp` calls this again while it returns
   ## `prDispatched`, so bytes that arrived in one Read and carry several
@@ -2896,14 +2953,17 @@ proc afterRecvHttp(
   dataEntry: DataEntry,
   pendingTasks: var seq[PendingRequest]
 ): bool {.raises: [].} =
-  ## Parses one request out of `recvBuf` and appends it to `pendingTasks` for
-  ## batched enqueueing at the end of the pass.
+  ## Parses one request out of `recvBuf` and either executes it inline
+  ## (`inlineHandler = true`) or appends it to `pendingTasks` for batched
+  ## enqueueing at the end of the pass.
   var parsedRequest: Request
   case server.parseRequests(clientSocket, dataEntry, parsedRequest)
   of prClose:
     dataEntry.markClose(crParserClose)
     true
   of prDispatched:
+    if server.inlineHandler:
+      return server.executeInlineRequest(clientSocket, dataEntry, parsedRequest)
     pendingTasks.add(PendingRequest(
       clientSocket: clientSocket,
       dataEntry: dataEntry,
@@ -2925,6 +2985,8 @@ proc afterRecvHttp(
     dataEntry.markClose(crParserClose)
     true
   of prDispatched:
+    if server.inlineHandler:
+      return server.executeInlineRequest(clientSocket, dataEntry, parsedRequest)
     server.dispatch(clientSocket, dataEntry, parsedRequest)
     false
   of prWaitForData, prRejected:
@@ -3012,11 +3074,17 @@ proc headIsSent(dataEntry: DataEntry): bool {.inline.} =
   outgoingBuffer.bytesSent == outgoingBuffer.buffer1.len +
     outgoingBuffer.buffer2.len
 
+proc schedulePipelinedParse(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+) {.raises: [], gcsafe.}
+
 proc closeReadClosedOrParse(
   server: Server,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
-): bool {.raises: [].} =
+): bool {.raises: [], gcsafe.} =
   ## Decides what a half-closed connection does once nothing is in flight and
   ## nothing is left to write. Rows 4+5 make a half-close the end of the peer's
   ## requests, not an abort: a request already in `recvBuf` was received before
@@ -3025,33 +3093,43 @@ proc closeReadClosedOrParse(
   ## (a partial head or a partial body) can never become one, so the connection
   ## closes now instead of waiting for the idle deadline. Returns true when the
   ## connection must close.
-  if dataEntry.requestCounter > 0 or dataEntry.outgoingBuffers.len > 0:
-    return false
-  if dataEntry.bytesReceived == 0 or server.draining or
-    dataEntry.upgradedToWebSocket or dataEntry.httpRejected:
-    dataEntry.markClose(crRecvEof)
-    return true
-  var parsedRequest: Request
-  case server.parseRequests(clientSocket, dataEntry, parsedRequest)
-  of prDispatched:
-    server.dispatch(clientSocket, dataEntry, parsedRequest)
-    false
-  of prRejected:
-    # A 400 was queued: the connection is still owed that response before it
-    # can close.
-    false
-  of prClose:
-    dataEntry.markClose(crParserClose)
-    true
-  of prWaitForData:
-    dataEntry.markClose(crRecvEof)
-    true
+  var parsed = 0
+  while true:
+    if dataEntry.requestCounter > 0 or dataEntry.outgoingBuffers.len > 0:
+      return false
+    if dataEntry.bytesReceived == 0 or server.draining or
+      dataEntry.upgradedToWebSocket or dataEntry.httpRejected:
+      dataEntry.markClose(crRecvEof)
+      return true
+    if server.inlineHandler and parsed >= maxRequestsPerRecvEvent:
+      server.schedulePipelinedParse(clientSocket, dataEntry)
+      return false
+    var parsedRequest: Request
+    case server.parseRequests(clientSocket, dataEntry, parsedRequest)
+    of prDispatched:
+      if server.inlineHandler:
+        inc parsed
+        if server.executeInlineRequest(clientSocket, dataEntry, parsedRequest):
+          return true
+        continue
+      server.dispatch(clientSocket, dataEntry, parsedRequest)
+      return false
+    of prRejected:
+      # A 400 was queued: the connection is still owed that response before it
+      # can close.
+      return false
+    of prClose:
+      dataEntry.markClose(crParserClose)
+      return true
+    of prWaitForData:
+      dataEntry.markClose(crRecvEof)
+      return true
 
 proc afterSend(
   server: Server,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
-): bool {.raises: [IOSelectorsException].} =
+): bool {.raises: [IOSelectorsException], gcsafe.} =
   let
     outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
     totalBytes = outgoingBuffer.buffer1.len + outgoingBuffer.buffer2.len
@@ -3096,6 +3174,11 @@ proc afterSend(
   if dataEntry.outgoingBuffers.len == 0:
     server.releaseRecvBuf(dataEntry)
     if dataEntry.readClosed:
+      if dataEntry.inInlineHandler:
+        # Caller (`executeInlineRequest` / `closeReadClosedOrParse`) continues
+        # or closes iteratively without recursing through `afterSend`.
+        server.setSocketEvents(clientSocket, dataEntry, {})
+        return false
       if server.closeReadClosedOrParse(clientSocket, dataEntry):
         return true
       # The next buffered request was dispatched: nothing is armed until its
@@ -3110,7 +3193,7 @@ proc writeQueuedNow(
   server: Server,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
-): bool {.raises: [IOSelectorsException].} =
+): bool {.raises: [IOSelectorsException], gcsafe.} =
   ## Performance row 3: writes the queued outgoing buffers in the pass that
   ## queued them instead of waiting for a Write event, which costs a wake, a
   ## mask update and a kevent drop per response. A send the socket does not
@@ -3143,7 +3226,7 @@ proc schedulePipelinedParse(
   server: Server,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
-) {.raises: [].} =
+) {.raises: [], gcsafe.} =
   ## A response for this connection has just been queued, so the next request
   ## already sitting in `recvBuf` can be parsed now. No Read event will report
   ## those bytes: the kernel handed them over in an earlier `recv`, and the
@@ -3184,7 +3267,12 @@ proc drainPipelinedParse(
       dataEntry.httpRejected or dataEntry.requestCounter > 0 or
       dataEntry.bytesReceived == 0:
       continue
-    if server.afterRecvHttp(clientSocket, dataEntry, pendingTasks):
+    let shouldClose =
+      if dataEntry.readClosed:
+        server.closeReadClosedOrParse(clientSocket, dataEntry)
+      else:
+        server.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
+    if shouldClose:
       needClosing.incl(clientSocket)
     else:
       server.releaseRecvBuf(dataEntry)
@@ -3301,6 +3389,58 @@ proc forgetQueuedBytes(server: Server, frame: OutgoingBuffer) {.raises: [].} =
       server.queuedBytes[key] = left
     else:
       server.queuedBytes.del(key)
+
+proc deliverResponse(
+  server: Server,
+  clientSocket: SocketHandle,
+  clientDataEntry: DataEntry,
+  encodedResponse: sink OutgoingBuffer
+): bool {.raises: [IOSelectorsException], gcsafe.} =
+  ## Appends a response to `clientDataEntry.outgoingBuffers`, transitions the
+  ## connection if it is a WebSocket upgrade, writes immediately via
+  ## `writeQueuedNow`, and schedules any buffered pipelined request. Shared by
+  ## the `responseQueue` drain loop and the opt-in inline fast path.
+  let isWebSocketUpgrade = encodedResponse.isWebSocketUpgrade
+  if clientDataEntry.outgoingBuffers.len == 0:
+    clientDataEntry.lastActivityAt = server.loopNow()
+  clientDataEntry.outgoingBuffers.addLast(move encodedResponse)
+
+  clientDataEntry.requestCounter =
+    max(clientDataEntry.requestCounter - 1, 0)
+
+  if isWebSocketUpgrade:
+    clientDataEntry.upgradedToWebSocket = true
+    let websocket = WebSocket(
+      server: server,
+      clientSocket: clientSocket,
+      clientId: clientDataEntry.clientId
+    )
+    withLock server.websocketQueuesLock:
+      server.websocketQueues[websocket] = initDeque[WebSocketUpdate]()
+      server.websocketClaimed[websocket] = false
+    websocket.postWebSocketUpdate(WebSocketUpdate(event: OpenEvent))
+    # Are there any sends that were waiting for this response?
+    if clientDataEntry.sendsWaitingForUpgrade.len > 0:
+      for encodedFrame in clientDataEntry.sendsWaitingForUpgrade.mitems:
+        if clientDataEntry.closeFrameQueuedAt > 0:
+          server.log(DebugLevel, "Dropped message after WebSocket close")
+          server.forgetQueuedBytes(encodedFrame)
+        else:
+          let frameIsClose = encodedFrame.isCloseFrame
+          clientDataEntry.outgoingBuffers.addLast(move encodedFrame)
+          if frameIsClose:
+            server.noteCloseQueued(clientDataEntry)
+      clientDataEntry.sendsWaitingForUpgrade.setLen(0)
+  # Performance row 3: write it now, in this pass, instead of waking
+  # the loop again for a Write event. Anything the socket does not
+  # take stays queued with Write armed.
+  if server.writeQueuedNow(clientSocket, clientDataEntry):
+    return true
+  # The next pipelined request, if the buffer already holds a
+  # complete one, is parsed in this pass: no Read event is coming
+  # for bytes the kernel already handed over.
+  server.schedulePipelinedParse(clientSocket, clientDataEntry)
+  false
 
 proc sweepTimeouts(
   server: Server,
@@ -3537,55 +3677,14 @@ proc loopForever(server: Server) {.raises: [OSError, IOSelectorsException].} =
         let
           clientSocket = encodedResponse.clientSocket
           clientId = encodedResponse.clientId
-          isWebSocketUpgrade = encodedResponse.isWebSocketUpgrade
         if clientSocket in server.selector:
           let clientDataEntry =
             server.selector.getData(clientSocket)
           if clientId == clientDataEntry.clientId:
-            if clientDataEntry.outgoingBuffers.len == 0:
-              clientDataEntry.lastActivityAt = passNow
-            clientDataEntry.outgoingBuffers.addLast(move encodedResponse)
-
-            clientDataEntry.requestCounter =
-              max(clientDataEntry.requestCounter - 1, 0)
-
-            if isWebSocketUpgrade:
-              clientDataEntry.upgradedToWebSocket = true
-              let websocket = WebSocket(
-                server: server,
-                clientSocket: clientSocket,
-                clientId: clientId
-              )
-              withLock server.websocketQueuesLock:
-                server.websocketQueues[websocket] = initDeque[WebSocketUpdate]()
-                server.websocketClaimed[websocket] = false
-              websocket.postWebSocketUpdate(WebSocketUpdate(event: OpenEvent))
-              # Are there any sends that were waiting for this response?
-              if clientDataEntry.sendsWaitingForUpgrade.len > 0:
-                for encodedFrame in clientDataEntry.sendsWaitingForUpgrade.mitems:
-                  if clientDataEntry.closeFrameQueuedAt > 0:
-                    server.log(DebugLevel, "Dropped message after WebSocket close")
-                    server.forgetQueuedBytes(encodedFrame)
-                  else:
-                    let frameIsClose = encodedFrame.isCloseFrame
-                    clientDataEntry.outgoingBuffers.addLast(move encodedFrame)
-                    if frameIsClose:
-                      server.noteCloseQueued(clientDataEntry)
-                clientDataEntry.sendsWaitingForUpgrade.setLen(0)
-            # Performance row 3: write it now, in this pass, instead of waking
-            # the loop again for a Write event. Anything the socket does not
-            # take stays queued with Write armed.
-            if server.writeQueuedNow(
-              clientSocket, clientDataEntry
+            if server.deliverResponse(
+              clientSocket, clientDataEntry, move encodedResponse
             ):
               needClosing.incl(clientSocket)
-            else:
-              # The next pipelined request, if the buffer already holds a
-              # complete one, is parsed in this pass: no Read event is coming
-              # for bytes the kernel already handed over.
-              server.schedulePipelinedParse(
-                clientSocket, clientDataEntry
-              )
           else:
             # Was this file descriptor reused for a different client?
             server.log(DebugLevel, "Dropped response to disconnected client")
@@ -4106,11 +4205,13 @@ proc newServer*(
   idleTimeout = 10.0, # Seconds
   shutdownDrainTimeout = 10.0, # Seconds
   writeTimeout = 30.0, # Seconds
-  websocketIdleTimeout = 0.0 # Seconds
+  websocketIdleTimeout = 0.0, # Seconds
+  inlineHandler = false
 ): Server {.raises: [QummyError].} =
   ## Creates a new HTTP server. The request handler will be called for incoming
   ## HTTP requests. The WebSocket handler will be called for WebSocket events.
-  ## Calls to the HTTP, WebSocket and log handlers are made from worker threads.
+  ## Calls to the HTTP, WebSocket and log handlers are made from worker threads
+  ## (unless `inlineHandler` is enabled, see below).
   ## WebSocket events are dispatched serially per connection. This means your
   ## WebSocket handler must return from a call before the next call will be
   ## dispatched for the same connection.
@@ -4121,6 +4222,16 @@ proc newServer*(
   ## CPU-bound or in-memory APIs, lower `workerThreads` to roughly `1..2x`
   ## cores (or `2..8` threads) to reduce lock contention and wakeup overhead
   ## and improve tail latency.
+  ##
+  ## **WARNING (`inlineHandler`)**: `inlineHandler = true` is strictly opt-in
+  ## for fast, non-blocking HTTP handlers only (in-memory lookups, health
+  ## checks, static/cached responses). When enabled, HTTP handlers execute
+  ## directly on the owning IO reactor thread and write responses inline with
+  ## zero queue locks or wakeups — **any blocking I/O, sleep, or slow compute
+  ## inside an inline handler will stall every connection on that reactor**.
+  ## `workerThreads = 0` is safe when `inlineHandler = true` and
+  ## `websocketHandler == nil` (WebSocket events still run on worker threads,
+  ## so keep `workerThreads >= 1` whenever `websocketHandler != nil`).
   ##
   ## Every connection has HTTP deadlines, in seconds. A client that sends
   ## nothing at all, or that is done with a request and sends no next one on
@@ -4205,7 +4316,7 @@ proc newServer*(
   if handler == nil:
     raise newException(QummyError, "The request handler must not be nil")
 
-  var workerThreads = workerThreads
+  var workerThreads = max(workerThreads, 0)
   when defined(qummyNoWorkers): # For testing, fuzzing etc
     workerThreads = 0
 
@@ -4222,6 +4333,7 @@ proc newServer*(
   result.maxQueuedEventBytes = maxQueuedEventBytes
   result.maxAwaitingDispatch = maxAwaitingDispatch
   result.tcpNoDelay = tcpNoDelay
+  result.inlineHandler = inlineHandler
   result.headerTimeout = headerTimeout
   result.bodyTimeout = bodyTimeout
   result.idleTimeout = idleTimeout
