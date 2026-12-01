@@ -33,6 +33,10 @@ block formatIsPrometheusText004:
   # The build-info gauge is labelled with the version, and its value is 1.
   doAssert "qummy_build_info{version=\"0.9.0\"} 1" in text
 
+block versionLabelEscapesSpecialCharacters:
+  let text = formatPrometheus(ServerMetrics(), "qummy", "0.9\"a\\b\nc")
+  doAssert "qummy_build_info{version=\"0.9\\\"a\\\\b\\nc\"} 1\n" in text, text
+
 block everyMetricHasHelpAndType:
   let text = formatPrometheus(ServerMetrics(), "svc")
   var

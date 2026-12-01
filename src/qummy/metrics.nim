@@ -15,10 +15,19 @@ type
 proc line(name, help, kind, value: string): MetricLine =
   (name, help, kind, value)
 
+proc escapeLabelValue(value: string): string {.raises: [], gcsafe.} =
+  ## Escapes `\`, `"`, and `\n` per Prometheus text exposition format 0.0.4.
+  result = newStringOfCap(value.len)
+  for c in value:
+    case c
+    of '\\': result.add "\\\\"
+    of '"': result.add "\\\""
+    of '\n': result.add "\\n"
+    else: result.add c
+
 proc metricLines(
   metrics: ServerMetrics,
-  prefix: string,
-  version: string
+  prefix: string
 ): seq[MetricLine] {.raises: [], gcsafe.} =
   result = @[
     line(prefix & "_active_connections",
@@ -90,11 +99,11 @@ proc formatPrometheus*(
   ## Formats a snapshot in the Prometheus text exposition format 0.0.4. Lines
   ## are LF-only, every metric gets `# HELP` and `# TYPE`, and no label is
   ## high-cardinality (there is at most the one `version` label).
-  for (name, help, kind, value) in metrics.metricLines(prefix, version):
+  for (name, help, kind, value) in metrics.metricLines(prefix):
     result.add "# HELP " & name & " " & help & "\n"
     result.add "# TYPE " & name & " " & kind & "\n"
     if name == prefix & "_build_info":
-      result.add name & "{version=\"" & version & "\"} 1\n"
+      result.add name & "{version=\"" & escapeLabelValue(version) & "\"} 1\n"
     else:
       result.add name & " " & value & "\n"
 
