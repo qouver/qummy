@@ -91,6 +91,21 @@ block ipv6AggregatesBySlashSixtyFour:
   ).allowed
   doAssert limiter.take(normalizePeerKey("2001:db8:1:3::1"), nowNs).allowed
 
+block normalizePeerKeyHandlesAllMappedIpv4Forms:
+  doAssert normalizePeerKey("::ffff:10.1.2.3") == "10.1.2.3"
+  doAssert normalizePeerKey("::FFFF:10.1.2.3") == "10.1.2.3"
+  doAssert normalizePeerKey("0:0:0:0:0:ffff:10.1.2.3") == "10.1.2.3"
+  doAssert normalizePeerKey("0000:0000:0000:0000:0000:FFFF:10.1.2.3") == "10.1.2.3"
+  doAssert normalizePeerKey("::ffff:0a01:0203") == "10.1.2.3"
+  doAssert normalizePeerKey("::FFFF:a01:203") == "10.1.2.3"
+  doAssert normalizePeerKey("0:0:0:0:0:ffff:0a01:0203") == "10.1.2.3"
+  doAssert normalizePeerKey("2001:0db8::1") == normalizePeerKey("2001:db8::2")
+  doAssert normalizePeerKey("unix") == "unix"
+  doAssert normalizePeerKey("") == ""
+  # Malformed IPv6 stays verbatim rather than crashing or matching valid keys.
+  doAssert normalizePeerKey("::ffff:999.1.2.3") == "::ffff:999.1.2.3"
+  doAssert normalizePeerKey("2001::1::2") == "2001::1::2"
+
 block concurrentTakesNeverOverGrant:
   var config = defaultRateLimitConfig()
   config.requestsPerSecond = 0.001 # Effectively no refill within the test.
