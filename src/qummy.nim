@@ -44,11 +44,11 @@ elif defined(posix) and (not defined(linux) or defined(nimdoc)):
   when defined(macosx):
     from std/posix import
       TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg,
-      MSG_NOSIGNAL, accept, SO_NOSIGPIPE
+      MSG_NOSIGNAL, accept, SO_NOSIGPIPE, IPPROTO_IPV6, IPV6_V6ONLY
   else:
     from std/posix import
       TCP_NODELAY, EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg,
-      MSG_NOSIGNAL, accept
+      MSG_NOSIGNAL, accept, IPPROTO_IPV6, IPV6_V6ONLY
 
 import std/locks
 
@@ -3948,13 +3948,13 @@ proc loopForever(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gc
             let (clientSocket, remoteAddress) =
               when defined(posix) and not defined(nimdoc):
                 var
-                  sockAddr: SockAddr
+                  sockAddr: Sockaddr_storage
                   addrLen = sizeof(sockAddr).SockLen
                 let socket =
                   when defined(linux):
                     accept4(
                       reactor.socket,
-                      sockAddr.addr,
+                      cast[ptr SockAddr](sockAddr.addr),
                       addrLen.addr,
                       SOCK_CLOEXEC or SOCK_NONBLOCK
                     )
@@ -3962,11 +3962,15 @@ proc loopForever(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gc
                     # Call posix.accept directly so errno (EAGAIN/EWOULDBLOCK)
                     # is never clobbered by nativesockets.accept's setInheritable
                     # on osInvalidSocket.
-                    posix.accept(reactor.socket, sockAddr.addr, addrLen.addr)
+                    posix.accept(
+                      reactor.socket,
+                      cast[ptr SockAddr](sockAddr.addr),
+                      addrLen.addr
+                    )
                 let sockAddrStr =
                   if socket != osInvalidSocket:
                     try:
-                      getAddrString(sockAddr.addr)
+                      getAddrString(cast[ptr SockAddr](sockAddr.addr))
                     except Exception:
                       ""
                   else:
@@ -4246,13 +4250,27 @@ proc reactorProc(reactor: Reactor) {.thread, raises: [].} =
       if r != nil and r.shutdown != nil:
         server.trigger(r.shutdown)
 
+proc listenerBindTarget(
+  address: string
+): tuple[address: string, domain: Domain] {.raises: [].} =
+  let normalized =
+    if address.len >= 2 and address[0] == '[' and address[^1] == ']':
+      address[1 .. ^2]
+    else:
+      address
+  let domain =
+    if ':' in normalized: Domain.AF_INET6
+    else: Domain.AF_INET
+  (normalized, domain)
+
 proc createListenerSocket(
   address: string,
   port: Port,
   reusePort: bool
 ): SocketHandle {.raises: [OSError].} =
+  let (bindAddress, domain) = listenerBindTarget(address)
   result = createNativeSocket(
-    Domain.AF_INET,
+    domain,
     SockType.SOCK_STREAM,
     Protocol.IPPROTO_TCP,
     false
@@ -4262,14 +4280,20 @@ proc createListenerSocket(
   try:
     result.setBlocking(false)
     result.setSockOptInt(SOL_SOCKET, SO_REUSEADDR, 1)
+    when defined(posix) and not defined(nimdoc):
+      if domain == Domain.AF_INET6 and bindAddress == "::":
+        try:
+          result.setSockOptInt(IPPROTO_IPV6.int, IPV6_V6ONLY.int, 0)
+        except OSError:
+          discard # OS may disallow clearing IPV6_V6ONLY; continue IPv6-only
     when defined(linux) and not defined(nimdoc):
       if reusePort:
         result.setSockOptInt(SOL_SOCKET, SO_REUSEPORT, 1)
 
     let ai = getAddrInfo(
-      address,
+      bindAddress,
       port,
-      Domain.AF_INET,
+      domain,
       SockType.SOCK_STREAM,
       Protocol.IPPROTO_TCP,
     )
@@ -4327,8 +4351,8 @@ proc serve*(
   address = "localhost"
 ) {.raises: [QummyError].} =
   ## The server will serve on the address and port. The default address is
-  ## localhost. Use "0.0.0.0" to make the server externally accessible (with
-  ## caution).
+  ## localhost. Use "0.0.0.0" for IPv4 wildcard or "::" for IPv6/dual-stack
+  ## wildcard (with caution), or "::1" for IPv6 loopback.
   ## This call does not return unless server.close() is called from another
   ## thread.
 
@@ -4340,11 +4364,13 @@ proc serve*(
 
   try:
     when defined(linux) and not defined(nimdoc):
-      let reusePort = server.ioThreads > 1
+      let
+        reusePort = server.ioThreads > 1
+        (_, listenerDomain) = listenerBindTarget(address)
       server.reactors[0].socket = createListenerSocket(address, port, reusePort)
       let boundPort =
         if reusePort and port == Port(0):
-          server.reactors[0].socket.getLocalAddr(Domain.AF_INET)[1]
+          server.reactors[0].socket.getLocalAddr(listenerDomain)[1]
         else:
           port
       server.reactors[0].selector.registerHandle2(
