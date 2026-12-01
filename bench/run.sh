@@ -7,11 +7,16 @@
 #
 #   ./bench/run.sh
 #
-# Tune with WRK_ARGS, WRK_RUNS and PORT. Results describe one machine at one
-# moment. Do not compare them with measurements from other hardware.
+# Tune with WRK_ARGS, WRK_RUNS, PORT and QUMMY_WORKERS. Results describe one
+# machine at one moment. Do not compare them with measurements from other
+# hardware.
 set -eu
 
-WRK_ARGS=${WRK_ARGS:-"-t10 -c100 -d10s"}
+# bash prints 0m10.030s and dash 10.03; the parser below accepts both.
+TIMEFORMAT='real %R user %U sys %S'
+export TIMEFORMAT
+
+WRK_ARGS=${WRK_ARGS:-"-t10 -c100 -d10s --latency"}
 WRK_RUNS=${WRK_RUNS:-3}
 PORT=${PORT:-8080}
 export PORT
@@ -22,10 +27,21 @@ BIN=${TMPDIR:-/tmp}/qummy-bench-$$
 TABLE=$BIN/table.md
 RAW=$BIN/raw.txt
 SKIPPED=$BIN/skipped.md
+CPU=$BIN/cpu.txt
 SERVER_PID=
+RSS_SAMPLER_PID=
 LOG=
 
+stop_rss_sampler() {
+  if [ -n "$RSS_SAMPLER_PID" ]; then
+    kill "$RSS_SAMPLER_PID" 2>/dev/null || true
+    wait "$RSS_SAMPLER_PID" 2>/dev/null || true
+    RSS_SAMPLER_PID=
+  fi
+}
+
 cleanup() {
+  stop_rss_sampler
   if [ -n "$SERVER_PID" ]; then
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
@@ -56,6 +72,109 @@ mkdir -p "$BIN" "$ROOT/bench/results"
 : > "$TABLE"
 : > "$RAW"
 : > "$SKIPPED"
+: > "$CPU"
+
+# cpu_seconds <pid>: CPU time this process has used so far, in seconds. Both
+# `ps` formats are handled: macOS "0:01.34" and Linux "00:00:01".
+cpu_seconds() {
+  ps -o time= -p "$1" 2>/dev/null | awk '
+    NF {
+      gsub(/[ \t]/, "")
+      n = split($0, days, "-")
+      n = split(days[n], parts, ":")
+      sec = 0
+      for (i = 1; i <= n; i++) sec = sec * 60 + parts[i]
+      printf "%.2f", sec
+      exit
+    }
+    END { if (!NF) printf "0" }'
+}
+
+# rss_kb <pid>: resident set size in KiB (`ps` reports KiB on macOS and Linux).
+rss_kb() {
+  ps -o rss= -p "$1" 2>/dev/null | awk '
+    NF && $1 ~ /^[0-9]+$/ { v = $1; exit }
+    END { print (v != "" ? v : 0) }'
+}
+
+# sample_rss <pid> <out> <initial_peak>: polls server RSS while alive and keeps
+# the highest KiB observed in <out>.
+sample_rss() {
+  pid=$1
+  out=$2
+  peak=$3
+  while kill -0 "$pid" 2>/dev/null; do
+    rss=$(rss_kb "$pid")
+    if [ "$rss" -gt "$peak" ]; then
+      peak=$rss
+      printf '%s\n' "$peak" > "$out.tmp" 2>/dev/null &&
+        mv -f "$out.tmp" "$out" 2>/dev/null || true
+    fi
+    sleep 0.2
+  done
+}
+
+# wrk_percentile <pct> <wrk_output>: extracts latency token (e.g. "1.23ms") for
+# <pct> ("50%" / "99%") from wrk's Latency Distribution block, or empty when
+# --latency was not passed.
+wrk_percentile() {
+  printf '%s\n' "$2" | awk -v pct="$1" '
+    /Latency Distribution/ { in_dist = 1; next }
+    in_dist && $1 == pct { print $2; exit }
+    in_dist && NF != 2 { in_dist = 0 }'
+}
+
+# median_latency <token...>: median of wrk latency tokens (us/ms/s/m/h) sorted
+# numerically in microseconds and formatted back, or "-" if none.
+median_latency() {
+  if [ $# -eq 0 ]; then
+    printf '%s' "-"
+    return
+  fi
+  printf '%s\n' "$@" | awk '
+    function to_us(s) {
+      if (s ~ /^[0-9.]+us$/) { sub(/us$/, "", s); return s + 0 }
+      if (s ~ /^[0-9.]+ms$/) { sub(/ms$/, "", s); return (s + 0) * 1000 }
+      if (s ~ /^[0-9.]+s$/)  { sub(/s$/,  "", s); return (s + 0) * 1000000 }
+      if (s ~ /^[0-9.]+m$/)  { sub(/m$/,  "", s); return (s + 0) * 60000000 }
+      if (s ~ /^[0-9.]+h$/)  { sub(/h$/,  "", s); return (s + 0) * 3600000000 }
+      return -1
+    }
+    {
+      u = to_us($1)
+      if (u >= 0) printf "%.6f\n", u
+    }' | sort -n | awk '
+    { v[NR] = $1 }
+    END {
+      if (NR == 0) { printf "-"; exit }
+      mid = int((NR + 1) / 2)
+      med = (NR % 2 == 1) ? v[mid] : (v[mid] + v[mid + 1]) / 2
+      if (med < 1000) printf "%.2fus", med
+      else if (med < 1000000) printf "%.2fms", med / 1000
+      else printf "%.2fs", med / 1000000
+    }'
+}
+
+# seconds <real|user|sys> <timefile>: one figure out of `time`'s output.
+# Handles both shapes this script meets: dash's three lines, each "real 10.03",
+# and bash's TIMEFORMAT, one line "real 1.008 user 0.001 sys 0.002". The value
+# is scanned by field name, never by position, so the shape does not matter.
+seconds() {
+  awk -v key="$1" '
+    function toSec(v,  parts, n, i, sec) {
+      sub(/s$/, "", v)
+      n = split(v, parts, "m")
+      sec = 0
+      for (i = 1; i <= n; i++) sec = sec * 60 + parts[i]
+      return sec
+    }
+    {
+      for (i = 1; i < NF; i++) {
+        if ($i == key) { value = $(i + 1); break }
+      }
+    }
+    END { if (value != "") printf "%.2f", toSec(value); else printf "0" }' "$2"
+}
 
 port_open() {
   if command -v nc >/dev/null 2>&1; then
@@ -89,6 +208,7 @@ wait_port_closed() {
 }
 
 stop_server() {
+  stop_rss_sampler
   if [ -n "$SERVER_PID" ]; then
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
@@ -114,19 +234,57 @@ measure() {
     exit 1
   fi
   sleep 1
+  rss_file=$BIN/rss.txt
+  rss_init=$(rss_kb "$SERVER_PID")
+  printf '%s\n' "$rss_init" > "$rss_file"
+  sample_rss "$SERVER_PID" "$rss_file" "$rss_init" &
+  RSS_SAMPLER_PID=$!
   runs=
+  p50_runs=
+  p99_runs=
   run=1
   while [ "$run" -le "$WRK_RUNS" ]; do
-    raw=$(wrk $WRK_ARGS "http://127.0.0.1:$PORT/") || {
+    srv_cpu_before=$(cpu_seconds "$SERVER_PID")
+    # shellcheck disable=SC2086
+    if ! { time wrk $WRK_ARGS "http://127.0.0.1:$PORT/" >"$BIN/wrk.out" 2>&1; } 2>"$BIN/time.txt"; then
       stop_server
       die "wrk failed against $label"
-    }
+    fi
+    srv_cpu_after=$(cpu_seconds "$SERVER_PID")
+    raw=$(cat "$BIN/wrk.out")
+    real=$(seconds real "$BIN/time.txt")
+    wrk_cpu=$(awk -v u="$(seconds user "$BIN/time.txt")" \
+                  -v s="$(seconds sys "$BIN/time.txt")" \
+                  'BEGIN { printf "%.2f", u + s }')
+    srv_cpu=$(awk -v a="$srv_cpu_before" -v b="$srv_cpu_after" \
+                  'BEGIN { printf "%.2f", b - a }')
     rps=$(printf '%s\n' "$raw" | awk '/Requests\/sec:/ {print $2}')
     [ -n "$rps" ] || { stop_server; die "wrk printed no Requests/sec for $label"; }
+    p50=$(wrk_percentile "50%" "$raw")
+    p99=$(wrk_percentile "99%" "$raw")
+    [ -z "$p50" ] || p50_runs="$p50_runs $p50"
+    [ -z "$p99" ] || p99_runs="$p99_runs $p99"
+    # wrk prints this line only when at least one counter is non-zero, so an
+    # absent line means a clean run and is recorded as such, not as a blank.
+    sock=$(printf '%s\n' "$raw" | awk '/Socket errors:/ { sub(/^[ \t]+/, ""); print; exit }')
+    [ -n "$sock" ] || sock="none"
+    printf '%s|%s|%s|%s|%s|%s|%s\n' \
+      "$label" "$workload" "$srv_cpu" "$real" "$wrk_cpu" "$sock" "$rps" \
+      >> "$CPU"
     runs="$runs $rps"
     printf '\n=== %s run %s/%s ===\n%s\n' "$label" "$run" "$WRK_RUNS" "$raw" >> "$RAW"
     run=$((run+1))
   done
+  stop_rss_sampler
+  rss_now=$(rss_kb "$SERVER_PID")
+  rss_sampled=$(cat "$rss_file" 2>/dev/null || echo 0)
+  peak_rss=$(awk -v a="$rss_now" -v b="$rss_sampled" '
+    BEGIN {
+      m = (a + 0 > b + 0 ? a + 0 : b + 0)
+      if (m > 0) printf "%.1f MB", m / 1024.0
+      else printf "-"
+    }')
+  # shellcheck disable=SC2086
   stats=$(printf '%s\n' $runs | sort -n | awk '
     { v[NR] = $1 }
     END {
@@ -135,7 +293,12 @@ measure() {
       else median = (v[mid] + v[mid + 1]) / 2
       printf "%.2f | %.2f | %.2f", median, v[1], v[NR]
     }')
-  printf '| %s | %s |\n' "$label" "$stats" >> "$TABLE"
+  # shellcheck disable=SC2086
+  p50_med=$(median_latency $p50_runs)
+  # shellcheck disable=SC2086
+  p99_med=$(median_latency $p99_runs)
+  printf '| %s | %s | %s | %s | %s |\n' \
+    "$label" "$stats" "$p50_med" "$p99_med" "$peak_rss" >> "$TABLE"
   stop_server
 }
 
@@ -148,9 +311,19 @@ build_nim() {
   name=$2
   mm=$3
   threads=$4
+  workload=$5
+  # `-d:sleep10` is the only difference between the two workloads for a given
+  # server: one source, built twice. Nothing else in the build changes.
+  define=
+  if [ "$workload" = sleep10 ]; then
+    define="-d:sleep10"
+  fi
+  # httpbeast 0.4.1 dies with SIGSEGV at startup under -d:useMalloc, so every
+  # benchmark build opts out explicitly. The tests, `nimble test` and the CI
+  # sanitizer jobs keep their own -d:useMalloc from tests/config.nims.
   # shellcheck disable=SC2086
-  nim c --hints:off -d:release --mm:"$mm" --threads:"$threads" \
-    -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
+  nim c --hints:off -d:release $define --undef:useMalloc --mm:"$mm" \
+    --threads:"$threads" -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
 }
 
 # --- workloads -------------------------------------------------------------
@@ -162,9 +335,11 @@ build_nim() {
 
 run_workload() {
   workload=$1
-  dir=$2
+  dir=$ROOT/bench/servers
   echo "bench: workload $workload from $dir" >&2
 
+  # One source per server, built once per workload; the table label keeps the
+  # historical `wrk_` name for the sleep10 rows so old tables still line up.
   for spec in "qummy:orc:on" "asynchttpserver:orc:off" "httpbeast:orc:on" \
               "jester:orc:off" "prologue:orc:off"
   do
@@ -172,17 +347,14 @@ run_workload() {
     rest=${spec#*:}
     mm=${rest%%:*}
     threads=${rest#*:}
+    src=$dir/srv_$name.nim
+    bin=${workload}_$name
     if [ "$workload" = sleep10 ]; then
-      src=$ROOT/tests/wrk_$name.nim
-      bin=wrk_$name
       label="wrk_$name"
     else
-      # srv_ prefix so the file does not shadow src/qummy.nim on the search path.
-      src=$dir/srv_$name.nim
-      bin=${workload}_$name
       label="$name"
     fi
-    if ! build_nim "$src" "$bin" "$mm" "$threads"; then
+    if ! build_nim "$src" "$bin" "$mm" "$threads" "$workload"; then
       skip "$label ($workload)" "build failed on this machine"
       continue
     fi
@@ -190,24 +362,30 @@ run_workload() {
     measure "$label ($workload)" "$BIN/$bin"
   done
 
+  if [ "$workload" = sleep10 ]; then
+    sleep_env=10
+  else
+    sleep_env=
+  fi
+
   if command -v go >/dev/null 2>&1 &&
-     (cd "$ROOT" && go build -o "$BIN/go_$workload" "$dir/wrk_go.go") >>"$BIN/build.log" 2>&1; then
+     (cd "$ROOT" && go build -o "$BIN/go_$workload" "$dir/bench_go.go") >>"$BIN/build.log" 2>&1; then
     LOG=$BIN/go_$workload.log
-    measure "go ($workload)" "$BIN/go_$workload"
+    BENCH_SLEEP_MS="$sleep_env" measure "go ($workload)" "$BIN/go_$workload"
   else
     skip "go ($workload)" "no working go toolchain here"
   fi
 
   if command -v node >/dev/null 2>&1; then
     LOG=$BIN/node_$workload.log
-    measure "node ($workload)" node "$dir/wrk_node.js"
+    BENCH_SLEEP_MS="$sleep_env" measure "node ($workload)" node "$dir/bench_node.js"
   else
     skip "node ($workload)" "no node here"
   fi
 }
 
-run_workload sleep10 "$ROOT/tests"
-run_workload plain "$ROOT/bench/servers"
+run_workload sleep10
+run_workload plain
 
 # --- record the machine, then the table -----------------------------------
 
@@ -244,12 +422,14 @@ tree=clean
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"
   echo "| command | WRK_ARGS=\"$WRK_ARGS\" WRK_RUNS=$WRK_RUNS ./bench/run.sh |"
   echo "| wrk args | $WRK_ARGS http://127.0.0.1:$PORT/ |"
+  [ -z "${QUMMY_WORKERS:-}" ] || echo "| qummy workers | $QUMMY_WORKERS |"
   echo
   echo "## Requests per second"
   echo
   echo "Each server is started once and driven $WRK_RUNS times; the table shows the"
-  echo "median and the min-max spread. Every server returns the same 26-byte body"
-  echo "on \`GET /\`."
+  echo "median req/s with its min-max spread, median p50/p99 latency (when"
+  echo "\`--latency\` is enabled), and peak server RSS across the runs. Every server"
+  echo "returns the same 26-byte body on \`GET /\`."
   echo
   echo "- \`sleep10\`: the server sleeps 10 ms per request, as in the original"
   echo "  benchmark this project inherited. It measures how many requests 100"
@@ -257,8 +437,8 @@ tree=clean
   echo "  10,000 req/s and the differences are scheduling noise."
   echo "- \`plain\`: no sleep. This is the number that separates the servers."
   echo
-  echo "| Server | Median req/s | Min | Max |"
-  echo "| --- | --- | --- | --- |"
+  echo "| Server | Median req/s | Min | Max | p50 | p99 | Peak RSS |"
+  echo "| --- | --- | --- | --- | --- | --- | --- |"
   cat "$TABLE"
   if [ -s "$SKIPPED" ]; then
     echo
@@ -268,6 +448,47 @@ tree=clean
     echo "| --- | --- |"
     cat "$SKIPPED"
   fi
+  if [ -s "$CPU" ]; then
+    echo
+    echo "## CPU, per server and per client"
+    echo
+    echo "Both sides of the same run, as a percentage of one core. The server"
+    echo "figure is the process's CPU time across the wrk run divided by that"
+    echo "run's wall time; the wrk figure is user+sys out of \`time\`. A client"
+    echo "above 100% used more than one core, which on this machine means it was"
+    echo "measuring partly itself."
+    echo
+    echo "| Server | Server cpu | wrk cpu |"
+    echo "| --- | --- | --- |"
+    awk -F'|' '
+      {
+        server[$1] += $3
+        client[$1] += $5
+        real[$1] += $4
+      }
+      END {
+        for (key in server) {
+          printf "| %s | %.0f%% | %.0f%% |\n",
+            key,
+            (real[key] > 0 ? 100.0 * server[key] / real[key] : 0),
+            (real[key] > 0 ? 100.0 * client[key] / real[key] : 0)
+        }
+      }' "$CPU" | sort
+
+    echo
+    echo "## wrk socket errors"
+    echo
+    echo "\`none\` means wrk printed no error line at all. Read errors are connections"
+    echo "the client could not keep up with, not a server defect; see"
+    echo "\`docs/benchmarks.md\` for the ceiling. A run with a large read-error"
+    echo "count is a client-limited number and is published next to the others"
+    echo "rather than dropped."
+    echo
+    echo '```'
+    awk -F'|' '{ printf "%s: %s at %s req/s\n", $1, $6, $7 }' "$CPU"
+    echo '```'
+  fi
+
   echo
   echo "## Raw wrk output"
   echo

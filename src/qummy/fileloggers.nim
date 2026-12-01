@@ -1,4 +1,4 @@
-import common, std/deques, std/locks
+import common, std/atomics, std/deques, std/locks
 
 ## Since Qummy is a multithreaded server, we need an easy way to handle incoming
 ## logs from many threads.
@@ -14,11 +14,34 @@ type
     queueLock, writeLock: Lock
     cond: Cond
     destroyCalled: bool
+    threadStarted: bool
+    maxQueuedLines: int
+    droppedLines: Atomic[int]
+    dropWarningReported: Atomic[bool]
+    writeErrorReported: Atomic[bool]
     writerThread: Thread[FileLogger]
     queue: Deque[string]
 
   FileLogger* = ptr FileLoggerObj
     ## FileLogger is a thread-safe log writer that appends lines to a file.
+
+proc reportWriteError(
+  logger: FileLogger,
+  e: ref Exception
+) {.raises: [], gcsafe.} =
+  if not logger.writeErrorReported.exchange(true):
+    try:
+      stderr.writeLine(
+        "Qummy: FileLogger write failed (" & $e.name & ": " & e.msg &
+        "); further write errors are not reported"
+      )
+    except Exception:
+      discard # stderr itself is gone; there is nowhere left to report to
+
+proc droppedLines*(logger: FileLogger): int {.raises: [], gcsafe.} =
+  ## Number of non-error log lines dropped because the queue reached
+  ## `maxQueuedLines`.
+  logger.droppedLines.load(moRelaxed)
 
 proc log*(
   logger: FileLogger,
@@ -40,14 +63,30 @@ proc log*(
       withLock logger.writeLock:
         write(logger.file, line)
         flushFile(logger.file)
-    except IOError:
-      discard # What can we do?
+    except Exception as e:
+      logger.reportWriteError(e)
   else:
-    var queueWasEmpty: bool
+    var
+      queueWasEmpty = false
+      dropped = false
     withLock logger.queueLock:
-      queueWasEmpty = logger.queue.len == 0
-      logger.queue.addLast(move line)
-    if queueWasEmpty:
+      if logger.maxQueuedLines > 0 and logger.queue.len >= logger.maxQueuedLines:
+        dropped = true
+      else:
+        queueWasEmpty = logger.queue.len == 0
+        logger.queue.addLast(move line)
+    if dropped:
+      discard logger.droppedLines.fetchAdd(1, moRelaxed)
+      if not logger.dropWarningReported.exchange(true):
+        try:
+          stderr.writeLine(
+            "Qummy: FileLogger queue reached maxQueuedLines (" &
+            $logger.maxQueuedLines &
+            "), dropping log lines; further drops are not reported"
+          )
+        except Exception:
+          discard # stderr itself is gone; there is nowhere left to report to
+    elif queueWasEmpty:
       signal(logger.cond)
 
 proc debug*(
@@ -74,15 +113,18 @@ proc error*(
   logger.log(ErrorLevel, args)
 
 proc destroy(logger: FileLogger) =
-  withLock logger.queueLock:
-    logger.destroyCalled = true
-  signal(logger.cond)
-  joinThreads(logger.writerThread)
+  if logger.threadStarted:
+    withLock logger.queueLock:
+      logger.destroyCalled = true
+    signal(logger.cond)
+    joinThreads(logger.writerThread)
   close(logger.file)
   deinitLock(logger.queueLock)
   deinitLock(logger.writeLock)
   deinitCond(logger.cond)
-  `=destroy`(logger[])
+  {.gcsafe.}:
+    # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
+    `=destroy`(logger[])
   deallocShared(logger)
 
 proc close*(logger: FileLogger) {.raises: [], gcsafe.} =
@@ -114,28 +156,32 @@ proc writerProc(logger: FileLogger) {.raises: [].} =
             write(logger.file, line)
           flushFile(logger.file)
       except Exception as e:
-        discard # What can we do?
+        logger.reportWriteError(e)
       logLines.setLen(0)
 
     if exitLoop:
       return
 
 proc newFileLogger*(
-  file: File
+  file: File,
+  maxQueuedLines = 65536
 ): FileLogger {.raises: [IOError, ResourceExhaustedError].} =
   result = cast[FileLogger](allocShared0(sizeof(FileLoggerObj)))
   result.file = file
+  result.maxQueuedLines = maxQueuedLines
   initLock(result.queueLock)
   initLock(result.writeLock)
   initCond(result.cond)
   try:
     createThread(result.writerThread, writerProc, result)
+    result.threadStarted = true
   except ResourceExhaustedError as e:
     result.destroy()
     raise e
 
 proc newFileLogger*(
-  filePath: string
+  filePath: string,
+  maxQueuedLines = 65536
 ): FileLogger {.raises: [IOError, ResourceExhaustedError].} =
-  newFileLogger(open(filePath, fmAppend))
+  newFileLogger(open(filePath, fmAppend), maxQueuedLines)
 

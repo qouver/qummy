@@ -26,7 +26,7 @@ A useful report tells us:
 
 ## What we do with a report
 
-We confirm the bug against `master`, write a regression test that fails before
+We confirm the bug against `main`, write a regression test that fails before
 the fix, and land the fix through a pull request that passes the full CI
 matrix. The fix is published in the GitHub security advisory for this
 repository, and a released version follows the process in
@@ -38,20 +38,22 @@ asked not to.
 ## Supported versions
 
 Only the latest minor release gets security fixes: at the time of writing,
-`0.6.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
+`0.7.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
 and earlier are not maintained by us, and upstream is unmaintained.
 
 Upgrade with:
 
 ```
-nimble install "https://github.com/qouver/qummy@0.6.1"
+nimble install qummy@0.7.1
 ```
 
 ## Scope
 
-In scope: the HTTP/1.1 parser, the WebSocket handshake and frame handling, the
-multipart parser, the router, `src/qummy/fileloggers.nim`, and the receive
-buffer handling that production relies on.
+In scope: the HTTP/1.1 parser (`src/qummy/http_parse.nim`), response compression
+(`src/qummy/compression.nim`), the WebSocket handshake and frame handling
+(`src/qummy/ws_frames.nim`), the multipart parser (`src/qummy/multipart.nim`),
+the router (`src/qummy/routers.nim`), `src/qummy/fileloggers.nim`, and the
+receive buffer and server runtime (`src/qummy.nim`) that production relies on.
 
 Out of scope: findings that need a modified `src/qummy.nim`, a build without
 `--threads:on`, denial of service that requires the operator to disable timeouts
@@ -61,10 +63,26 @@ Mummy without Qummy installed.
 ## For maintainers
 
 - The repository is public. Never commit a secret, token, `.env` file or
-  connection string, and never put one in a workflow. Secret scanning and push
-  protection are enabled; a leak is public the moment it is pushed.
-- `master` requires the full check set and rejects force-pushes. Tags under
-  `0.*` are protected against deletion and force-move.
+  connection string, and never put one in a workflow. Provider-pattern secret
+  scanning and push protection are enabled by GitHub; generic patterns and
+  validity checks are a paid GitHub feature this organization does not have, so
+  the `test` job runs gitleaks over the tree instead. A leak is public the
+  moment it is pushed. `.gitleaksignore` carries fingerprints of known test
+  fixtures, never a whole file.
+- That gap is a setting, not a missing step, and it was re-checked on
+  2026-11-30: the settings API accepts the change request with admin rights and
+  the read-back stays `disabled`, so do not spend time retrying it. The
+  compensating control is proven, though: on that date a planted generic token
+  in a scratch copy of the tree failed `gitleaks dir . --redact --exit-code 1`,
+  and the unmodified tree passed it. The command in the workflow is the same
+  one.
+- `main` requires the full check set and rejects force-pushes and deletion.
+  Protection is checks-only: zero required reviews, and there is no
+  `CODEOWNERS` file, so a change under `.github/workflows/` merges on the five
+  checks alone. That is the accurate description of a one-maintainer
+  repository, and it is why the workflow files are reviewed by reading the diff
+  rather than by a review rule that cannot be satisfied. Tags under `0.*` are
+  protected against deletion and force-move.
 - Every action in `.github/workflows` is pinned to a commit SHA, and the
   release workflow keeps write permission on the `publish` job only.
 - Do not change [LICENSE](LICENSE). It is Mummy's MIT notice under Ryan

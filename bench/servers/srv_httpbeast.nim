@@ -1,13 +1,13 @@
-import httpbeast, std/[asyncdispatch, options, os, strutils]
-
-const body = "abcdefghijklmnopqrstuvwxyz"
+import httpbeast, std/[asyncdispatch, options, os, strutils], ./bench_shared
 
 proc onRequest(req: Request): Future[void] {.async.} =
   if req.httpMethod == some(HttpGet):
     case req.path.get()
     of "/":
-      req.send(Http200, body)
+      when defined(sleep10):
+        await fdSleep()
+      req.send(Http200, responseBody)
     else:
       req.send(Http404)
 
-run(onRequest)
+run(onRequest, initSettings(port = Port(parseInt(getEnv("PORT", "8080")))))

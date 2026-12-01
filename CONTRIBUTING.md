@@ -38,31 +38,48 @@ packages `whisky` and `jsony` from the `taskRequires "test"` lines in
 never pulls them in. Check that with `nimble dump`: `requires` must list only
 Nim, `zippy`, `webby` and `crunchy`.
 
-`nimble test` skips `tests/fuzz_recv.nim`, which is not a pass/fail test. CI
-runs it separately:
+`nimble test` skips `tests/fuzz_recv.nim` and `tests/fuzz_multipart.nim`, which
+are not pass/fail tests. CI runs both separately:
 
 ```
-nim c -r -d:useMalloc -d:qummyNoWorkers tests/fuzz_recv.nim
+nim c -r -d:qummyNoWorkers tests/fuzz_recv.nim
+nim c -r -d:qummyNoWorkers tests/fuzz_multipart.nim
 ```
+
+Compile flags shared by every test live in `tests/config.nims`, which is why
+`nimble test` and the sanitizer builds below agree on the allocator.
 
 The receive-buffer regression needs AddressSanitizer, and the mutation gate
-reverts each of the four `moveMem` shifts to `copyMem` and requires the
-sanitizer to abort at every site:
+discovers the four `# overlap-shift-guard` anchors in `src/qummy.nim`, reverts
+each `moveMem` shift to `copyMem` in turn, and requires AddressSanitizer to
+abort at every site. The `asan` CI job also runs multithreaded ThreadSanitizer
+tests inside the same job so the five required CI check contexts stay unchanged:
 
 ```
 ASAN_OPTIONS=detect_leaks=0 nim c -r -d:useMalloc \
   --passC:-fsanitize=address --passL:-fsanitize=address \
   tests/test_overlappingrecv.nim
 ASAN_OPTIONS=detect_leaks=0 bash tests/mutation_overlappingrecv.sh
+
+nim c -r -d:useMalloc \
+  --passC:-fsanitize=thread --passL:-fsanitize=thread \
+  tests/test_http.nim
+nim c -r -d:useMalloc \
+  --passC:-fsanitize=thread --passL:-fsanitize=thread \
+  tests/test_websocket_never_reads.nim
+nim c -r -d:useMalloc \
+  --passC:-fsanitize=thread --passL:-fsanitize=thread \
+  tests/test_max_connections.nim
 ```
 
-Run both on Linux or in Docker. A crash counts only when the log contains
-`memcpy-param-overlap`; any other non-zero exit means the mutant survived.
+Run these on Linux or in Docker. For the mutation gate, a crash counts only
+when the log contains `memcpy-param-overlap`; any other non-zero exit means the
+mutant survived.
 
 ## Commit messages
 
 Conventional Commits, enforced by CI on the pull request title, which becomes
-the squash subject on `master`:
+the squash subject on `main`:
 
 - Type: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`,
   `chore` or `revert`.
@@ -74,9 +91,9 @@ the squash subject on `master`:
 
 ## Pull requests
 
-- One topic per pull request, from a branch into `master`.
-- `master` requires five checks: `test` on Nim 2.2.6 and 2.4.2, `asan`, `musl`,
-  and `mutation`. The branch must be up to date with `master`.
+- One topic per pull request, from a branch into `main`.
+- `main` requires five checks: `test` on Nim 2.2.6 and 2.4.2, `asan`, `musl`,
+  and `mutation`. The branch must be up to date with `main`.
 - No secrets, tokens, `.env` files or connection strings, ever. The repository
   is public, and secret scanning and push protection are on.
 - Do not change [LICENSE](LICENSE), Mummy's MIT notice under Ryan Oldenburg's

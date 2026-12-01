@@ -1,10 +1,10 @@
-import jester, std/[os, strutils]
-
-const body = "abcdefghijklmnopqrstuvwxyz"
+import std/[asyncdispatch, os, strutils], jester, ./bench_shared
 
 settings:
   port = Port(parseInt(getEnv("PORT", "8080")))
 
 routes:
   get "/":
-    resp body
+    when defined(sleep10):
+      await fdSleep()
+    resp responseBody

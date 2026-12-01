@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
     # `edited` so a title fixed in the UI can clear the lint without a new
     # commit; a failed job cannot be re-run with a corrected title, it replays
@@ -27,11 +27,36 @@ jobs:
         nim-version: ['2.2.6', '2.4.2']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Scan the tree for secrets (gitleaks)
+        # Once per pull request, not per matrix leg: this scans files, not the
+        # compiler. The binary is pinned by version and verified against the
+        # SHA-256 published with that release. `.gitleaksignore` holds
+        # fingerprints, never whole paths, so a new finding in the same file
+        # still fails the job.
+        if: matrix.nim-version == '2.2.6'
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_LINUX_X64_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "/tmp/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "${GITLEAKS_LINUX_X64_SHA256}  /tmp/$archive" | sha256sum -c -
+          tar -xzf "/tmp/$archive" -C /tmp gitleaks
+          /tmp/gitleaks dir . --redact --exit-code 1
       - name: Lint the PR title (conventional commits)
         # Once per pull request, not on every matrix leg. The title arrives as
         # an env var: an untrusted title must never reach the shell body. The
-        # title becomes the squash subject on master.
-        if: github.event_name == 'pull_request' && matrix.nim-version == '2.2.6'
+        # title becomes the squash subject on main.
+        #
+        # Dependabot is exempt by PR author: a grouped bump is titled "Bump the
+        # actions group with N updates", which no conventional type fits, so the
+        # required check would block every bump. The author, not github.actor, so
+        # a human re-run or edit on a bot PR does not turn the lint back on.
+        #
+        # Cost: a merged bot PR puts a non-conventional subject on main.
+        if: github.event_name == 'pull_request' && matrix.nim-version == '2.2.6' && github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
@@ -66,18 +91,29 @@ jobs:
           nimble install -y
           "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
           "whisky@0.1.3" "jsony@1.1.6"
+      - name: Check the style of src/
+        # The one style rule the compiler knows is on, and it runs on the
+        # sources a library user reads. It is a step in this job, not a job of
+        # its own: the five required contexts are the contract, and this takes
+        # seconds. Only the 2.4.2 leg, where the rule rejects `openarray`; 2.2.6
+        # accepts it, so checking there would add run time and prove less.
+        if: matrix.nim-version == '2.4.2'
+        run: >
+          nim check --hints:off --warnings:off --styleCheck:error
+          src/qummy.nim
       - name: Run every test in tests/
+        # `nimble test`, not a list of filenames: a new tests/test_*.nim is
+        # discovered without editing this workflow. The compile flags shared by
+        # every test live in tests/config.nims, so this is the same compile a
+        # developer gets locally.
+        run: nimble test
+      - name: Run the fuzzers
+        # Compile and execute only: these two have no pass/fail verdict, and
+        # `nimble test` does not pick them up.
         run: |
           set -euo pipefail
-          for test in \
-            test test_http test_http2 test_websockets test_routers \
-            test_multipart test_requestsmuggling test_sleep test_overlappingrecv
-          do
-            echo "== tests/$test.nim"
-            nim c -r -d:useMalloc "tests/$test.nim"
-          done
-          echo "== tests/fuzz_recv.nim"
-          nim c -r -d:useMalloc -d:qummyNoWorkers tests/fuzz_recv.nim
+          nim c -r -d:qummyNoWorkers tests/fuzz_recv.nim
+          nim c -r -d:qummyNoWorkers tests/fuzz_multipart.nim
 
   asan:
     name: asan (overlapping receive buffer)
@@ -105,6 +141,19 @@ jobs:
           nim c -r -d:useMalloc \
             --passC:-fsanitize=address --passL:-fsanitize=address \
             -o:/tmp/test_overlappingrecv tests/test_overlappingrecv.nim
+      - name: Multithreaded tests under ThreadSanitizer
+        # Runs in the `asan` job so the five required check contexts stay unchanged.
+        run: |
+          set -euo pipefail
+          nim c -r -d:useMalloc \
+            --passC:-fsanitize=thread --passL:-fsanitize=thread \
+            -o:/tmp/tsan_test_http tests/test_http.nim
+          nim c -r -d:useMalloc \
+            --passC:-fsanitize=thread --passL:-fsanitize=thread \
+            -o:/tmp/tsan_test_websocket_never_reads tests/test_websocket_never_reads.nim
+          nim c -r -d:useMalloc \
+            --passC:-fsanitize=thread --passL:-fsanitize=thread \
+            -o:/tmp/tsan_test_max_connections tests/test_max_connections.nim
 
   mutation:
     # asan proves the tree is correct. This job proves the test would notice

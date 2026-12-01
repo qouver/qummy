@@ -38,22 +38,22 @@ jobs:
           path: ~/.nimble
           key: ${{ runner.os }}-nimble-release-2.4.2-${{ hashFiles('qummy.nimble', '.github/workflows/release.yml') }}
           restore-keys: ${{ runner.os }}-nimble-release-2.4.2-
-      - name: Tagged commit must be on master
+      - name: Tagged commit must be on main
         # The tag ruleset blocks deletion and force-moves but not creation, so
         # anyone with write access can tag an old commit whose qummy.nimble
         # already carries this version. Fail closed unless the tagged commit is
-        # reachable from master.
+        # reachable from main.
         env:
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           set -eu
-          if ! git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master; then
-            echo "could not fetch master, so the ancestry of tag '$GITHUB_REF_NAME' is unproven; refusing to release" >&2
+          if ! git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main; then
+            echo "could not fetch main, so the ancestry of tag '$GITHUB_REF_NAME' is unproven; refusing to release" >&2
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/master; then
-            echo "tag '$GITHUB_REF_NAME' points at commit $GITHUB_SHA, which is not on master" >&2
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "tag '$GITHUB_REF_NAME' points at commit $GITHUB_SHA, which is not on main" >&2
             exit 1
           fi
       - name: Tag must match qummy.nimble version

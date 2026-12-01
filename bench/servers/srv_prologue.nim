@@ -1,11 +1,11 @@
-import prologue, std/[os, strutils]
-
-const body = "abcdefghijklmnopqrstuvwxyz"
+import prologue, std/[os, strutils], ./bench_shared
 
 proc hello*(ctx: Context) {.async.} =
-  resp body
+  when defined(sleep10):
+    await fdSleep()
+  resp responseBody
 
-let app = newApp()
+let app = newApp(settings = newSettings(port = Port(parseInt(getEnv("PORT", "8080")))))
 app.gScope.settings.debug = false
 app.get("/", hello)
 app.run()

@@ -9,10 +9,53 @@ except `OrganizationAdmin`, and a pull request never carries a tag.
 
 All true before the tag exists:
 
-- `master` is green on all five checks.
+- `main` is green on all five checks.
 - `CHANGELOG.md` has a heading for the version being tagged.
 - `version` in `qummy.nimble` equals the tag, without the `0.` prefix stripped
-  or added: tag `0.6.1` needs `version = "0.6.1"`.
+  or added: tag `0.7.1` needs `version = "0.7.1"`.
+- The `nimble install` line in `README.md` names the version being tagged.
+- The API reference on `gh-pages` has been rebuilt from the commit being
+  tagged, one commit for the rebuild, pushed before the tag.
+
+## Dependencies and advisories
+
+The three library floors in `qummy.nimble` (zippy, webby, crunchy) equal the
+latest released tags as of 2026-11-30, so there is nothing to bump yet and no
+lock file to update. The next tag of any of them is the trigger to look.
+
+- **zippy is the first one worth taking.** 0.10.20 has a Huffman histogram
+  overflow past 255 symbols, fixed upstream after the tag. Qummy compresses
+  only at `BestSpeed`, which did not reproduce it in ~500 shaped inputs, so
+  this is not an open bug here; it becomes a bump the moment a tag above
+  0.10.20 exists.
+- **Read the Nim release notes for every release, not only advisory feeds.**
+  2.2.14 hardened `asynchttpserver` and `httpclient` against this server's
+  framing class, and those fixes carry no CVE id, so no advisory feed surfaces
+  them. `src/` imports neither, but the next release may touch a module we do.
+
+The audit behind those statements is not kept in the repository: it is a dated
+snapshot, and this section is the part that has to stay true.
+
+## API reference
+
+`gh-pages` holds the generated reference, not a hand-written copy. It has no
+`src/`, so run the loop from the checkout being tagged and point `--outdir` at
+the `gh-pages` worktree:
+
+```sh
+for m in src/qummy.nim src/qummy/routers.nim src/qummy/multipart.nim \
+         src/qummy/fileloggers.nim src/qummy/common.nim src/qummy/internal.nim \
+         src/qummy/http_parse.nim src/qummy/compression.nim \
+         src/qummy/ws_frames.nim; do
+  nim doc --outdir:<gh-pages worktree> --path:src --hints:off --warnings:off "$m"
+done
+```
+
+`--index:on` is not usable on a stock Nim install: it tries to build
+`tools/dochack/dochack.nim`, which the tarball does not ship, and the pages it
+writes then still load the `dochack.js` already on the branch. The only line
+that differs between two builds of the same commit is the `Generated:`
+timestamp; if the diff is only that, do not commit it.
 
 ## Batch rule
 
@@ -32,7 +75,7 @@ wrong, cut the next patch version; never reuse one.
 ## What release.yml does
 
 Pushing a `0.*` tag runs two jobs. `verify` checks out the tag and fails closed
-unless the tagged commit is an ancestor of `master` (a tag on an orphaned
+unless the tagged commit is an ancestor of `main` (a tag on an orphaned
 commit is refused) and the version in `qummy.nimble` matches the tag name; it
 then rebuilds the tree and reruns the ASan and mutation gates. Only when
 `verify` passes does `publish` run, and it holds write permission on its own

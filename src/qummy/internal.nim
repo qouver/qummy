@@ -1,4 +1,6 @@
-import common, std/nativesockets, webby/httpheaders, std/endians, std/strutils
+import common, ws_frames, std/nativesockets, webby/httpheaders, std/endians,
+    std/strutils
+export unmaskPayload
 
 template currentExceptionAsQummyError*(): untyped =
   let e = getCurrentException()
@@ -36,6 +38,13 @@ proc encodeFrameHeader*(
     result.setLen(result.len + 8)
     copyMem(result[result.len - 8].addr, l.addr, 8)
 
+proc hasCtl(s: string): bool =
+  ## True if s holds a control character a field value may not carry. A bare CR
+  ## or LF that reaches the encoder emits a second header line (RFC 9112 5.5).
+  for c in s:
+    if (c < ' ' and c != '\t') or c == '\x7F':
+      return true
+
 proc encodeHeaders*(
   statusCode: int,
   headers: HttpHeaders
@@ -46,12 +55,16 @@ proc encodeHeaders*(
       of 101:
         $statusCode & " Switching Protocols"
       else:
-        $statusCode
+        # RFC 9112 4: the SP after the status code stays even when the reason
+        # phrase is empty.
+        $statusCode & " "
     statusLineLen = 9 + status.len + 2
 
   # Calculate the header buffer len in advance to just do one allocation
   var headersLen = statusLineLen
   for (k, v) in headers:
+    if hasCtl(k) or hasCtl(v):
+      continue # A header field with a CTL is never written, see RFC 9112 5.5
     # k + ": " + v + "\r\n"
     headersLen += k.len + 2 + v.len + 2
   # "\r\n"
@@ -81,6 +94,8 @@ proc encodeHeaders*(
   pos += 2
 
   for (k, v) in headers:
+    if hasCtl(k) or hasCtl(v):
+      continue # Dropped for the same reason its length was not counted
     copyMem(
       result[pos].addr,
       k.cstring,
@@ -107,6 +122,85 @@ proc encodeHeaders*(
   result[pos + 1] = '\n'
   pos += 2
 
+proc encodeResponse*(
+  statusCode: int,
+  headers: HttpHeaders,
+  body: openArray[char]
+): string {.raises: [], gcsafe.} =
+  ## Encodes HTTP/1.1 status line, headers, and optional inline body into one
+  ## pre-sized buffer. Common status lines avoid formatting allocations, and
+  ## each header is scanned for CTL bytes once (RFC 9112 5.5).
+  let statusLine =
+    case statusCode:
+    of 101: "HTTP/1.1 101 Switching Protocols\r\n"
+    of 200: "HTTP/1.1 200 \r\n"
+    of 201: "HTTP/1.1 201 \r\n"
+    of 204: "HTTP/1.1 204 \r\n"
+    of 301: "HTTP/1.1 301 \r\n"
+    of 302: "HTTP/1.1 302 \r\n"
+    of 304: "HTTP/1.1 304 \r\n"
+    of 400: "HTTP/1.1 400 \r\n"
+    of 401: "HTTP/1.1 401 \r\n"
+    of 403: "HTTP/1.1 403 \r\n"
+    of 404: "HTTP/1.1 404 \r\n"
+    of 405: "HTTP/1.1 405 \r\n"
+    of 500: "HTTP/1.1 500 \r\n"
+    of 503: "HTTP/1.1 503 \r\n"
+    else: "HTTP/1.1 " & $statusCode & " \r\n"
+
+  var
+    totalLen = statusLine.len + 2 + body.len
+    validMask: uint64
+    extraValid: seq[bool]
+
+  if headers.len > 64:
+    extraValid.setLen(headers.len - 64)
+
+  var idx = 0
+  for (k, v) in headers:
+    if not (hasCtl(k) or hasCtl(v)):
+      if idx < 64:
+        validMask = validMask or (1'u64 shl idx)
+      else:
+        extraValid[idx - 64] = true
+      # k + ": " + v + "\r\n"
+      totalLen += k.len + 2 + v.len + 2
+    inc idx
+
+  result = newString(totalLen)
+  copyMem(result[0].addr, statusLine[0].unsafeAddr, statusLine.len)
+  var pos = statusLine.len
+
+  idx = 0
+  for (k, v) in headers:
+    let isValid =
+      if idx < 64:
+        (validMask and (1'u64 shl idx)) != 0
+      else:
+        extraValid[idx - 64]
+    inc idx
+    if not isValid:
+      continue
+    if k.len > 0:
+      copyMem(result[pos].addr, k[0].unsafeAddr, k.len)
+      pos += k.len
+    result[pos + 0] = ':'
+    result[pos + 1] = ' '
+    pos += 2
+    if v.len > 0:
+      copyMem(result[pos].addr, v[0].unsafeAddr, v.len)
+      pos += v.len
+    result[pos + 0] = '\r'
+    result[pos + 1] = '\n'
+    pos += 2
+
+  result[pos + 0] = '\r'
+  result[pos + 1] = '\n'
+  pos += 2
+
+  if body.len > 0:
+    copyMem(result[pos].addr, body[0].unsafeAddr, body.len)
+
 template integerOutOfRangeError() =
   raise newException(ValueError, "Parsed integer outside of valid range")
 
@@ -116,7 +210,7 @@ template invalidIntegerError() =
 template invalidHexError() =
   raise newException(ValueError, "Invalid hex string")
 
-proc strictParseInt*(s: openarray[char]): int =
+proc strictParseInt*(s: openArray[char]): int =
   var
     sign = -1
     i = 0
@@ -155,7 +249,7 @@ proc toHexWithoutLeadingZeroes*(i: int): string =
       result = result[i .. ^1]
       break
 
-proc strictParseHex*(s: openarray[char]): int =
+proc strictParseHex*(s: openArray[char]): int =
   var
     i = 0
     bits: uint
@@ -185,3 +279,50 @@ proc strictParseHex*(s: openarray[char]): int =
     integerOutOfRangeError()
 
   result = bits.int
+
+proc validUtf8*(s: string): bool {.raises: [].} =
+  ## RFC 3629 well-formed UTF-8. `std/unicode.validateUtf8` accepts both
+  ## encoded surrogates and code points past U+10FFFF, so RFC 6455 8.1 cannot
+  ## be served by it: this rejects overlong forms, surrogates and anything
+  ## above U+10FFFF.
+  var i = 0
+  while i < s.len:
+    let b = s[i].uint8
+    if b < 0x80:
+      inc i
+      continue
+    var
+      need: int
+      cp: uint32
+    case b shr 4
+    of 0xC, 0xD:
+      need = 1
+      cp = uint32(b and 0x1F)
+    of 0xE:
+      need = 2
+      cp = uint32(b and 0x0F)
+    of 0xF:
+      need = 3
+      cp = uint32(b and 0x07)
+    else:
+      return false # A continuation byte out of place, or 0xF8..0xFF
+    if b >= 0xF5:
+      return false # Above U+10FFFF
+    if i + need >= s.len:
+      return false # Truncated sequence
+    for k in 1 .. need:
+      let c = s[i + k].uint8
+      if (c and 0xC0) != 0x80:
+        return false
+      cp = (cp shl 6) or uint32(c and 0x3F)
+    if (need == 1 and cp < 0x80) or (need == 2 and cp < 0x800) or
+      (need == 3 and cp < 0x10000):
+      return false # Overlong
+    if cp >= 0xD800 and cp <= 0xDFFF:
+      return false # A UTF-16 surrogate is not a character
+    if cp > 0x10FFFF:
+      # 0xF4 with a continuation above 0x8F still encodes past the last code
+      # point (F4 90 80 80 is U+110000). The lead-byte check alone misses it.
+      return false
+    i += need + 1
+  true
