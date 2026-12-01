@@ -30,10 +30,25 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-command -v gcov >/dev/null 2>&1 || {
-  echo "coverage_gate: gcov not found; install gcc (or run on Linux)" >&2
+# Prefer GNU gcov when present; fall back to llvm-cov gcov (including macOS
+# Apple LLVM's gcov wrapper or xcrun llvm-cov gcov). Both GNU gcov and LLVM
+# gcov accept `-t` for stdout, while `--stdout` is GNU-only.
+if command -v gcov >/dev/null 2>&1; then
+  GCOV_CMD=(gcov)
+elif command -v llvm-cov >/dev/null 2>&1; then
+  GCOV_CMD=(llvm-cov gcov)
+elif command -v xcrun >/dev/null 2>&1 && xcrun --find llvm-cov >/dev/null 2>&1; then
+  GCOV_CMD=(xcrun llvm-cov gcov)
+else
+  echo "coverage_gate: gcov or llvm-cov not found; install gcc or clang/llvm" >&2
   exit 2
-}
+fi
+
+if "${GCOV_CMD[@]}" --help 2>&1 | grep -q -- "--stdout"; then
+  GCOV_STDOUT_FLAG="--stdout"
+else
+  GCOV_STDOUT_FLAG="-t"
+fi
 
 OUT_DIR="${KEEP:-$(mktemp -d -t qummy-cov-XXXXXX)}"
 mkdir -p "$OUT_DIR"
@@ -41,7 +56,7 @@ mkdir -p "$OUT_DIR"
 # module:comma-separated driving tests. A module added in a later release does
 # not belong here; a module that loses its test is reported as unmeasurable
 # rather than dropped. Two tests are listed where one covers the text path and
-# the other the JSON path.
+# the other the JSON path, or TCP + AF_UNIX listeners.
 MODULES=(
   "src/qummy/trusted_proxy.nim:test_trusted_proxy.nim"
   "src/qummy/ip_limits.nim:test_per_peer_limit.nim"
@@ -51,6 +66,7 @@ MODULES=(
   "src/qummy/helpers.nim:test_helpers.nim"
   "src/qummy/middlewares.nim:test_middlewares.nim"
   "src/qummy/static_files.nim:test_sendfile.nim"
+  "src/qummy/listener.nim:test_unix_socket.nim,test_ipv6.nim"
   "src/qummy/fileloggers.nim:test_fileloggers.nim,test_metrics.nim"
 )
 
@@ -105,17 +121,22 @@ for entry in "${MODULES[@]}"; do
     continue
   fi
 
-  # `--stdout` prints every source file the object contains, in sections that
-  # start with `0:Source:<path>`. Keep only the section for this module, then
+  # `--stdout` / `-t` prints every source file the object contains, in sections
+  # that start with `0:Source:<path>`. Keep only the section for this module,
+  # ignore blank/comment lines that Nim's `#line` C expansion bleeds onto, and
   # take the union across drivers: a line is covered if any run covered it.
-  read -r covered total < <(python3 - "$module" "${gcda_paths[@]}" <<'PY'
+  read -r covered total < <(python3 - "$module" "${#GCOV_CMD[@]}" "${GCOV_CMD[@]}" "$GCOV_STDOUT_FLAG" "${gcda_paths[@]}" <<'PY'
 import re, subprocess, sys
 
-module, objects = sys.argv[1], sys.argv[2:]
+module = sys.argv[1]
+gcov_len = int(sys.argv[2])
+gcov_cmd = sys.argv[3:3 + gcov_len]
+stdout_flag = sys.argv[3 + gcov_len]
+objects = sys.argv[4 + gcov_len:]
 counts, executable = {}, set()
-line_re = re.compile(r"^\s*([-0-9#=]+):\s*(\d+):")
+line_re = re.compile(r"^\s*([-0-9#=*]+):\s*(\d+):(.*)")
 for obj in objects:
-    out = subprocess.run(["gcov", "--stdout", "-o", obj.rsplit("/", 1)[0], obj],
+    out = subprocess.run([*gcov_cmd, stdout_flag, "-o", obj.rsplit("/", 1)[0], obj],
                          capture_output=True, text=True).stdout
     in_module = False
     for raw in out.splitlines():
@@ -127,11 +148,13 @@ for obj in objects:
         m = line_re.match(raw)
         if not m:
             continue
-        count_text, line = m.group(1).strip(), int(m.group(2))
-        if count_text == "-":
+        count_text = m.group(1).strip().rstrip("*")
+        line = int(m.group(2))
+        src_text = m.group(3).strip()
+        if count_text == "-" or not src_text or src_text.startswith("#"):
             continue
         executable.add(line)
-        n = 0 if count_text.startswith("#") else int(count_text)
+        n = 0 if count_text.startswith(("#", "=")) else int(count_text)
         counts[line] = max(counts.get(line, 0), n)
 print(sum(1 for line in executable if counts.get(line, 0) > 0), len(executable))
 PY
