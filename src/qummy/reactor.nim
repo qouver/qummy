@@ -659,11 +659,18 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           server.lifecycleState.load(moAcquire) != ssServing.uint8:
           conn.clientSocket.close()
           discard server.activeConnections.fetchSub(1, moRelaxed)
+          # The accepting reactor acquired this slot before queueing the
+          # connection; closing without registering must give it back.
+          server.peerLimiter.release(conn.remoteAddress)
           inc reactor.closeReasons[crDraining]
         else:
           try:
+            # The accepting reactor acquired the per-peer slot before handing
+            # the connection over, so this reactor holds it from here on and
+            # must release it at teardown.
             discard reactor.registerAcceptedClient(
-              conn.clientSocket, move conn.remoteAddress, countedInActive = true
+              conn.clientSocket, move conn.remoteAddress, countedInActive = true,
+              countedInPeerTable = true
             )
           except Exception:
             inc reactor.closeReasons[crSelectorError]
@@ -888,7 +895,8 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
                 inc reactor.rrNextReactor
                 if targetIdx == 0:
                   discard reactor.registerAcceptedClient(
-                    clientSocket, remoteAddress, countedInActive = true
+                    clientSocket, remoteAddress, countedInActive = true,
+                    countedInPeerTable = true
                   )
                 else:
                   server.reactors[targetIdx].enqueueIncoming(

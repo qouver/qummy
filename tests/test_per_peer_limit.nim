@@ -128,6 +128,37 @@ proc clientProc() {.thread.} =
   echo "test_per_peer_limit: PASS"
   server.close()
 
+# The multi-reactor path hands an accepted connection to another reactor's
+# queue. That reactor holds the per-peer slot from then on, so a connection
+# closed there has to release it; otherwise the slot is lost and the peer is
+# locked out after `maxConnectionsPerPeer` connections ever.
+block slotSurvivesMultiReactorHandoff:
+  const handoffPort = Port(8165)
+  var handoffServer: Server
+  handoffServer = newServer(
+    proc(request: Request) =
+      request.respond(200, body = "ok"),
+    config = serverConfig(ioThreads = 2, maxConnectionsPerPeer = 1)
+  )
+  var clientThread: Thread[void]
+  proc handoffClient() {.thread.} =
+    handoffServer.waitUntilReady()
+    # Ten sequential connections with a cap of one. Each is closed before the
+    # next, so every one of them must get a 200; a leaked slot would turn the
+    # second into a 503.
+    for i in 0 ..< 10:
+      let sock = openTcpSocket(handoffPort)
+      sendAll(sock, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      let response = recvUntilClose(sock)
+      sock.close()
+      doAssert response.contains("200"),
+        "connection " & $i & " after handoff: " & response
+    handoffServer.close()
+  createThread(clientThread, handoffClient)
+  handoffServer.serve(handoffPort)
+  joinThread(clientThread)
+  echo "test_per_peer_limit: multi-reactor handoff PASS"
+
 var clientThread: Thread[void]
 createThread(clientThread, clientProc)
 server.serve(port)
