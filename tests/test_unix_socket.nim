@@ -171,14 +171,28 @@ doAssert not socketFileExists(socketPath), "close() must unlink the owned socket
 block replacedSocketFileIsNotUnlinkedByTheOldOwner:
   # Take the path with a new server, then ask the previous owner to clean up
   # with its stale (dev, ino): the replacement's file must survive.
+  # Bind the replacement before unlinking the original so filesystems that
+  # reuse freed inodes immediately (tmpfs/ext4) assign a distinct st_ino.
   var before: Stat
   doAssert not socketFileExists(socketPath)
   bindStaleSocketFile()
   doAssert lstat(socketPath.cstring, before) == 0
-  removeFile(socketPath)
-  bindStaleSocketFile()
+  let replacementPath = socketPath & ".next"
+  discard unlink(replacementPath.cstring)
+  let replacement = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
+  doAssert replacement != osInvalidSocket
+  var replacementAddr = makeUnixAddr(replacementPath)
+  doAssert bindAddr(
+    replacement,
+    cast[ptr SockAddr](addr replacementAddr),
+    sizeof(Sockaddr_un).SockLen
+  ) == 0
+  discard posix.close(replacement)
+  proc cRename(oldpath, newpath: cstring): cint {.importc: "rename", header: "<stdio.h>".}
+  doAssert cRename(replacementPath.cstring, socketPath.cstring) == 0
   var after: Stat
   doAssert lstat(socketPath.cstring, after) == 0
+  doAssert before.st_dev != after.st_dev or before.st_ino != after.st_ino
   unlinkUnixSocketIfOwned(socketPath, before.st_dev.uint64, before.st_ino.uint64)
   doAssert socketFileExists(socketPath), "a stale (dev, ino) must not unlink"
   unlinkUnixSocketIfOwned(socketPath, after.st_dev.uint64, after.st_ino.uint64)
