@@ -77,14 +77,14 @@ proc waitFlag(flag: var Atomic[bool], ms: int): bool =
 
 # 1. close() before serve() tears down cleanly.
 block:
-  let s = newServer(handler, workerThreads = 2)
+  let s = newServer(handler, config = serverConfig(workerThreads = 2))
   s.close()
   echo "  close() before serve(): destroyed cleanly"
 
 # 2. Concurrent close() from multiple threads while serving is idempotent.
 block:
   serveFinished.store(false, moRelease)
-  activeServer = newServer(handler, workerThreads = 2, shutdownDrainTimeout = 0.2)
+  activeServer = newServer(handler, config = serverConfig(workerThreads = 2, shutdownDrainTimeout = 0.2))
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
 
@@ -112,8 +112,10 @@ block:
   activeServer = newServer(
     handler,
     logHandler = logHandler,
-    workerThreads = 1,
-    shutdownDrainTimeout = 0.2
+    config = serverConfig(
+      workerThreads = 1,
+      shutdownDrainTimeout = 0.2
+    )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()

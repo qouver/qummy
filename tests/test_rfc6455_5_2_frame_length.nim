@@ -34,7 +34,7 @@ proc websocketHandler(
     # decoded instead of only that the connection is still open.
     websocket.send($message.data.len)
 
-let server = newServer(handler, websocketHandler, maxMessageLen = maxMessageLen)
+let server = newServer(handler, websocketHandler, config = serverConfig(maxMessageLen = maxMessageLen))
 
 var requesterThread: Thread[void]
 

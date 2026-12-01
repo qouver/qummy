@@ -50,12 +50,14 @@ proc wsHandler(
 let server = newServer(
   handler,
   wsHandler,
-  workerThreads = 8,
-  headerTimeout = 0.0,
-  bodyTimeout = 0.0,
-  idleTimeout = 0.0,
-  writeTimeout = 0.0,
-  websocketIdleTimeout = 0.0
+  config = serverConfig(
+    workerThreads = 8,
+    headerTimeout = 0.0,
+    bodyTimeout = 0.0,
+    idleTimeout = 0.0,
+    writeTimeout = 0.0,
+    websocketIdleTimeout = 0.0
+  )
 )
 
 proc recvOneHttpResponse(socket: SocketHandle, buf: var string): string =

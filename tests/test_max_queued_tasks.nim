@@ -22,8 +22,10 @@ proc handler(request: Request) {.gcsafe.} =
 
 let server = newServer(
   handler,
-  workerThreads = 1,
-  maxQueuedTasks = maxQueuedTasks
+  config = serverConfig(
+    workerThreads = 1,
+    maxQueuedTasks = maxQueuedTasks
+  )
 )
 
 var requesterThread: Thread[void]

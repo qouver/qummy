@@ -95,10 +95,12 @@ block:
   activeServer = newServer(
     httpHandler,
     websocketHandler = wsHandler,
-    workerThreads = 4,
-    maxQueuedBytes = 16 * 1024,
-    shutdownDrainTimeout = 3.0,
-    ioThreads = 4
+    config = serverConfig(
+      workerThreads = 4,
+      maxQueuedBytes = 16 * 1024,
+      shutdownDrainTimeout = 3.0,
+      ioThreads = 4
+    )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
@@ -179,10 +181,12 @@ block:
   handledCount.store(0, moRelease)
   activeServer = newServer(
     httpHandler,
-    workerThreads = 2,
-    maxConnections = 6,
-    shutdownDrainTimeout = 1.0,
-    ioThreads = 4
+    config = serverConfig(
+      workerThreads = 2,
+      maxConnections = 6,
+      shutdownDrainTimeout = 1.0,
+      ioThreads = 4
+    )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
@@ -227,10 +231,12 @@ block:
   clientFailures.store(0, moRelease)
   activeServer = newServer(
     httpHandler,
-    workerThreads = 0,
-    shutdownDrainTimeout = 1.0,
-    inlineHandler = true,
-    ioThreads = 4
+    config = serverConfig(
+      workerThreads = 0,
+      shutdownDrainTimeout = 1.0,
+      inlineHandler = true,
+      ioThreads = 4
+    )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()

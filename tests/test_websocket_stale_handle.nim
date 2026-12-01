@@ -55,7 +55,7 @@ proc websocketHandler(
   of CloseEvent:
     discard closeEvents.fetchAdd(1, moRelaxed)
 
-let server = newServer(handler, websocketHandler, maxQueuedBytes = maxQueuedBytes)
+let server = newServer(handler, websocketHandler, config = serverConfig(maxQueuedBytes = maxQueuedBytes))
 
 proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000

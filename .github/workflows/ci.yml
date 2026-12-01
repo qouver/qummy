@@ -101,6 +101,20 @@ jobs:
         run: >
           nim check --hints:off --warnings:off --styleCheck:error
           src/qummy.nim
+      - name: Check examples compile
+        # Skip examples that depend on optional third-party packages not in
+        # qummy.nimble (`basic_database.nim` -> waterpark/sqlite,
+        # `advanced_websockets.nim` -> ready).
+        run: |
+          set -euo pipefail
+          for f in examples/*.nim; do
+            case "$f" in
+              examples/basic_database.nim|examples/advanced_websockets.nim)
+                continue
+                ;;
+            esac
+            nim check --hints:off "$f"
+          done
       - name: Run every test in tests/
         # `nimble test`, not a list of filenames: a new tests/test_*.nim is
         # discovered without editing this workflow. The compile flags shared by

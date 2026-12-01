@@ -18,9 +18,11 @@ proc handler(request: Request) =
 
 let server = newServer(
   handler,
-  headerTimeout = 1.0,
-  bodyTimeout = 2.0,
-  idleTimeout = 1.0
+  config = serverConfig(
+    headerTimeout = 1.0,
+    bodyTimeout = 2.0,
+    idleTimeout = 1.0
+  )
 )
 
 proc closedWithin(socket: SocketHandle, ms: int): bool =

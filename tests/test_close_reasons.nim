@@ -56,7 +56,7 @@ proc captureStderr(env: string): string =
   else:
     putEnv("QUMMY_CLOSE_REASONS", env)
 
-  activeServer = newServer(handler, workerThreads = 2)
+  activeServer = newServer(handler, config = serverConfig(workerThreads = 2))
   var requesterThread: Thread[void]
   createThread(requesterThread, requesterProc)
   activeServer.serve(port)

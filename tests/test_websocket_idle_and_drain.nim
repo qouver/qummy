@@ -49,7 +49,9 @@ proc closeCode(list: seq[ServerFrame]): int =
 let server = newServer(
   handler,
   websocketHandler,
-  websocketIdleTimeout = 1.0
+  config = serverConfig(
+    websocketIdleTimeout = 1.0
+  )
 )
 
 var requesterThread: Thread[void]

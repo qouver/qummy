@@ -97,7 +97,7 @@ proc requesterProc() {.thread.} =
     server.close()
 
 body = repeat('x', bodyLen)
-let server = newServer(handler, workerThreads = 2)
+let server = newServer(handler, config = serverConfig(workerThreads = 2))
 activeServer = server
 var requesterThread: Thread[void]
 createThread(requesterThread, requesterProc)

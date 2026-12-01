@@ -1,0 +1,145 @@
+## BK-01 / ARCH-5: verifies ServerConfig defaults, serverConfig() convenience
+## constructor, fail-closed validate() bounds, and non-ambiguous newServer().
+
+import qummy, std/cpuinfo
+
+proc noopHandler(request: Request) {.gcsafe.} =
+  request.respond(200, body = "ok")
+
+proc noopWsHandler(
+  websocket: WebSocket,
+  event: WebSocketEvent,
+  message: Message
+) {.gcsafe.} =
+  discard
+
+proc noopLogHandler(level: LogLevel, args: varargs[string]) {.gcsafe.} =
+  discard
+
+# 1. Defaults match documented production settings.
+block:
+  let cfg = defaultServerConfig()
+  doAssert cfg.workerThreads == max(countProcessors() * 10, 1)
+  doAssert cfg.ioThreads == 1
+  doAssert not cfg.inlineHandler
+  doAssert cfg.tcpNoDelay
+  doAssert cfg.maxHeadersLen == 8 * 1024
+  doAssert cfg.maxBodyLen == 1024 * 1024
+  doAssert cfg.maxMessageLen == 64 * 1024
+  doAssert cfg.maxConnections == 4096
+  doAssert cfg.maxQueuedTasks == 4096
+  doAssert cfg.maxQueuedBytes == 4 * 1024 * 1024
+  doAssert cfg.maxQueuedEventBytes == 1024 * 1024
+  doAssert cfg.maxAwaitingDispatch == 1024
+  doAssert cfg.headerTimeout == 10.0
+  doAssert cfg.bodyTimeout == 60.0
+  doAssert cfg.idleTimeout == 10.0
+  doAssert cfg.writeTimeout == 30.0
+  doAssert cfg.websocketIdleTimeout == 0.0
+  doAssert cfg.shutdownDrainTimeout == 10.0
+  cfg.validate()
+  echo "  defaultServerConfig(): ok"
+
+# 2. serverConfig(...) one-line override constructor.
+block:
+  let cfg = serverConfig(
+    workerThreads = 2,
+    ioThreads = 2,
+    inlineHandler = true,
+    tcpNoDelay = false,
+    maxHeadersLen = 16 * 1024,
+    maxBodyLen = 0,
+    maxMessageLen = 1024,
+    maxConnections = 0,
+    maxQueuedTasks = 0,
+    maxQueuedBytes = 0,
+    maxQueuedEventBytes = 0,
+    maxAwaitingDispatch = 0,
+    headerTimeout = 0.0,
+    bodyTimeout = 0.0,
+    idleTimeout = 0.0,
+    writeTimeout = 0.0,
+    websocketIdleTimeout = 0.0,
+    shutdownDrainTimeout = 0.0
+  )
+  doAssert cfg.workerThreads == 2
+  doAssert cfg.ioThreads == 2
+  doAssert cfg.inlineHandler
+  doAssert not cfg.tcpNoDelay
+  doAssert cfg.maxHeadersLen == 16 * 1024
+  doAssert cfg.maxBodyLen == 0
+  doAssert cfg.maxMessageLen == 1024
+  cfg.validate()
+  echo "  serverConfig() overrides + 0-disabled timeouts/bounds: ok"
+
+# 3. workerThreads = 0 is valid when inlineHandler = true.
+block:
+  let cfg = serverConfig(workerThreads = 0, inlineHandler = true)
+  cfg.validate()
+  let s = newServer(noopHandler, config = cfg)
+  s.close()
+  echo "  workerThreads=0 with inlineHandler=true: ok"
+
+# 4. Non-ambiguous newServer call shapes.
+block:
+  let s1 = newServer(noopHandler)
+  s1.close()
+  let s2 = newServer(noopHandler, noopWsHandler)
+  s2.close()
+  let s3 = newServer(noopHandler, logHandler = noopLogHandler)
+  s3.close()
+  let s4 = newServer(
+    noopHandler,
+    noopWsHandler,
+    noopLogHandler,
+    serverConfig(workerThreads = 1)
+  )
+  s4.close()
+  let s5 = newServer(noopHandler, config = serverConfig(workerThreads = 1))
+  s5.close()
+  echo "  newServer() call shapes: ok"
+
+# 5. Fail-closed validation rejects every invalid bound and negative/NaN timeout.
+block:
+  doAssertRaises QummyError:
+    discard newServer(nil)
+
+  template expectInvalid(expr: untyped) =
+    doAssertRaises QummyError:
+      let cfg = expr
+      cfg.validate()
+    doAssertRaises QummyError:
+      let s = newServer(noopHandler, config = expr)
+      s.close()
+
+  expectInvalid serverConfig(maxHeadersLen = 0)
+  expectInvalid serverConfig(maxHeadersLen = -1)
+  expectInvalid serverConfig(maxBodyLen = -1)
+  expectInvalid serverConfig(maxMessageLen = 0)
+  expectInvalid serverConfig(maxMessageLen = -1)
+  expectInvalid serverConfig(ioThreads = 0)
+  expectInvalid serverConfig(ioThreads = -2)
+  expectInvalid serverConfig(ioThreads = int(high(uint16)) + 1)
+  expectInvalid serverConfig(workerThreads = -1)
+  when not defined(qummyNoWorkers):
+    expectInvalid serverConfig(workerThreads = 0, inlineHandler = false)
+  expectInvalid serverConfig(maxConnections = -1)
+  expectInvalid serverConfig(maxQueuedTasks = -1)
+  expectInvalid serverConfig(maxQueuedBytes = -1)
+  expectInvalid serverConfig(maxQueuedEventBytes = -1)
+  expectInvalid serverConfig(maxAwaitingDispatch = -1)
+  expectInvalid serverConfig(headerTimeout = -0.1)
+  expectInvalid serverConfig(bodyTimeout = -1.0)
+  expectInvalid serverConfig(idleTimeout = -0.001)
+  expectInvalid serverConfig(writeTimeout = -5.0)
+  expectInvalid serverConfig(websocketIdleTimeout = -0.1)
+  expectInvalid serverConfig(shutdownDrainTimeout = -1.0)
+  expectInvalid serverConfig(headerTimeout = NaN)
+  expectInvalid serverConfig(bodyTimeout = NaN)
+  expectInvalid serverConfig(idleTimeout = NaN)
+  expectInvalid serverConfig(writeTimeout = NaN)
+  expectInvalid serverConfig(websocketIdleTimeout = NaN)
+  expectInvalid serverConfig(shutdownDrainTimeout = NaN)
+  echo "  fail-closed validate() & newServer() rejections: ok"
+
+echo "test_server_config: OK"

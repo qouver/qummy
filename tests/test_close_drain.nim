@@ -101,7 +101,7 @@ block:
 
 # (b) a peer that never reads cannot hold the shutdown beyond the deadline.
 block:
-  server = newServer(handler, shutdownDrainTimeout = smallDrainS)
+  server = newServer(handler, config = serverConfig(shutdownDrainTimeout = smallDrainS))
   server.startServing()
   let client = openTcpSocket(port, receiveBufferBytes = 1024)
   client.sendAll("GET /big HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")

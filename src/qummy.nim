@@ -185,6 +185,29 @@ type
   MessageKind* = enum
     TextMessage, BinaryMessage, Ping, Pong
 
+  ServerConfig* = object
+    ## Configuration options for `newServer`. Construct via
+    ## `defaultServerConfig()` or `serverConfig(...)` and validate via
+    ## `validate(config)`.
+    workerThreads*: int
+    ioThreads*: int
+    inlineHandler*: bool
+    tcpNoDelay*: bool
+    maxHeadersLen*: int
+    maxBodyLen*: int
+    maxMessageLen*: int
+    maxConnections*: int
+    maxQueuedTasks*: int
+    maxQueuedBytes*: int
+    maxQueuedEventBytes*: int
+    maxAwaitingDispatch*: int
+    headerTimeout*: float64
+    bodyTimeout*: float64
+    idleTimeout*: float64
+    writeTimeout*: float64
+    websocketIdleTimeout*: float64
+    shutdownDrainTimeout*: float64
+
   CloseReason = enum
     ## Why the select loop closed a client connection. Plan-performance row 4:
     ## at -c4000 wrk reported 100k+ read errors per run and nothing in the
@@ -4200,36 +4223,131 @@ proc serve*(
       raise newException(QummyError, "Reactor loop failed")
     server.destroy(true)
 
+proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
+  ## Returns the default `ServerConfig` with production bounds and deadlines.
+  ServerConfig(
+    workerThreads: max(countProcessors() * 10, 1),
+    ioThreads: 1,
+    inlineHandler: false,
+    tcpNoDelay: true,
+    maxHeadersLen: 8 * 1024,
+    maxBodyLen: 1024 * 1024,
+    maxMessageLen: 64 * 1024,
+    maxConnections: 4096,
+    maxQueuedTasks: 4096,
+    maxQueuedBytes: 4 * 1024 * 1024,
+    maxQueuedEventBytes: defaultMaxQueuedEventBytes,
+    maxAwaitingDispatch: defaultMaxAwaitingDispatch,
+    headerTimeout: 10.0,
+    bodyTimeout: 60.0,
+    idleTimeout: 10.0,
+    writeTimeout: 30.0,
+    websocketIdleTimeout: 0.0,
+    shutdownDrainTimeout: 10.0
+  )
+
+proc serverConfig*(
+  workerThreads = max(countProcessors() * 10, 1),
+  ioThreads = 1,
+  inlineHandler = false,
+  tcpNoDelay = true,
+  maxHeadersLen = 8 * 1024,
+  maxBodyLen = 1024 * 1024,
+  maxMessageLen = 64 * 1024,
+  maxConnections = 4096,
+  maxQueuedTasks = 4096,
+  maxQueuedBytes = 4 * 1024 * 1024,
+  maxQueuedEventBytes = defaultMaxQueuedEventBytes,
+  maxAwaitingDispatch = defaultMaxAwaitingDispatch,
+  headerTimeout = 10.0,
+  bodyTimeout = 60.0,
+  idleTimeout = 10.0,
+  writeTimeout = 30.0,
+  websocketIdleTimeout = 0.0,
+  shutdownDrainTimeout = 10.0
+): ServerConfig {.raises: [], gcsafe.} =
+  ## Convenience constructor for `ServerConfig` allowing callers to override
+  ## only the fields they need while keeping production defaults for the rest.
+  ServerConfig(
+    workerThreads: workerThreads,
+    ioThreads: ioThreads,
+    inlineHandler: inlineHandler,
+    tcpNoDelay: tcpNoDelay,
+    maxHeadersLen: maxHeadersLen,
+    maxBodyLen: maxBodyLen,
+    maxMessageLen: maxMessageLen,
+    maxConnections: maxConnections,
+    maxQueuedTasks: maxQueuedTasks,
+    maxQueuedBytes: maxQueuedBytes,
+    maxQueuedEventBytes: maxQueuedEventBytes,
+    maxAwaitingDispatch: maxAwaitingDispatch,
+    headerTimeout: headerTimeout,
+    bodyTimeout: bodyTimeout,
+    idleTimeout: idleTimeout,
+    writeTimeout: writeTimeout,
+    websocketIdleTimeout: websocketIdleTimeout,
+    shutdownDrainTimeout: shutdownDrainTimeout
+  )
+
+proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsafe.} =
+  if value < 0.0 or value != value:
+    raise newException(QummyError, name & " must be >= 0.0 (0.0 disables it)")
+
+proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
+  ## Strictly validates a `ServerConfig`, failing closed with `QummyError` on
+  ## any negative timeout or invalid bound. `0.0` explicitly disables a timeout;
+  ## negative timeouts are always rejected rather than silently clamped to 0.
+  if config.maxHeadersLen <= 0:
+    raise newException(QummyError, "maxHeadersLen must be > 0")
+  if config.maxBodyLen < 0:
+    raise newException(QummyError, "maxBodyLen must be >= 0")
+  if config.maxMessageLen <= 0:
+    raise newException(QummyError, "maxMessageLen must be > 0")
+  if config.ioThreads < 1 or config.ioThreads > int(high(uint16)):
+    raise newException(QummyError, "ioThreads must be between 1 and 65535")
+  if config.workerThreads < 0:
+    raise newException(QummyError, "workerThreads must be >= 0")
+  when not defined(qummyNoWorkers):
+    if config.workerThreads == 0 and not config.inlineHandler:
+      raise newException(
+        QummyError,
+        "workerThreads must be >= 1 unless inlineHandler is true"
+      )
+  if config.maxConnections < 0:
+    raise newException(QummyError, "maxConnections must be >= 0")
+  if config.maxQueuedTasks < 0:
+    raise newException(QummyError, "maxQueuedTasks must be >= 0")
+  if config.maxQueuedBytes < 0:
+    raise newException(QummyError, "maxQueuedBytes must be >= 0")
+  if config.maxQueuedEventBytes < 0:
+    raise newException(QummyError, "maxQueuedEventBytes must be >= 0")
+  if config.maxAwaitingDispatch < 0:
+    raise newException(QummyError, "maxAwaitingDispatch must be >= 0")
+  validateTimeout("headerTimeout", config.headerTimeout)
+  validateTimeout("bodyTimeout", config.bodyTimeout)
+  validateTimeout("idleTimeout", config.idleTimeout)
+  validateTimeout("writeTimeout", config.writeTimeout)
+  validateTimeout("websocketIdleTimeout", config.websocketIdleTimeout)
+  validateTimeout("shutdownDrainTimeout", config.shutdownDrainTimeout)
+
 proc newServer*(
   handler: RequestHandler,
   websocketHandler: WebSocketHandler = nil,
   logHandler: LogHandler = nil,
-  workerThreads = max(countProcessors() * 10, 1),
-  maxHeadersLen = 8 * 1024, # 8 KB
-  maxBodyLen = 1024 * 1024, # 1 MB
-  maxMessageLen = 64 * 1024, # 64 KB
-  maxConnections = 4096,
-  maxQueuedTasks = 4096,
-  maxQueuedBytes = 4 * 1024 * 1024, # 4 MB, WebSocket bytes queued per connection
-  maxQueuedEventBytes = defaultMaxQueuedEventBytes,
-  maxAwaitingDispatch = defaultMaxAwaitingDispatch,
-  tcpNoDelay = true,
-  headerTimeout = 10.0, # Seconds
-  bodyTimeout = 60.0, # Seconds
-  idleTimeout = 10.0, # Seconds
-  shutdownDrainTimeout = 10.0, # Seconds
-  writeTimeout = 30.0, # Seconds
-  websocketIdleTimeout = 0.0, # Seconds
-  inlineHandler = false,
-  ioThreads = 1
+  config: ServerConfig = defaultServerConfig()
 ): Server {.raises: [QummyError].} =
   ## Creates a new HTTP server. The request handler will be called for incoming
   ## HTTP requests. The WebSocket handler will be called for WebSocket events.
   ## Calls to the HTTP, WebSocket and log handlers are made from worker threads
-  ## (unless `inlineHandler` is enabled, see below).
+  ## (unless `config.inlineHandler` is enabled, see below).
   ## WebSocket events are dispatched serially per connection. This means your
   ## WebSocket handler must return from a call before the next call will be
   ## dispatched for the same connection.
+  ##
+  ## Pass `config = serverConfig(...)` to override bounds, thread counts, or
+  ## timeouts from `defaultServerConfig()`. `validate(config)` runs strictly
+  ## fail-closed and raises `QummyError` on any invalid bound or negative
+  ## timeout.
   ##
   ## `workerThreads` defaults to `max(countProcessors() * 10, 1)` to preserve
   ## high concurrency for blocking handlers (database queries, upstream RPCs,
@@ -4248,8 +4366,8 @@ proc newServer*(
   ## `websocketHandler == nil` (WebSocket events still run on worker threads,
   ## so keep `workerThreads >= 1` whenever `websocketHandler != nil`).
   ##
-  ## `ioThreads` sets the number of independent IO reactor loops (clamped to
-  ## `>= 1`, default `1`). On Linux with `ioThreads > 1`, each reactor binds
+  ## `ioThreads` sets the number of independent IO reactor loops (`>= 1`,
+  ## default `1`). On Linux with `ioThreads > 1`, each reactor binds
   ## its own `SO_REUSEPORT` listening socket so the kernel distributes accepts
   ## directly across reactors. On macOS, BSD, and Windows, reactor 0 accepts
   ## connections and round-robins them across all reactors. `maxConnections`
@@ -4261,7 +4379,8 @@ proc newServer*(
   ## `headerTimeout` and `bodyTimeout` bound the total duration of the header
   ## and body phases respectively (so 1-byte trickles cannot hold a slot
   ## indefinitely), while `writeTimeout` closes slow readers whose outgoing
-  ## buffers make no progress. A deadline of 0 disables it.
+  ## buffers make no progress. A deadline of `0.0` explicitly disables it;
+  ## negative deadlines raise `QummyError`.
   ##
   ## Two bounds keep the server from outgrowing the machine. `maxConnections`
   ## is how many client sockets are served at once; a connection past it is
@@ -4271,100 +4390,70 @@ proc newServer*(
   ## request waited behind them. Both defaults are 4096: high enough that a
   ## normal burst never reaches either, low enough to sit under the descriptor
   ## ceiling of a small VPS, and the queue depth matches the connection cap so
-  ## one queued request per connection is still allowed. A bound of 0 or less
-  ## disables it, which is the behaviour before these options existed. Both bounds count their
-  ## rejections and log at most one line per interval. When `accept` itself
-  ## fails (the usual cause is the descriptor limit) there is no socket to
-  ## answer, so that path is one rate-limited log line plus a counter.
+  ## one queued request per connection is still allowed. A bound of 0 disables
+  ## it. Both bounds count their rejections and log at most one line per
+  ## interval. When `accept` itself fails (the usual cause is the descriptor
+  ## limit) there is no socket to answer, so that path is one rate-limited log
+  ## line plus a counter.
   ##
   ## `maxQueuedBytes` bounds what one WebSocket peer can make the server hold.
   ## A peer that stops reading leaves every `send()` queued in memory; once those
   ## bytes would pass the bound the connection is closed with code 1013 (Try
   ## Again Later) instead of queued, and the frames queued ahead of the close are
-  ## dropped. The default is 4 MB per connection: sixty-four messages at the
-  ## default `maxMessageLen`, enough to absorb a real burst, and 4,096 such peers
-  ## cost 16 GB only if every one of them stops reading at the same moment. The
-  ## soak at 5 such peers reads a peak of about 20 MB against a 128 MB limit. A
-  ## bound of 0 or less disables it and restores the old unbounded behaviour.
+  ## dropped. The default is 4 MB per connection. A bound of 0 disables it.
   ## `server.slowConsumersClosed()` reads the counter.
   ##
   ## `maxAwaitingDispatch` bounds the WebSockets whose events are waiting for a
-  ## worker task because `maxQueuedTasks` was reached. Those events are retried
-  ## by the select loop, which is what lets `onClose` arrive for a queue-full
-  ## close; the bound keeps a task queue that stays full under connection churn
-  ## from retaining one dead entry per connection and scanning them every pass.
-  ## Past it the arriving connection's events are dropped, counted by
-  ## `server.websocketsDropped()` and logged at most once per interval, and a
-  ## retained entry whose socket is gone for longer than the retry deadline is
-  ## dropped the same way. Unlike `maxConnections`, `maxQueuedTasks` and the two
-  ## byte bounds, this one is not disabled by 0 or less: the set exists only so
-  ## that it is bounded, and retaining every entry would be the unbounded
-  ## behaviour it was added to remove. With `maxAwaitingDispatch <= 0` a
-  ## connection is forgotten at its first undeliverable update.
+  ## worker task because `maxQueuedTasks` was reached. Unlike `maxConnections`,
+  ## `maxQueuedTasks` and the two byte bounds, `maxAwaitingDispatch = 0` does
+  ## not disable the cap: a connection is forgotten at its first undeliverable
+  ## update.
   ##
   ## `maxQueuedEventBytes` bounds the incoming side of one WebSocket as well.
-  ## Events a peer sends while no worker can take them are still queued, so a
-  ## worker can deliver them and the `onClose` that follows; that queue is what
-  ## `maxQueuedBytes` does not cover, because it counts what the server sends.
   ## Once those payload bytes would pass the bound, the connection is closed
-  ## with code 1013 and its queued events are dropped instead of held. The
-  ## default is 1 MB per connection: sixteen messages at the default
-  ## `maxMessageLen`, enough to absorb a burst that fills the task queue. Before
-  ## this bound, fifty such peers held 160 MB after every socket had closed.
-  ## `server.retainedEventBytes()` reads what is held right now and
-  ## `server.eventBytesDropped()` what was dropped; a bound of 0 or less
-  ## disables it. The per-connection queue total reaching 0 means the state is
-  ## gone: a process that still holds memory at that point is allocator
-  ## high-water, not a leak.
+  ## with code 1013 and its queued events are dropped instead of held. A bound
+  ## of 0 disables it.
   ##
   ## `shutdownDrainTimeout` is how long `close()` waits for the responses
-  ## already in flight. On shutdown the server stops accepting and stops
-  ## reading, so no new request is dispatched, but a handler that is already
-  ## running still delivers its response and flushes it. Before this, shutdown
-  ## destroyed the selector and every client socket at once, so a response a
-  ## worker was about to produce was thrown away: a client that sent `/slow`
-  ## and got `close()` at +300 ms read 0 bytes. The window closes when the last
-  ## connection has nothing left to deliver, or when the deadline passes; a
-  ## connection that never reads cannot hold the process open. A value of 0 or
-  ## less destroys immediately, which is the behaviour before this option.
+  ## already in flight. A value of `0.0` destroys immediately.
   ##
   ## A client that half-closes its side (`shutdown(SHUT_WR)`) after a complete
   ## request has finished sending: the server writes the response and closes,
   ## instead of treating the EOF as an abort and resetting the connection
-  ## before the response is queued. A half-closed connection with a request in
-  ## flight is kept until that request is answered, and one with nothing in
-  ## flight and nothing half-sent is closed at once.
+  ## before the response is queued.
 
   if handler == nil:
     raise newException(QummyError, "The request handler must not be nil")
 
-  var workerThreads = max(workerThreads, 0)
+  config.validate()
+
+  var workerThreads = config.workerThreads
   when defined(qummyNoWorkers): # For testing, fuzzing etc
     workerThreads = 0
 
-  let ioThreadCount = min(max(ioThreads, 1), int(high(uint16)))
+  let ioThreadCount = config.ioThreads
 
   result = cast[Server](allocShared0(sizeof(ServerObj)))
   result.handler = handler
   result.websocketHandler = websocketHandler
   result.logHandler = if logHandler != nil: logHandler else: echoLogger
-  result.maxHeadersLen = maxHeadersLen
-  result.maxBodyLen = maxBodyLen
-  result.maxMessageLen = maxMessageLen
-  result.maxConnections = maxConnections
-  result.maxQueuedTasks = maxQueuedTasks
-  result.maxQueuedBytes = maxQueuedBytes
-  result.maxQueuedEventBytes = maxQueuedEventBytes
-  result.maxAwaitingDispatch = maxAwaitingDispatch
-  result.tcpNoDelay = tcpNoDelay
-  result.inlineHandler = inlineHandler
+  result.maxHeadersLen = config.maxHeadersLen
+  result.maxBodyLen = config.maxBodyLen
+  result.maxMessageLen = config.maxMessageLen
+  result.maxConnections = config.maxConnections
+  result.maxQueuedTasks = config.maxQueuedTasks
+  result.maxQueuedBytes = config.maxQueuedBytes
+  result.maxQueuedEventBytes = config.maxQueuedEventBytes
+  result.maxAwaitingDispatch = config.maxAwaitingDispatch
+  result.tcpNoDelay = config.tcpNoDelay
+  result.inlineHandler = config.inlineHandler
   result.ioThreads = ioThreadCount
-  result.headerTimeout = headerTimeout
-  result.bodyTimeout = bodyTimeout
-  result.idleTimeout = idleTimeout
-  result.writeTimeout = writeTimeout
-  result.websocketIdleTimeout = websocketIdleTimeout
-  result.shutdownDrainTimeout = shutdownDrainTimeout
+  result.headerTimeout = config.headerTimeout
+  result.bodyTimeout = config.bodyTimeout
+  result.idleTimeout = config.idleTimeout
+  result.writeTimeout = config.writeTimeout
+  result.websocketIdleTimeout = config.websocketIdleTimeout
+  result.shutdownDrainTimeout = config.shutdownDrainTimeout
 
   result.workerThreads.setLen(workerThreads)
   result.reactors.setLen(ioThreadCount)

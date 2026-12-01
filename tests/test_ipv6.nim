@@ -49,7 +49,7 @@ proc serveProc(args: ServeArgs) {.thread.} =
 
 # 1. IPv6 loopback (::1): GET and POST + remoteAddress rendering.
 block:
-  let server = newServer(handler, workerThreads = 2, shutdownDrainTimeout = 1.0)
+  let server = newServer(handler, config = serverConfig(workerThreads = 2, shutdownDrainTimeout = 1.0))
   var t: Thread[ServeArgs]
   createThread(t, serveProc, (server, "::1"))
   server.waitUntilReady()
@@ -77,7 +77,12 @@ block:
 # 2. IPv6 loopback with ioThreads = 2.
 block:
   let server = newServer(
-    handler, workerThreads = 2, ioThreads = 2, shutdownDrainTimeout = 1.0
+    handler,
+    config = serverConfig(
+      workerThreads = 2,
+      ioThreads = 2,
+      shutdownDrainTimeout = 1.0
+    )
   )
   var t: Thread[ServeArgs]
   createThread(t, serveProc, (server, "::1"))
@@ -97,7 +102,7 @@ block:
 
 # 3. IPv6 dual-stack wildcard (::): accepts IPv6 ::1 (and IPv4 127.0.0.1 when OS allows).
 block:
-  let server = newServer(handler, workerThreads = 2, shutdownDrainTimeout = 1.0)
+  let server = newServer(handler, config = serverConfig(workerThreads = 2, shutdownDrainTimeout = 1.0))
   var t: Thread[ServeArgs]
   createThread(t, serveProc, (server, "::"))
   server.waitUntilReady()
@@ -123,7 +128,7 @@ block:
 
 # 4. IPv4 127.0.0.1 regression.
 block:
-  let server = newServer(handler, workerThreads = 2, shutdownDrainTimeout = 1.0)
+  let server = newServer(handler, config = serverConfig(workerThreads = 2, shutdownDrainTimeout = 1.0))
   var t: Thread[ServeArgs]
   createThread(t, serveProc, (server, "127.0.0.1"))
   server.waitUntilReady()

@@ -68,7 +68,7 @@ proc wsHandler(ws: WebSocket, event: WebSocketEvent, message: Message) {.gcsafe.
   if event == MessageEvent:
     ws.send(message.data, message.kind)
 
-let server = newServer(handler, wsHandler, workerThreads = 2)
+let server = newServer(handler, wsHandler, config = serverConfig(workerThreads = 2))
 var requesterThread: Thread[void]
 
 proc requesterProc() {.thread.} =

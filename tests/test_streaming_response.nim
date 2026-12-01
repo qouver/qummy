@@ -126,8 +126,10 @@ proc mrClientProc(id: int) {.thread.} =
 block:
   activeServer = newServer(
     handler,
-    workerThreads = 2,
-    shutdownDrainTimeout = 1.5
+    config = serverConfig(
+      workerThreads = 2,
+      shutdownDrainTimeout = 1.5
+    )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
@@ -220,9 +222,11 @@ block:
   mrFailed.store(false, moRelease)
   activeServer = newServer(
     handler,
-    workerThreads = 2,
-    ioThreads = 2,
-    shutdownDrainTimeout = 1.5
+    config = serverConfig(
+      workerThreads = 2,
+      ioThreads = 2,
+      shutdownDrainTimeout = 1.5
+    )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
