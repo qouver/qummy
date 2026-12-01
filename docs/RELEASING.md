@@ -12,7 +12,7 @@ All true before the tag exists:
 - `main` is green on all five checks.
 - `CHANGELOG.md` has a heading for the version being tagged.
 - `version` in `qummy.nimble` equals the tag, without the `0.` prefix stripped
-  or added: tag `0.7.0` needs `version = "0.7.0"`.
+  or added: tag `0.7.1` needs `version = "0.7.1"`.
 - The `nimble install` line in `README.md` names the version being tagged.
 - The API reference on `gh-pages` has been rebuilt from the commit being
   tagged, one commit for the rebuild, pushed before the tag.

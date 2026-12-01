@@ -36,7 +36,7 @@ the `copyMem` -> `moveMem` patches copied in by hand, delete the vendor
 directory and install the package through Nimble:
 
 ```sh
-nimble install qummy@0.7.0
+nimble install qummy@0.7.1
 ```
 
 Qummy carries those patches with regression and mutation gates that upstream's
