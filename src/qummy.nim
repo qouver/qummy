@@ -364,6 +364,8 @@ type
     slowConsumerCloses: Atomic[int]
     websocketsDropped: Atomic[int]
     eventBytesDropped: Atomic[int]
+    queuedTasks, busyWorkers, totalRequests: Atomic[int]
+    totalBytesRead, totalBytesWritten: Atomic[int]
     lastRejectedLogAt, lastAcceptFailureLogAt: Atomic[int64] # Monotonic ticks
     # Set by the first log handler that raises, read by every worker. An atomic
     # and not a plain bool because workers and reactors both log.
@@ -1819,13 +1821,16 @@ proc workerProc(server: Server) {.raises: [].} =
       return
 
     let task = server.taskQueue.popFirst()
+    server.queuedTasks.store(server.taskQueue.len, moRelaxed)
     release(server.taskQueueLock)
 
     if finishedRequest != nil:
       deallocShared(finishedRequest)
       finishedRequest = nil
 
+    discard server.busyWorkers.fetchAdd(1, moRelaxed)
     finishedRequest = runTask(task)
+    discard server.busyWorkers.fetchSub(1, moRelaxed)
 
     when defined(qummyCheck22398):
       # https://github.com/nim-lang/Nim/issues/22398
@@ -1843,6 +1848,7 @@ proc postTask(server: Server, task: WorkerTask): bool {.raises: [].} =
       server.taskQueue.len < server.maxQueuedTasks
     if result:
       server.taskQueue.addLast(task)
+      server.queuedTasks.store(server.taskQueue.len, moRelaxed)
       shouldSignal = server.waitingWorkers > 0
   if shouldSignal:
     signal(server.taskQueueCond)
@@ -2399,6 +2405,7 @@ proc executeInlineRequest(
 ): bool {.raises: [], gcsafe.} =
   ## Runs a parsed HTTP request directly on the owning reactor thread,
   ## bypassing the task queue, response queue, and SelectEvent wakeup.
+  discard reactor.server.totalRequests.fetchAdd(1, moRelaxed)
   var needsClose = false
   dataEntry.inInlineHandler = true
   request.inlineDataEntry = dataEntry
@@ -2473,6 +2480,7 @@ proc dispatch(
   ## the task queue is full. The request is freed either way: a rejected one
   ## never reaches a handler, so nothing else would free it.
   if reactor.server.postTask(WorkerTask(request: request)):
+    discard reactor.server.totalRequests.fetchAdd(1, moRelaxed)
     return
   reactor.rejectTaskRequest(clientSocket, dataEntry, request)
 
@@ -2500,6 +2508,8 @@ proc flushPendingTasks(
       else:
         rejectedStart = i
         break
+    if enqueued > 0:
+      server.queuedTasks.store(server.taskQueue.len, moRelaxed)
     if enqueued > 0 and server.waitingWorkers > 0:
       toSignal = min(enqueued, server.waitingWorkers)
       wakeAllWaiting = toSignal == server.waitingWorkers
@@ -2508,6 +2518,8 @@ proc flushPendingTasks(
       for _ in 0 ..< take:
         dec server.requestPoolLen
         reactor.ioRequestPool.add(server.requestPool[server.requestPoolLen])
+  if enqueued > 0:
+    discard server.totalRequests.fetchAdd(enqueued, moRelaxed)
   if toSignal == 1:
     signal(server.taskQueueCond)
   elif toSignal > 1:
@@ -3161,6 +3173,8 @@ proc trySendHead(
       ).int
   if bytesSent > 0:
     outgoingBuffer.bytesSent += bytesSent
+    if reactor != nil and reactor.server != nil:
+      discard reactor.server.totalBytesWritten.fetchAdd(bytesSent.int, moRelaxed)
     dataEntry.lastActivityAt = reactor.loopNow()
     return srSent
   if bytesSent == 0:
@@ -4055,6 +4069,7 @@ proc loopForever(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gc
             0
           )
           if bytesReceived > 0:
+            discard server.totalBytesRead.fetchAdd(bytesReceived.int, moRelaxed)
             if not dataEntry.upgradedToWebSocket and
               not dataEntry.requestState.headersParsed and
               dataEntry.bytesReceived == 0:
@@ -4669,6 +4684,30 @@ proc eventBytesDropped*(server: Server): int =
   ## past `maxQueuedEventBytes`, past `maxAwaitingDispatch`, or for a connection
   ## that was gone past the retry deadline.
   server.eventBytesDropped.load(moRelaxed)
+
+proc activeConnections*(server: Server): int {.raises: [], gcsafe.} =
+  ## Currently active client connections across all IO reactors.
+  server.activeConnections.load(moRelaxed)
+
+proc queuedTaskCount*(server: Server): int {.raises: [], gcsafe.} =
+  ## Tasks currently queued and waiting for a worker thread.
+  server.queuedTasks.load(moRelaxed)
+
+proc busyWorkerCount*(server: Server): int {.raises: [], gcsafe.} =
+  ## Worker threads currently executing a request or WebSocket task.
+  server.busyWorkers.load(moRelaxed)
+
+proc requestsTotal*(server: Server): int {.raises: [], gcsafe.} =
+  ## Total HTTP requests dispatched to handlers since the server started.
+  server.totalRequests.load(moRelaxed)
+
+proc bytesRead*(server: Server): int {.raises: [], gcsafe.} =
+  ## Total bytes read from client sockets across all IO reactors.
+  server.totalBytesRead.load(moRelaxed)
+
+proc bytesWritten*(server: Server): int {.raises: [], gcsafe.} =
+  ## Total bytes written to client sockets across all IO reactors.
+  server.totalBytesWritten.load(moRelaxed)
 
 proc responded*(request: Request): bool =
   ## Check if this request has been responded.
