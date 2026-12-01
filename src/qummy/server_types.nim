@@ -85,6 +85,9 @@ type
     pathParams*: PathParams ## Router named path parameter key-value pairs.
     headers*: HttpHeaders ## HTTP headers key-value pairs.
     body*: string ## Request body.
+    responseHeaders*: HttpHeaders ## Headers merged into the response on `respond`/`startStream`.
+    cookiesParsed*: bool ## Per-request cookie parse cache, reset with the pool slot.
+    parsedCookies*: seq[(string, string)] ## Cached result of `cookies()`.
     remoteAddress*: string ## Network address of the request sender.
     locals*: RequestLocals ## Per-request key-value storage reset on pool reuse.
     responseStatus*: int ## HTTP status code written for this request (0 if none yet).

@@ -4,7 +4,7 @@ import common, compression, http_parse, internal, server_types,
   crunchy, std/[atomics, base64, deques, locks, monotimes, nativesockets, os,
   sets, tables], webby/httpheaders
 
-from std/strutils import cmpIgnoreCase
+from std/strutils import cmpIgnoreCase, split, strip
 
 when defined(linux):
   when defined(nimdoc):
@@ -197,6 +197,45 @@ proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
   discard websocket.enqueueClose(0)
 
 
+proc findHeader(headers: var HttpHeaders, key: string): int {.raises: [], gcsafe.} =
+  for i, (k, _) in headers:
+    if cmpIgnoreCase(k, key) == 0:
+      return i
+  -1
+
+proc mergeResponseHeaders*(
+  headers: var HttpHeaders,
+  extra: HttpHeaders
+) {.raises: [], gcsafe.} =
+  ## Folds `request.responseHeaders` into the headers a handler passed to
+  ## `respond`/`startStream` (DX-2). `Set-Cookie` keeps one value per line
+  ## (RFC 6265 5.4), `Vary` merges its tokens into one line, `Link` appends,
+  ## and every other header keeps the caller's value.
+  for (k, v) in extra:
+    if cmpIgnoreCase(k, "Set-Cookie") == 0:
+      headers.add((k, v))
+    elif cmpIgnoreCase(k, "Vary") == 0:
+      let idx = headers.findHeader(k)
+      if idx < 0:
+        headers.add((k, v))
+        continue
+      var merged = headers.toBase[idx][1]
+      for token in v.split(','):
+        let t = token.strip()
+        if t.len > 0 and not valueContainsToken(merged, t):
+          if merged.len > 0:
+            merged.add(", ")
+          merged.add(t)
+      headers.toBase[idx][1] = merged
+    elif cmpIgnoreCase(k, "Link") == 0:
+      let idx = headers.findHeader(k)
+      if idx < 0:
+        headers.add((k, v))
+      else:
+        headers.toBase[idx][1] = headers.toBase[idx][1] & ", " & v
+    elif not headers.contains(k):
+      headers[k] = v
+
 proc respond*(
   request: Request,
   statusCode: int,
@@ -228,6 +267,9 @@ proc respond*(
     of rsFresh:
       discard
     return
+
+  if request.responseHeaders.len > 0:
+    mergeResponseHeaders(headers, request.responseHeaders)
 
   let isInformationalNonUpgrade =
     statusCode >= 100 and statusCode < 200 and statusCode != 101
@@ -411,6 +453,9 @@ proc startStream*(
 
   # Strip caller Content-Length / Transfer-Encoding to keep chunked framing
   # RFC 9112 compliant while scanning Connection and Date in one pass.
+  if request.responseHeaders.len > 0:
+    mergeResponseHeaders(headers, request.responseHeaders)
+
   var
     cleanedHeaders: HttpHeaders
     respClose, hasDate: bool

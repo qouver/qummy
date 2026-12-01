@@ -1,0 +1,163 @@
+## Opt-in middlewares: CORS, security headers, request IDs, and a thin
+## recovery wrapper. Nothing here runs unless a `Router` registers it, and
+## routes without middlewares keep their zero-wrapper dispatch.
+
+import ./common, ./server_types, ./routers, ./response_io, std/[
+  monotimes, strutils
+], webby/httpheaders
+
+type
+  CorsConfig* = object
+    ## `allowOrigins` is the only required field: CORS is off until an origin
+    ## is listed, and `"*"` echoes any origin unless credentials are allowed.
+    allowOrigins*: seq[string]
+    allowMethods*: seq[string]
+    allowHeaders*: seq[string]
+    exposeHeaders*: seq[string]
+    allowCredentials*: bool
+    maxAge*: int
+
+  SecurityHeadersConfig* = object
+    xContentTypeOptions*: string
+    xFrameOptions*: string
+    referrerPolicy*: string
+    contentSecurityPolicy*: string
+    strictTransportSecurity*: string
+
+proc defaultCorsConfig*(): CorsConfig {.raises: [], gcsafe.} =
+  ## Returns a CORS config with no allowed origin, so nothing is sent until a
+  ## caller names the origins it serves.
+  CorsConfig(
+    allowOrigins: @[],
+    allowMethods: @["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowHeaders: @["Content-Type", "Authorization"],
+    exposeHeaders: @[],
+    allowCredentials: false,
+    maxAge: 600
+  )
+
+proc defaultSecurityHeadersConfig*(): SecurityHeadersConfig {.raises: [], gcsafe.} =
+  ## Returns the three headers that are safe for any site. CSP and HSTS stay
+  ## empty: both depend on a deployment's own policy and TLS termination.
+  SecurityHeadersConfig(
+    xContentTypeOptions: "nosniff",
+    xFrameOptions: "DENY",
+    referrerPolicy: "strict-origin-when-cross-origin",
+    contentSecurityPolicy: "",
+    strictTransportSecurity: ""
+  )
+
+proc addVaryOrigin(request: Request) {.raises: [], gcsafe.} =
+  ## RFC 9110 12.5.5: the response differs per `Origin`, cached or not, so
+  ## `Vary` is set even when the origin was rejected or absent.
+  var headers: HttpHeaders
+  headers["Vary"] = "Origin"
+  mergeResponseHeaders(request.responseHeaders, headers)
+
+proc corsMiddleware*(
+  config: CorsConfig
+): Middleware {.raises: [QummyError].} =
+  ## Answers CORS preflights and adds the CORS headers to real responses.
+  ## `"*"` with `allowCredentials` is rejected: RFC 9110 forbids echoing a
+  ## wildcard when the response carries credentials.
+  if config.allowCredentials and "*" in config.allowOrigins:
+    raise newException(
+      QummyError,
+      "CORS: allowCredentials cannot be combined with a \"*\" origin"
+    )
+  let
+    cfg = config
+    wildcard = "*" in cfg.allowOrigins
+    methods = cfg.allowMethods.join(", ")
+    allowHeaders = cfg.allowHeaders.join(", ")
+    exposeHeaders = cfg.exposeHeaders.join(", ")
+
+  result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
+    let origin = request.headers["Origin"]
+    let allowed =
+      origin.len > 0 and (wildcard or origin in cfg.allowOrigins)
+    if cfg.allowOrigins.len > 0 and not wildcard:
+      request.addVaryOrigin()
+    if allowed:
+      var headers: HttpHeaders
+      headers["Access-Control-Allow-Origin"] =
+        if wildcard and not cfg.allowCredentials: "*" else: origin
+      if cfg.allowCredentials:
+        headers["Access-Control-Allow-Credentials"] = "true"
+      if exposeHeaders.len > 0:
+        headers["Access-Control-Expose-Headers"] = exposeHeaders
+      mergeResponseHeaders(request.responseHeaders, headers)
+
+    if request.httpMethod == "OPTIONS":
+      if not allowed:
+        request.respond(403)
+        return
+      var headers: HttpHeaders
+      headers["Access-Control-Allow-Methods"] = methods
+      if allowHeaders.len > 0:
+        headers["Access-Control-Allow-Headers"] = allowHeaders
+      headers["Access-Control-Max-Age"] = $cfg.maxAge
+      headers["Content-Length"] = "0"
+      request.respond(204, headers)
+      return
+
+    next(request)
+
+proc securityHeadersMiddleware*(
+  config: SecurityHeadersConfig = defaultSecurityHeadersConfig()
+): Middleware {.raises: [], gcsafe.} =
+  ## Adds the configured security headers to every response the router writes.
+  result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
+    var headers: HttpHeaders
+    if config.xContentTypeOptions.len > 0:
+      headers["X-Content-Type-Options"] = config.xContentTypeOptions
+    if config.xFrameOptions.len > 0:
+      headers["X-Frame-Options"] = config.xFrameOptions
+    if config.referrerPolicy.len > 0:
+      headers["Referrer-Policy"] = config.referrerPolicy
+    if config.contentSecurityPolicy.len > 0:
+      headers["Content-Security-Policy"] = config.contentSecurityPolicy
+    if config.strictTransportSecurity.len > 0:
+      headers["Strict-Transport-Security"] = config.strictTransportSecurity
+    mergeResponseHeaders(request.responseHeaders, headers)
+    next(request)
+
+proc requestIdMiddleware*(
+  headerName = "X-Request-Id",
+  localKey = "requestId"
+): Middleware {.raises: [], gcsafe.} =
+  ## Takes the caller's request ID when it sent one, otherwise generates one,
+  ## stores it in `request.locals` and echoes it back in `headerName`.
+  result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
+    var id = request.headers[headerName]
+    if id.len == 0 or id.len > 128:
+      # A caller-supplied ID is copied into a response header, so it is
+      # bounded: 128 bytes is far past any usable trace ID.
+      id = toHex(getMonoTime().ticks, 16)
+    request.locals[localKey] = id
+    var headers: HttpHeaders
+    headers[headerName] = id
+    mergeResponseHeaders(request.responseHeaders, headers)
+    next(request)
+
+proc recoveryMiddleware*(
+  onError: RequestErrorHandler = nil
+): Middleware {.raises: [], gcsafe.} =
+  ## Catches a `CatchableError` that reached the middleware chain. It answers
+  ## 500 only while the response is still untouched; once a response or stream
+  ## is committed the error is logged and the bytes already promised stand.
+  result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
+    try:
+      next(request)
+    except CatchableError as e:
+      if request.responseState == rsFresh:
+        if onError != nil:
+          onError(request, e)
+        else:
+          request.server.log(ErrorLevel, "Recovered handler error: " & e.msg)
+          request.respond(500)
+      else:
+        request.server.log(
+          ErrorLevel,
+          "Handler error after the response was committed: " & e.msg
+        )

@@ -20,7 +20,7 @@ export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.allowedMethods
 export response_io.send, response_io.close, response_io.respond,
   response_io.startStream, response_io.writeChunk, response_io.finish,
-  response_io.upgradeToWebSocket
+  response_io.upgradeToWebSocket, response_io.mergeResponseHeaders
 
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   server.lifecycleState.store(ssClosed.uint8, moRelease)
