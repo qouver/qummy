@@ -130,6 +130,12 @@ let
   http11 = "HTTP/1.1"
 
 type
+  ResponseState = enum
+    rsFresh
+    rsStreaming
+    rsResponded
+    rsUpgraded
+
   RequestObj* = object
     httpVersion*: HttpVersion ## HTTP version from the request line.
     httpMethod*: string ## HTTP method from the request line.
@@ -140,15 +146,16 @@ type
     headers*: HttpHeaders ## HTTP headers key-value pairs.
     body*: string ## Request body.
     remoteAddress*: string ## Network address of the request sender.
+    locals*: RequestLocals ## Per-request key-value storage reset on pool reuse.
+    responseStatus*: int ## HTTP status code written for this request (0 if none yet).
     server: Server
     clientSocket: SocketHandle
     clientId: uint64
     reactorIdx: uint16
     reqClose: bool
     reqKeepAlive: bool
-    responded: bool
-    streaming: bool
-    upgraded: bool
+    responseState: ResponseState
+    allowMethods: string
     inlineDataEntry: DataEntry
     inlineNeedsClose: ptr bool
 
@@ -967,33 +974,50 @@ proc respond*(
   body: sink string = ""
 ) {.raises: [], gcsafe.} =
   ## Sends the response for the request.
-  ## This should usually only be called once per request.
+  ## A request produces at most one non-1xx response on the wire; duplicate
+  ## calls after responding, streaming, or upgrading log at `InfoLevel` and
+  ## return without writing.
 
-  if request.streaming:
-    request.server.log(
-      InfoLevel,
-      "Ignoring respond() on a request that has already started streaming"
-    )
+  if request.responseState != rsFresh:
+    case request.responseState
+    of rsStreaming:
+      request.server.log(
+        InfoLevel,
+        "Ignoring respond() on a request that has already started streaming"
+      )
+    of rsResponded:
+      request.server.log(
+        InfoLevel,
+        "Ignoring duplicate respond() on a request that has already received a non-1xx response"
+      )
+    of rsUpgraded:
+      request.server.log(
+        InfoLevel,
+        "Ignoring respond() on a request that has already upgraded to WebSocket"
+      )
+    of rsFresh:
+      discard
     return
 
-  if request.responded:
-    request.server.log(
-      InfoLevel,
-      "Responding to a request that has already received a non-1xx response"
-    )
+  let isInformationalNonUpgrade =
+    statusCode >= 100 and statusCode < 200 and statusCode != 101
 
   var encodedResponse = OutgoingBuffer()
   encodedResponse.clientSocket = request.clientSocket
   encodedResponse.clientId = request.clientId
-  encodedResponse.closeConnection =
-    request.httpVersion == Http10 # Default behavior
-
-  # Override default behavior based on request Connection header (parsed once
-  # in parseRequests alongside Host/Content-Length/Transfer-Encoding).
-  if request.reqClose:
-    encodedResponse.closeConnection = true
-  elif request.reqKeepAlive:
+  if isInformationalNonUpgrade:
+    encodedResponse.isStreamContinuation = true
     encodedResponse.closeConnection = false
+  else:
+    encodedResponse.closeConnection =
+      request.httpVersion == Http10 # Default behavior
+
+    # Override default behavior based on request Connection header (parsed once
+    # in parseRequests alongside Host/Content-Length/Transfer-Encoding).
+    if request.reqClose:
+      encodedResponse.closeConnection = true
+    elif request.reqKeepAlive:
+      encodedResponse.closeConnection = false
 
   # Single pass over caller-supplied response headers instead of repeated scans.
   var
@@ -1018,13 +1042,14 @@ proc respond*(
 
   # If we are not already going to close the connection based on the request
   # headers, check if we should based on the response headers
-  if not encodedResponse.closeConnection and respClose:
-    encodedResponse.closeConnection = true
+  if not isInformationalNonUpgrade:
+    if not encodedResponse.closeConnection and respClose:
+      encodedResponse.closeConnection = true
 
-  if encodedResponse.closeConnection:
-    headers["Connection"] = "close"
-  elif request.httpVersion == Http10:
-    headers["Connection"] = "keep-alive"
+    if encodedResponse.closeConnection:
+      headers["Connection"] = "close"
+    elif request.httpVersion == Http10:
+      headers["Connection"] = "keep-alive"
 
   # RFC 9110 6.6.1: an origin server with a clock sends Date on 2xx, 3xx and
   # 4xx responses. 1xx and 5xx are the two exceptions, and a Date the caller
@@ -1079,11 +1104,13 @@ proc respond*(
   encodedResponse.isWebSocketUpgrade = isWsUpgrade
 
   if statusCode < 100 or statusCode >= 200:
-    # Mark if this request has received a non-informational (1xx) response
-    request.responded = true
+    # Mark that this request has received a non-informational (non-1xx) response
+    request.responseStatus = statusCode
+    request.responseState = rsResponded
   elif statusCode == 101:
     # 101 Switching Protocols ends the HTTP response cycle for this request
-    request.upgraded = true
+    request.responseStatus = 101
+    request.responseState = rsUpgraded
 
   let reactor = request.server.owningReactor(request.reactorIdx)
   if request.inlineDataEntry != nil:
@@ -1135,10 +1162,10 @@ proc startStream*(
   ## Begins a chunked HTTP/1.1 streaming response (such as Server-Sent Events)
   ## by queuing the status line and headers with `Transfer-Encoding: chunked`.
   ## Write chunks with `writeChunk` and end the response with `finish`.
-  if request.responded or request.upgraded:
+  if request.responseState != rsFresh:
     request.server.log(
       InfoLevel,
-      "Starting stream on a request that has already received a response"
+      "Ignoring startStream() on a request that has already responded, started streaming, or upgraded"
     )
     return ResponseStream(closed: true)
 
@@ -1178,8 +1205,8 @@ proc startStream*(
   cleanedHeaders["Transfer-Encoding"] = "chunked"
 
   let isHead = request.httpMethod == "HEAD"
-  request.responded = true
-  request.streaming = true
+  request.responseStatus = statusCode
+  request.responseState = rsStreaming
 
   result = ResponseStream(
     server: request.server,
@@ -1239,8 +1266,8 @@ proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   if stream.closed:
     return
   stream.closed = true
-  if stream.request != nil:
-    stream.request.streaming = false
+  if stream.request != nil and stream.request.responseState == rsStreaming:
+    stream.request.responseState = rsResponded
 
   var encoded = OutgoingBuffer()
   encoded.clientSocket = stream.clientSocket
@@ -1291,6 +1318,16 @@ proc upgradeToWebSocket*(
   ## provided to `newServer`. The first event will be onOpen.
   ## Note: if the client disconnects before receiving this upgrade response,
   ## no onOpen event will be received.
+  if request.responseState != rsFresh:
+    request.server.log(
+      InfoLevel,
+      "Ignoring upgradeToWebSocket() on a request that has already responded, started streaming, or upgraded"
+    )
+    raise newException(
+      QummyError,
+      "Cannot upgrade a request that has already responded, started streaming, or upgraded"
+    )
+
   if request.httpMethod != "GET":
     raise newException(
       BadRequestError,
@@ -1429,7 +1466,7 @@ proc executeHttpRequest(server: Server, request: Request) {.raises: [], gcsafe.}
   except WebSocketVersionError:
     # RFC 6455 4.2.2: name the version we speak instead of a 500. A
     # deliberate rejection is not a server error, so no stack trace.
-    if not request.responded and not request.upgraded:
+    if request.responseState == rsFresh:
       var headers: HttpHeaders
       headers["Sec-WebSocket-Version"] = "13"
       headers["Connection"] = "close"
@@ -1438,7 +1475,7 @@ proc executeHttpRequest(server: Server, request: Request) {.raises: [], gcsafe.}
     # A request the library refused as malformed, answered 400 for the same
     # reason: no stack trace for a client's mistake. Nothing more is read
     # from it, so the connection closes with the response.
-    if not request.responded and not request.upgraded:
+    if request.responseState == rsFresh:
       var headers: HttpHeaders
       headers["Connection"] = "close"
       request.respond(400, headers)
@@ -1451,9 +1488,9 @@ proc executeHttpRequest(server: Server, request: Request) {.raises: [], gcsafe.}
       ErrorLevel,
       "Handler exception: " & e.msg & " " & e.getStackTrace()
     )
-    if not request.responded and not request.upgraded:
+    if request.responseState == rsFresh:
       request.respond(500)
-  if request.streaming:
+  if request.responseState == rsStreaming:
     # A handler called `startStream()` and returned (or raised) without calling
     # `finish()`. Terminate the stream and close so `requestCounter` never leaks.
     var fallback = ResponseStream(
@@ -1469,7 +1506,7 @@ proc executeHttpRequest(server: Server, request: Request) {.raises: [], gcsafe.}
       closed: false
     )
     fallback.finish()
-  elif not request.responded and not request.upgraded:
+  elif request.responseState == rsFresh:
     # A handler that returns without responding would otherwise leave
     # `requestCounter` incremented forever, bypassing `idleTimeout` and
     # holding `close()` until `shutdownDrainTimeout`.
@@ -4590,11 +4627,10 @@ proc bytesWritten*(server: Server): int {.raises: [], gcsafe.} =
   ## Total bytes written to client sockets across all IO reactors.
   server.totalBytesWritten.load(moRelaxed)
 
-proc responded*(request: Request): bool =
+proc responded*(request: Request): bool {.inline, raises: [], gcsafe.} =
   ## Check if this request has been responded.
   ## Informational responses (1xx status codes) do not mark a request responded.
-  # This is only safe to call on the request handler thread right now, improve?
-  request.responded
+  request.responseState in {rsStreaming, rsResponded}
 
 proc waitUntilReady*(server: Server, timeout: float = 10) =
   ## This proc blocks until the server is ready to receive requests or

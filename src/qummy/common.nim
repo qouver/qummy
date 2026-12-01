@@ -13,6 +13,51 @@ type
 
   PathParams* = distinct seq[(string, string)]
 
+  RequestLocals* = object
+    ## Narrow per-request key-value store for middleware and handlers.
+    ## Does not expose a `toBase` converter so key uniqueness is preserved.
+    entries: seq[(string, string)]
+
+proc len*(locals: RequestLocals): int {.inline, raises: [], gcsafe.} =
+  locals.entries.len
+
+proc `[]`*(locals: RequestLocals, key: string): string {.raises: [], gcsafe.} =
+  ## Returns the value for `key`, or an empty string if `key` is not present.
+  for (k, v) in locals.entries:
+    if k == key:
+      return v
+
+proc `[]=`*(locals: var RequestLocals, key, value: string) {.raises: [], gcsafe.} =
+  ## Sets the value for `key`, updating in place if already present.
+  for pair in locals.entries.mitems:
+    if pair[0] == key:
+      pair[1] = value
+      return
+  locals.entries.add((key, value))
+
+proc contains*(locals: RequestLocals, key: string): bool {.raises: [], gcsafe.} =
+  for pair in locals.entries:
+    if pair[0] == key:
+      return true
+
+proc getOrDefault*(
+  locals: RequestLocals,
+  key, default: string
+): string {.raises: [], gcsafe.} =
+  for pair in locals.entries:
+    if pair[0] == key:
+      return pair[1]
+  default
+
+proc del*(locals: var RequestLocals, key: string) {.raises: [], gcsafe.} =
+  for i in 0 ..< locals.entries.len:
+    if locals.entries[i][0] == key:
+      locals.entries.delete(i)
+      return
+
+proc clear*(locals: var RequestLocals) {.inline, raises: [], gcsafe.} =
+  locals.entries.setLen(0)
+
 converter toBase*(pathParams: var PathParams): var seq[(string, string)] =
   pathParams.distinctBase
 
