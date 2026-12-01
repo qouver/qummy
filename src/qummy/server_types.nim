@@ -671,3 +671,36 @@ proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
       ErrorLevel,
       "Error triggering event ", $err, " ", osErrorMsg(err)
     )
+
+proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
+  ## WebSocket connections tracked as active across all reactors.
+  for r in server.reactors:
+    if r == nil:
+      continue
+    result += r.activeWebSocketsLen.load(moAcquire)
+
+proc metrics*(server: Server): ServerMetrics {.raises: [], gcsafe.} =
+  ## A weakly consistent snapshot of every counter. Each field is one atomic
+  ## load, so two fields can disagree by one event; nothing here takes a lock.
+  ServerMetrics(
+    activeConnections: server.activeConnections.load(moRelaxed),
+    activeWebSockets: server.activeWebSocketsTotal(),
+    queuedTasks: server.queuedTasks.load(moRelaxed),
+    busyWorkers: server.busyWorkers.load(moRelaxed),
+    requestsTotal: server.totalRequests.load(moRelaxed),
+    responses2xxTotal: server.responses2xx.load(moRelaxed),
+    responses3xxTotal: server.responses3xx.load(moRelaxed),
+    responses4xxTotal: server.responses4xx.load(moRelaxed),
+    responses5xxTotal: server.responses5xx.load(moRelaxed),
+    bytesReadTotal: server.totalBytesRead.load(moRelaxed),
+    bytesWrittenTotal: server.totalBytesWritten.load(moRelaxed),
+    connectionsRejectedTotal: server.rejectedConnections.load(moRelaxed),
+    perPeerConnectionsRejectedTotal: server.rejectedPerPeer.load(moRelaxed),
+    tasksRejectedTotal: server.rejectedTasks.load(moRelaxed),
+    acceptFailuresTotal: server.acceptFailures.load(moRelaxed),
+    slowConsumersClosedTotal: server.slowConsumerCloses.load(moRelaxed),
+    websocketsDroppedTotal: server.websocketsDropped.load(moRelaxed),
+    retainedEventBytes: server.retainedEventBytes.load(moRelaxed),
+    eventBytesDroppedTotal: server.eventBytesDropped.load(moRelaxed)
+  )
+

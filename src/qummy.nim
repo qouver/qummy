@@ -6,8 +6,8 @@ when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
 import qummy/common, qummy/internal, qummy/ip_limits, qummy/listener,
-    qummy/reactor, qummy/response_io, qummy/server_types, qummy/trusted_proxy,
-    qummy/workers,
+    qummy/metrics, qummy/reactor, qummy/response_io, qummy/server_types,
+    qummy/trusted_proxy, qummy/workers,
     std/[atomics, cpuinfo, deques, locks, monotimes, nativesockets, os,
     selectors, times], webby/[httpheaders, queryparams]
 
@@ -24,11 +24,13 @@ export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.WebSocket, server_types.Message, server_types.WebSocketEvent,
   server_types.MessageKind, server_types.ServerConfig,
   server_types.RequestHandler, server_types.WebSocketHandler,
-  server_types.Server, server_types.`$`, server_types.responded,
-  server_types.allowedMethods
+  server_types.Server, server_types.ServerMetrics, server_types.metrics,
+  server_types.`$`, server_types.responded, server_types.allowedMethods
 export response_io.send, response_io.close, response_io.respond,
   response_io.startStream, response_io.writeChunk, response_io.finish,
   response_io.upgradeToWebSocket, response_io.mergeResponseHeaders
+export metrics.prometheusMetrics, metrics.formatPrometheus,
+  metrics.metricsHandler
 
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   server.lifecycleState.store(ssClosed.uint8, moRelease)
@@ -520,10 +522,7 @@ proc activeWebSocketCount*(server: Server): int =
   ## an upgrade is answered and removed at teardown; a peer that closes before
   ## its handler upgrades leaves an entry behind, and the deadline sweep heals
   ## it, so this returns to the number of live connections.
-  for r in server.reactors:
-    if r == nil:
-      continue
-    result += r.activeWebSocketsLen.load(moAcquire)
+  server.activeWebSocketsTotal()
 
 proc perPeerConnectionsRejected*(server: Server): int =
   ## Connections answered 503 because one transport peer already held
@@ -568,31 +567,6 @@ proc eventBytesDropped*(server: Server): int =
   ## past `maxQueuedEventBytes`, past `maxAwaitingDispatch`, or for a connection
   ## that was gone past the retry deadline.
   server.eventBytesDropped.load(moRelaxed)
-
-proc metrics*(server: Server): ServerMetrics {.raises: [], gcsafe.} =
-  ## A weakly consistent snapshot of every counter. Each field is one atomic
-  ## load, so two fields can disagree by one event; nothing here takes a lock.
-  ServerMetrics(
-    activeConnections: server.activeConnections.load(moRelaxed),
-    activeWebSockets: server.activeWebSocketCount(),
-    queuedTasks: server.queuedTasks.load(moRelaxed),
-    busyWorkers: server.busyWorkers.load(moRelaxed),
-    requestsTotal: server.totalRequests.load(moRelaxed),
-    responses2xxTotal: server.responses2xx.load(moRelaxed),
-    responses3xxTotal: server.responses3xx.load(moRelaxed),
-    responses4xxTotal: server.responses4xx.load(moRelaxed),
-    responses5xxTotal: server.responses5xx.load(moRelaxed),
-    bytesReadTotal: server.totalBytesRead.load(moRelaxed),
-    bytesWrittenTotal: server.totalBytesWritten.load(moRelaxed),
-    connectionsRejectedTotal: server.rejectedConnections.load(moRelaxed),
-    perPeerConnectionsRejectedTotal: server.rejectedPerPeer.load(moRelaxed),
-    tasksRejectedTotal: server.rejectedTasks.load(moRelaxed),
-    acceptFailuresTotal: server.acceptFailures.load(moRelaxed),
-    slowConsumersClosedTotal: server.slowConsumerCloses.load(moRelaxed),
-    websocketsDroppedTotal: server.websocketsDropped.load(moRelaxed),
-    retainedEventBytes: server.retainedEventBytes(),
-    eventBytesDroppedTotal: server.eventBytesDropped.load(moRelaxed)
-  )
 
 proc activeConnections*(server: Server): int {.raises: [], gcsafe.} =
   ## Currently active client connections across all IO reactors.
