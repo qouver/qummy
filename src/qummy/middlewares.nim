@@ -231,20 +231,6 @@ proc recoveryMiddleware*(
         )
 
 
-proc escapeControlChars(text: string): string {.raises: [], gcsafe.} =
-  ## Renders C0 controls and DEL as `\xNN` so a crafted path, User-Agent, or
-  ## request ID cannot forge extra log lines or smuggle terminal escapes.
-  const hex = "0123456789abcdef"
-  result = newStringOfCap(text.len)
-  for c in text:
-    let b = c.uint8
-    if b < 0x20 or b == 0x7F:
-      result.add "\\x"
-      result.add hex[b shr 4]
-      result.add hex[b and 0x0F]
-    else:
-      result.add c
-
 proc utf8SeqLen(text: string, i: int): int {.raises: [], gcsafe.} =
   ## Length of the valid UTF-8 sequence starting at `i`, or 0 when the lead or
   ## continuation bytes break RFC 3629 (overlong forms, surrogates, > U+10FFFF).
@@ -267,6 +253,50 @@ proc utf8SeqLen(text: string, i: int): int {.raises: [], gcsafe.} =
     if cont(1) and cont(2) and cont(3): 4 else: 0
   else:
     0
+
+proc escapeControlChars(text: string): string {.raises: [], gcsafe.} =
+  ## Renders C0 controls, DEL, C1 controls (U+0080..U+009F), and any byte
+  ## that is not valid UTF-8 as `\xNN`, so a crafted path, User-Agent, or
+  ## request ID cannot forge extra log lines or smuggle terminal escapes.
+  ## Valid printable non-ASCII (>= U+00A0) passes through unchanged, so
+  ## international paths stay readable.
+  const hex = "0123456789abcdef"
+  result = newStringOfCap(text.len)
+  var i = 0
+  while i < text.len:
+    let b = text[i].uint8
+    if b < 0x20 or b == 0x7F:
+      result.add "\\x"
+      result.add hex[b shr 4]
+      result.add hex[b and 0x0F]
+      inc i
+    elif b < 0x80:
+      result.add char(b)
+      inc i
+    else:
+      let n = utf8SeqLen(text, i)
+      if n == 0:
+        result.add "\\x"
+        result.add hex[b shr 4]
+        result.add hex[b and 0x0F]
+        inc i
+      else:
+        var cp =
+          case n
+          of 2: uint32(b and 0x1F)
+          of 3: uint32(b and 0x0F)
+          else: uint32(b and 0x07)
+        for j in 1 ..< n:
+          cp = (cp shl 6) or uint32(text[i + j].uint8 and 0x3F)
+        if cp >= 0x80'u32 and cp <= 0x9F'u32:
+          for j in i ..< i + n:
+            let cb = text[j].uint8
+            result.add "\\x"
+            result.add hex[cb shr 4]
+            result.add hex[cb and 0x0F]
+        else:
+          result.add text[i ..< i + n]
+        i += n
 
 proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
   ## Escapes one string for an RFC 8259 object, matching `fileloggers.nim`: a
@@ -305,11 +335,12 @@ proc accessLogMiddleware*(
 ): Middleware {.raises: [], gcsafe.} =
   ## Logs one line per request through `request.server.log` (a no-op when the
   ## request has no server), timed with the monotonic clock. The log runs in a
-  ## `finally`, so a raised exception is still recorded with the status the
-  ## client will see: `request.responseStatus`, or 500 when nothing was
-  ## committed. The query string is logged only when `includeQuery` is set;
-  ## path, User-Agent, and request ID are control-char escaped so a client
-  ## cannot forge log lines.
+  ## `finally`, so a raised exception is still recorded with
+  ## `request.responseStatus`, or 500 when the handler raised before
+  ## committing (protocol-error mapping to 400/426 happens later, outside the
+  ## middleware's reach). The query string is logged only when `includeQuery`
+  ## is set; path, User-Agent, and request ID are control-char escaped so a
+  ## client cannot forge log lines.
   let cfg = config
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     if request.path in cfg.skipPaths:

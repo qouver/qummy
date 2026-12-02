@@ -5,7 +5,7 @@
 ## failing case reports the bytes it got instead of waiting out a read timeout.
 
 import qummy, qummy/server_types, qummy/routers, qummy/middlewares, ./raw_tcp
-import std/[atomics, json, locks, monotimes, os, sets, strutils]
+import std/[atomics, json, locks, monotimes, os, sets, strutils, unicode]
 
 const port = Port(8141)
 
@@ -449,6 +449,28 @@ proc accessLogClientProc() {.thread.} =
     doAssert line.contains("\\x0d\\x0a"), line
     for captured in capturedSnapshot():
       doAssert '\r' notin captured and '\n' notin captured, repr(captured)
+
+  block c1EscapesAndInvalidUtf8AreEscaped:
+    # Percent-decoded C1 terminal escapes (CSI/OSC/ST) and overlong UTF-8
+    # must not reach the text log raw; a valid UTF-8 path stays readable.
+    for (payload, escaped) in [
+      ("%c2%9b", "\\xc2\\x9b"),
+      ("%c2%9d", "\\xc2\\x9d"),
+      ("%c2%9c", "\\xc2\\x9c"),
+      ("%c0%8a", "\\xc0\\x8a"),
+    ]:
+      let raw = askAccessLog("GET /inj" & payload & " HTTP/1.1")
+      doAssert raw.contains("404"), raw
+      let line = waitForLine(escaped)
+      doAssert line.len > 0, "no escaped log line for " & payload
+    let raw = askAccessLog("GET /caf%C3%A9 HTTP/1.1")
+    doAssert raw.contains("404"), raw
+    let cafe = waitForLine("path=/café")
+    doAssert cafe.len > 0, "a valid UTF-8 path was not logged readably"
+    for line in capturedSnapshot():
+      doAssert validateUtf8(line) == -1, repr(line)
+      for b in line:
+        doAssert b.uint8 < 0x80 or b.uint8 > 0x9F, repr(line)
 
   block concurrentWorkersAllLog:
     const numClients = 4
