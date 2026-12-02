@@ -90,6 +90,10 @@ nimble install qummy@0.9.1
 
 ## Upgrading from 0.9.x to 0.10.0
 
+Move past 0.9.1 to get `413` on oversized bodies instead of a dropped
+connection: 0.9.2 changed the parser to answer `413 Payload Too Large` where
+0.9.1 silently closed the socket.
+
 **No breaking changes.** Every 0.10.0 addition is opt-in or additive; a server
 that compiles against 0.9.1 compiles unchanged. The things worth knowing
 about:
@@ -119,7 +123,7 @@ about:
 - **BSD static-file containment.** On FreeBSD, OpenBSD and NetBSD,
   `staticDirHandler` no longer needs the canonical-path re-verification
   (`/proc/self/fd`, `F_GETPATH`): the component-wise `openat` walk from a
-  pinned root descriptor that 0.9.2 introduced is now itself the containment
+  pinned root descriptor that 0.9.1 introduced is now itself the containment
   proof.
 - **Dot-segment hardening.** With `allowDotfiles = false`, intermediate path
   segments with dot-names are now rejected before symlink expansion even when
@@ -141,7 +145,7 @@ vendored 0.4.8 with the `copyMem` -> `moveMem` patches copied in by hand, delete
 the vendor directory and install the package through Nimble:
 
 ```sh
-nimble install qummy@0.9.1
+nimble install qummy
 ```
 
 Qummy carries those patches with regression and mutation gates that upstream's
