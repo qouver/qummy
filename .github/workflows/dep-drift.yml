@@ -1,0 +1,83 @@
+name: Dependency drift
+
+# Weekly supply-chain watcher for the five Nim dependencies. Dependabot has
+# no Nimble ecosystem (see dependabot.yml), so nothing else notices upstream
+# releases between releases of qummy itself. On drift this opens or updates
+# one issue titled "Dependency drift" and still exits green: drift is a
+# finding, not a failure. A red run means the check itself broke (API down,
+# floor unparsable), never that a dependency moved.
+on:
+  schedule:
+    - cron: '41 2 * * 3'  # Wednesday 02:41 UTC, off the hour to avoid the rush
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dep-drift-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drift:
+    name: dependency drift (floors vs latest upstream tags)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Compare floors against latest upstream tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # qummy.nimble is the single source of truth for the floors; the
+          # upstream org names are verified against the package homepages
+          # (recorded in docs/DEPENDENCIES.md).
+          drift=""
+          for dep in zippy webby crunchy whisky jsony; do
+            case "$dep" in
+              zippy)   repo=guzba/zippy ;;
+              # treeform, not guzba: the Nimble registry (packages.json)
+              # resolves webby to treeform/webby; guzba/webby is a fork
+              # mirror with no tags.
+              webby)   repo=treeform/webby ;;
+              crunchy) repo=guzba/crunchy ;;
+              whisky)  repo=guzba/whisky ;;
+              jsony)   repo=treeform/jsony ;;
+            esac
+            floor=$(grep -E "\"$dep >= " qummy.nimble | sed -E 's/.*>= ([0-9.]+)"/\1/')
+            if [ -z "$floor" ]; then
+              echo "no floor for $dep in qummy.nimble" >&2
+              exit 1
+            fi
+            # The tags endpoint pages newest first; 100 covers every repo here.
+            latest=$(gh api "repos/$repo/tags?per_page=100" --jq '.[].name' | sort -V | tail -n1)
+            if [ -z "$latest" ]; then
+              echo "no tags returned for $repo" >&2
+              exit 1
+            fi
+            echo "$dep: floor $floor, latest $latest"
+            newest=$(printf '%s\n%s\n' "$floor" "$latest" | sort -V | tail -n1)
+            if [ "$floor" != "$latest" ] && [ "$newest" = "$latest" ]; then
+              drift="${drift}- \`$dep\`: floor \`$floor\`, latest \`$latest\` ($repo)"$'\n'
+            fi
+          done
+          if [ -z "$drift" ]; then
+            echo "no drift: every floor equals the latest upstream tag"
+            exit 0
+          fi
+          body=$(printf 'Floors in `qummy.nimble` behind the latest upstream tags:\n\n%s\nCI pins and licences are recorded in `docs/DEPENDENCIES.md`; what a bump takes is analysed in `docs/RELEASING.md`.\n' "$drift")
+          existing=$(gh issue list --state open --search '"Dependency drift" in:title' \
+            --json number,title --jq '.[] | select(.title == "Dependency drift") | .number' | head -n1)
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --body "$body"
+            echo "updated issue #$existing"
+          else
+            gh issue create --title "Dependency drift" --body "$body"
+            echo "opened a new drift issue"
+          fi
+          # Drift never fails the run; reaching this line is success.
+          exit 0
