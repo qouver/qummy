@@ -85,6 +85,16 @@ jobs:
             echo "metrics.nim says '$version', tag is '$GITHUB_REF_NAME'" >&2
             exit 1
           fi
+      - name: API reference must be rebuilt for the tag
+        # README promises the gh-pages reference is rebuilt with each release
+        # (DOC-01). The rebuild commit message names the version.
+        run: |
+          git fetch --depth 50 origin gh-pages
+          if ! git log FETCH_HEAD --format=%s | head -20 \
+            | grep -q "rebuild API reference for $GITHUB_REF_NAME"; then
+            echo "gh-pages has no 'rebuild API reference for $GITHUB_REF_NAME' commit" >&2
+            exit 1
+          fi
       - name: Install dependencies at the pinned versions
         # Exact versions so a released dependency cannot change a release build.
         run: >
