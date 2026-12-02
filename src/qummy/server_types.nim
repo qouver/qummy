@@ -355,6 +355,9 @@ type
     lifecycleState*: Atomic[uint8]
     closeSignalingDone*: Atomic[bool]
     serving*: Atomic[bool]
+    drainingFlag*: Atomic[bool]
+      ## Set by `close()` before the drain wait begins; read lock-free by
+      ## `isDraining()` and the readiness probe.
     destroyCalled*: bool
     taskQueueLock*: Lock
     taskQueueCond*: Cond
