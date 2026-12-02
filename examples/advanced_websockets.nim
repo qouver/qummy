@@ -181,6 +181,7 @@ proc websocketHandler(
       withLock lock:
         if websocket in clientToChannel:
           channel = clientToChannel[websocket]
+          clientToChannel.del(websocket)
           if channel in channels:
             channels[channel].excl(websocket)
             let bucket = abs(websocket.hash()) mod heartbeatBuckets.len
