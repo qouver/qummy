@@ -88,6 +88,42 @@ that compiles against 0.8.0 compiles unchanged. The things worth knowing about:
 nimble install qummy@0.9.1
 ```
 
+## Upgrading from 0.9.x to 0.10.0
+
+**No breaking changes.** Every 0.10.0 addition is opt-in or additive; a server
+that compiles against 0.9.1 compiles unchanged. The things worth knowing
+about:
+
+- **New middlewares.** `accessLogMiddleware` logs each request as text or
+  JSON (query strings are off by default so tokens do not land in logs), and
+  `bodyLimitMiddleware` enforces a per-route `413` ceiling under the global
+  `maxBodyLen`.
+- **Health and readiness probes.** `qummy/health` adds `healthHandler` and a
+  drain-aware `readinessHandler`; `server.isDraining()` flips as soon as
+  `close()` starts draining, so a readiness probe reports `503` during the
+  drain window.
+- **Precompressed static assets.** `StaticDirConfig` gained
+  `precompressedBrotli` and `precompressedGzip` (both default `false`). When
+  enabled, `staticDirHandler` serves `.br`/`.gz` sidecars through the same
+  descriptor-validated containment path with `Vary: Accept-Encoding` and
+  per-encoding `ETag`s; `Range` requests keep the uncompressed file.
+- **Router `mount` and automatic `HEAD`.** `router.mount(prefix, subRouter)`
+  copies a sub-router's routes with composed middleware.
+  `HEAD` requests to a `GET`-only route are answered by the `GET` handler
+  (the wire body is stripped, `Content-Length` is kept) unless an explicit
+  `HEAD` route matches; if you relied on `405` there, register an explicit
+  `HEAD` route.
+- **Typed helpers.** `qummy/helpers` adds `param`/`paramInt`/`query`/
+  `queryInt` (plus non-raising `tryParamInt`/`tryQueryInt`), `bearerToken`,
+  `respondNoContent`, and RFC 9457 `respondProblem`.
+- **BSD static-file containment.** On FreeBSD, OpenBSD and NetBSD,
+  `staticDirHandler` containment now walks the path component-wise with
+  `openat` from a pinned root descriptor instead of failing closed to `404`.
+
+```sh
+nimble install qummy@0.10.0
+```
+
 ---
 
 ## One release at a time
@@ -152,6 +188,13 @@ additive capabilities and hardening:
   `Router` `**` backtracking, multi-`Cookie` parsing with `maxAge = -1` default,
   Windows `SOMAXCONN`/`accept` fixes, and isolated macOS + higher-FD soak CI).
   Zero breaking API changes.
+- **0.10.0**: `accessLogMiddleware` and `bodyLimitMiddleware`, drain-aware
+  health/readiness probes with `server.isDraining()`, precompressed `.br`/`.gz`
+  `sendfile` sidecars, `Router.mount` with automatic `HEAD` on `GET` routes,
+  typed request helpers (`paramInt`, `queryInt`, `bearerToken`) with RFC 9457
+  `respondProblem` and `respondNoContent`, BSD `openat` static-file
+  containment, Windows runtime CI, and optional cross-language benchmark rows
+  (`axum`, `fastify`). Zero breaking API changes.
 - CI also builds and tests on Alpine/musl, which is what production runs.
 
 Fork point, upstream commits and attribution: [NOTICE](NOTICE). Release notes:

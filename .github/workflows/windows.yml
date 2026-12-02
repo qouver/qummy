@@ -1,0 +1,61 @@
+name: Windows
+
+# Isolated from CI so Windows runner capacity outages cannot mark the main
+# Linux CI workflow red while still proving the server runs on Windows, not
+# only typechecks against it. Not a required check.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 5 * * 2'  # Tuesday 05:37 UTC, weekly Windows check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: windows (runtime tests)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
+        with:
+          nim-version: '2.4.2'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Nimble packages
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: ~/.nimble
+          key: ${{ runner.os }}-nimble-2.4.2-${{ hashFiles('qummy.nimble', '.github/workflows/windows.yml') }}
+          restore-keys: ${{ runner.os }}-nimble-2.4.2-
+      - run: >
+          nimble install -y
+          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
+      - name: Typecheck src/
+        # Compile-time proof for every module. Runtime proof is the test step
+        # below; CI's `nim check --os:windows` stays the required gate.
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in src/qummy.nim src/qummy/*.nim; do
+            nim check --hints:off "$f"
+          done
+      - name: Portable runtime tests
+        # The suites that run on any OS: real sockets on 127.0.0.1, no
+        # sendfile, AF_UNIX, fork or signal assumptions. `nimble test` is not
+        # used because the POSIX-only suites are not expected to pass here.
+        shell: bash
+        run: |
+          set -euo pipefail
+          for t in test_http test_routers test_cookies test_middlewares \
+                   test_trusted_proxy test_rate_limit test_per_peer_limit \
+                   test_helpers test_metrics test_fileloggers; do
+            nim c -r "tests/$t.nim"
+          done

@@ -382,6 +382,27 @@ run_workload() {
   else
     skip "node ($workload)" "no node here"
   fi
+
+  # The fastify module must resolve from bench/servers (its node_modules or an
+  # ancestor's); the check runs from that directory so it resolves exactly what
+  # the ESM import in srv_fastify.mjs will.
+  if command -v node >/dev/null 2>&1 &&
+     (cd "$dir" && node -e "require.resolve('fastify')") >/dev/null 2>&1; then
+    LOG=$BIN/fastify_$workload.log
+    BENCH_SLEEP_MS="$sleep_env" measure "fastify ($workload)" node "$dir/srv_fastify.mjs"
+  else
+    skip "fastify ($workload)" "no node with a resolvable fastify module here"
+  fi
+
+  # cargo caches the build, so the second workload's build is a no-op. The
+  # target dir lives under $BIN so the checkout stays clean.
+  if command -v cargo >/dev/null 2>&1 &&
+     (cd "$dir/srv_axum" && CARGO_TARGET_DIR="$BIN/axum-target" cargo build --release) >>"$BIN/build.log" 2>&1; then
+    LOG=$BIN/axum_$workload.log
+    BENCH_SLEEP_MS="$sleep_env" measure "axum ($workload)" "$BIN/axum-target/release/srv_axum"
+  else
+    skip "axum ($workload)" "no working cargo toolchain here"
+  fi
 }
 
 run_workload sleep10

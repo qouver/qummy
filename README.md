@@ -27,7 +27,9 @@ import qummy
 Needs Nim 2.2.6 or newer, `--threads:on` and `--mm:orc` (or `--mm:arc`);
 `config.nims` sets the last two for compilers older than 2.0. Dependencies
 resolve through nimble. CI tests Nim 2.2.6 and 2.4.2 on glibc, and 2.2.6 on
-Alpine/musl, which is what production runs.
+Alpine/musl, which is what production runs. Isolated non-required workflows
+additionally cover macOS (`sendfile`, `AF_UNIX`) and Windows (runtime test
+suite).
 
 ## Capabilities
 
@@ -44,7 +46,9 @@ Alpine/musl, which is what production runs.
   randomized `0600` temp files (released via `cleanup`).
 - **O(1) static router with middleware & route groups**: `qummy/routers`
   precompiles static routes into a hash table, supports global `router.use`
-  and scoped `router.group` middleware chains, emits RFC 9110 `Allow` on `405`,
+  and scoped `router.group` middleware chains, composes sub-routers with
+  `router.mount(prefix, subRouter)`, answers `HEAD` from the matching `GET`
+  route when no explicit `HEAD` route exists, emits RFC 9110 `Allow` on `405`,
   and matches dynamic segments without per-request allocations.
 - **Bounds, timeouts, and observability**: `newServer(..., config = serverConfig(...))`
   configures `maxConnections`, `maxConnectionsPerPeer`, `maxQueuedTasks`,
@@ -58,7 +62,14 @@ Alpine/musl, which is what production runs.
 - **Static files over `sendfile`**: `qummy/static_files` provides `respondFile`
   (kernel `sendfile`, `ETag`/`304`, `Range`/`206`/`416`) and
   `staticDirHandler`, whose containment check runs on the open descriptor rather
-  than the path string.
+  than the path string. With `precompressedBrotli`/`precompressedGzip` it
+  serves `.br`/`.gz` sidecars through the same descriptor-validated path, with
+  RFC 9110 `Accept-Encoding` q-value negotiation, `Vary: Accept-Encoding`, and
+  per-encoding `ETag`s.
+- **Health and readiness probes**: `qummy/health` provides `healthHandler`
+  (`/healthz` liveness) and a drain-aware `readinessHandler` with pluggable
+  checks, and `server.isDraining()` reports the shutdown drain state from an
+  atomic, without taking a lock.
 - **UNIX socket listener**: `server.serveUnix("/run/app.sock")` serves on an
   `AF_UNIX` stream socket, replacing a stale socket but never a live one, and
   unlinking only the socket it bound.
@@ -67,9 +78,12 @@ Alpine/musl, which is what production runs.
   behind a known proxy plus an exact-match WebSocket `Origin` check, and
   `qummy/ratelimit` for a token-bucket limiter with `429`/`Retry-After`.
 - **Middleware and helpers**: `qummy/middlewares` (CORS with `Vary: Origin`,
-  security headers, request ID, recovery), `qummy/cookies` (RFC 6265 with
-  `__Host-`/`__Secure-` and `SameSite=None`+`Secure` enforcement), and
-  `qummy/helpers` (`respondText`/`Html`/`Json`, `redirect`, SSE).
+  security headers, request ID, recovery, text/JSON access logging with query
+  strings off by default, per-route `413` body limits), `qummy/cookies`
+  (RFC 6265 with `__Host-`/`__Secure-` and `SameSite=None`+`Secure`
+  enforcement), and `qummy/helpers` (`respondText`/`Html`/`Json`, `redirect`,
+  SSE, `paramInt`/`queryInt`, `bearerToken`, `respondNoContent`, RFC 9457
+  `respondProblem`).
 - **Scaling options**: `ioThreads > 1` runs multiple IO reactors (`SO_REUSEPORT`
   on Linux, round-robin accept distribution elsewhere). `inlineHandler = true`
   is strictly opt-in for fast, non-blocking HTTP handlers executed directly on
