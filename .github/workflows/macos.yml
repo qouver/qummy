@@ -1,0 +1,54 @@
+name: macOS
+
+# Isolated from CI so macOS runner capacity outages cannot mark the main Linux
+# CI workflow red while still preserving real signal on macOS-only syscalls
+# (`sendfile` and `AF_UNIX` listener teardown). Not a required check.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'  # Monday 04:23 UTC, weekly macOS check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macos (sendfile, AF_UNIX)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
+        with:
+          nim-version: '2.4.2'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Nimble packages
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: ~/.nimble
+          key: ${{ runner.os }}-nimble-2.4.2-${{ hashFiles('qummy.nimble', '.github/workflows/macos.yml') }}
+          restore-keys: ${{ runner.os }}-nimble-2.4.2-
+      - run: >
+          nimble install -y
+          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" "whisky@0.1.3"
+      - name: Style and quality gate
+        run: |
+          set -euo pipefail
+          for f in src/qummy.nim src/qummy/*.nim; do
+            nim check --hints:off --styleCheck:error --warningAsError:UnusedImport "$f"
+          done
+          python3 tests/quality_gate.py
+      - name: sendfile and AF_UNIX tests
+        # The two suites that exercise macOS-specific syscalls. A build error
+        # here is the point: on Linux these take the other branch.
+        run: |
+          set -euo pipefail
+          nim c -r tests/test_sendfile.nim
+          nim c -r tests/test_unix_socket.nim
