@@ -323,7 +323,7 @@ proc accessLogMiddleware*(
         let
           status =
             if request.responseStatus == 0: 500 else: request.responseStatus
-          latencyMs = float64((getMonoTime() - start).inNanoseconds) / 1e6
+          latencyMs = float64(getMonoTime().ticks - start.ticks) / 1e6
         var target = request.path
         if cfg.includeQuery:
           let q = request.uri.find('?')
