@@ -73,7 +73,12 @@
 <li><a class="reference" href="#Router" title="Router = object
   notFoundHandler*: RequestHandler ## Called when no routes match the request URI
   methodNotAllowedHandler*: RequestHandler ## Called when the HTTP method is not registered for the route
-  errorHandler*: RequestErrorHandler ## Called when the route request handler raises an Exception">Router</a></li>
+  errorHandler*: RequestErrorHandler ## Called when the route request handler raises an Exception
+  autoHead*: bool ## When true, a `HEAD` request that matches no explicit `HEAD` route is
+                  ## answered by the matching `GET` handler (RFC 9110 9.3.2: same headers
+                  ## as `GET`, no body), and `405 Allow` lists `HEAD` wherever `GET` is
+                  ## allowed. Off by default, so 0.9.x routers keep answering `405` to
+                  ## `HEAD` on `GET`-only routes.">Router</a></li>
 
     </ul>
   </details>
@@ -92,21 +97,21 @@
 
 </ul>
 <ul class="simple nested-toc-section">delete
-  <li><a class="reference" href="#delete%2CRouteGroup%2Cstring%2CRequestHandler" title="delete(group`gensym29: var RouteGroup; route`gensym29: string;
-       handler`gensym29: RequestHandler)">delete(group`gensym29: var RouteGroup; route`gensym29: string;
-       handler`gensym29: RequestHandler)</a></li>
-<li><a class="reference" href="#delete%2CRouter%2C%2CRequestHandler" title="delete(router`gensym29: var Router; route`gensym29: string | static string;
-       handler`gensym29: RequestHandler)">delete(router`gensym29: var Router; route`gensym29: string | static string;
-       handler`gensym29: RequestHandler)</a></li>
+  <li><a class="reference" href="#delete%2CRouteGroup%2Cstring%2CRequestHandler" title="delete(group`gensym40: var RouteGroup; route`gensym40: string;
+       handler`gensym40: RequestHandler)">delete(group`gensym40: var RouteGroup; route`gensym40: string;
+       handler`gensym40: RequestHandler)</a></li>
+<li><a class="reference" href="#delete%2CRouter%2C%2CRequestHandler" title="delete(router`gensym40: var Router; route`gensym40: string | static string;
+       handler`gensym40: RequestHandler)">delete(router`gensym40: var Router; route`gensym40: string | static string;
+       handler`gensym40: RequestHandler)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">get
-  <li><a class="reference" href="#get%2CRouteGroup%2Cstring%2CRequestHandler" title="get(group`gensym25: var RouteGroup; route`gensym25: string;
-    handler`gensym25: RequestHandler)">get(group`gensym25: var RouteGroup; route`gensym25: string;
-    handler`gensym25: RequestHandler)</a></li>
-<li><a class="reference" href="#get%2CRouter%2C%2CRequestHandler" title="get(router`gensym25: var Router; route`gensym25: string | static string;
-    handler`gensym25: RequestHandler)">get(router`gensym25: var Router; route`gensym25: string | static string;
-    handler`gensym25: RequestHandler)</a></li>
+  <li><a class="reference" href="#get%2CRouteGroup%2Cstring%2CRequestHandler" title="get(group`gensym36: var RouteGroup; route`gensym36: string;
+    handler`gensym36: RequestHandler)">get(group`gensym36: var RouteGroup; route`gensym36: string;
+    handler`gensym36: RequestHandler)</a></li>
+<li><a class="reference" href="#get%2CRouter%2C%2CRequestHandler" title="get(router`gensym36: var Router; route`gensym36: string | static string;
+    handler`gensym36: RequestHandler)">get(router`gensym36: var Router; route`gensym36: string | static string;
+    handler`gensym36: RequestHandler)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">group
@@ -115,52 +120,57 @@
 
 </ul>
 <ul class="simple nested-toc-section">head
-  <li><a class="reference" href="#head%2CRouteGroup%2Cstring%2CRequestHandler" title="head(group`gensym26: var RouteGroup; route`gensym26: string;
-     handler`gensym26: RequestHandler)">head(group`gensym26: var RouteGroup; route`gensym26: string;
-     handler`gensym26: RequestHandler)</a></li>
-<li><a class="reference" href="#head%2CRouter%2C%2CRequestHandler" title="head(router`gensym26: var Router; route`gensym26: string | static string;
-     handler`gensym26: RequestHandler)">head(router`gensym26: var Router; route`gensym26: string | static string;
-     handler`gensym26: RequestHandler)</a></li>
+  <li><a class="reference" href="#head%2CRouteGroup%2Cstring%2CRequestHandler" title="head(group`gensym37: var RouteGroup; route`gensym37: string;
+     handler`gensym37: RequestHandler)">head(group`gensym37: var RouteGroup; route`gensym37: string;
+     handler`gensym37: RequestHandler)</a></li>
+<li><a class="reference" href="#head%2CRouter%2C%2CRequestHandler" title="head(router`gensym37: var Router; route`gensym37: string | static string;
+     handler`gensym37: RequestHandler)">head(router`gensym37: var Router; route`gensym37: string | static string;
+     handler`gensym37: RequestHandler)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">joinRoutePath
   <li><a class="reference" href="#joinRoutePath%2Cstring%2Cstring" title="joinRoutePath(prefix, route: string): string">joinRoutePath(prefix, route: string): string</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">mount
+  <li><a class="reference" href="#mount%2CRouteGroup%2Cstring%2CRouter" title="mount(group: var RouteGroup; prefix: string; subRouter: Router)">mount(group: var RouteGroup; prefix: string; subRouter: Router)</a></li>
+<li><a class="reference" href="#mount%2CRouter%2Cstring%2CRouter" title="mount(router: var Router; prefix: string; subRouter: Router)">mount(router: var Router; prefix: string; subRouter: Router)</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">options
-  <li><a class="reference" href="#options%2CRouteGroup%2Cstring%2CRequestHandler" title="options(group`gensym30: var RouteGroup; route`gensym30: string;
-        handler`gensym30: RequestHandler)">options(group`gensym30: var RouteGroup; route`gensym30: string;
-        handler`gensym30: RequestHandler)</a></li>
-<li><a class="reference" href="#options%2CRouter%2C%2CRequestHandler" title="options(router`gensym30: var Router; route`gensym30: string | static string;
-        handler`gensym30: RequestHandler)">options(router`gensym30: var Router; route`gensym30: string | static string;
-        handler`gensym30: RequestHandler)</a></li>
+  <li><a class="reference" href="#options%2CRouteGroup%2Cstring%2CRequestHandler" title="options(group`gensym41: var RouteGroup; route`gensym41: string;
+        handler`gensym41: RequestHandler)">options(group`gensym41: var RouteGroup; route`gensym41: string;
+        handler`gensym41: RequestHandler)</a></li>
+<li><a class="reference" href="#options%2CRouter%2C%2CRequestHandler" title="options(router`gensym41: var Router; route`gensym41: string | static string;
+        handler`gensym41: RequestHandler)">options(router`gensym41: var Router; route`gensym41: string | static string;
+        handler`gensym41: RequestHandler)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">patch
-  <li><a class="reference" href="#patch%2CRouteGroup%2Cstring%2CRequestHandler" title="patch(group`gensym31: var RouteGroup; route`gensym31: string;
-      handler`gensym31: RequestHandler)">patch(group`gensym31: var RouteGroup; route`gensym31: string;
-      handler`gensym31: RequestHandler)</a></li>
-<li><a class="reference" href="#patch%2CRouter%2C%2CRequestHandler" title="patch(router`gensym31: var Router; route`gensym31: string | static string;
-      handler`gensym31: RequestHandler)">patch(router`gensym31: var Router; route`gensym31: string | static string;
-      handler`gensym31: RequestHandler)</a></li>
+  <li><a class="reference" href="#patch%2CRouteGroup%2Cstring%2CRequestHandler" title="patch(group`gensym42: var RouteGroup; route`gensym42: string;
+      handler`gensym42: RequestHandler)">patch(group`gensym42: var RouteGroup; route`gensym42: string;
+      handler`gensym42: RequestHandler)</a></li>
+<li><a class="reference" href="#patch%2CRouter%2C%2CRequestHandler" title="patch(router`gensym42: var Router; route`gensym42: string | static string;
+      handler`gensym42: RequestHandler)">patch(router`gensym42: var Router; route`gensym42: string | static string;
+      handler`gensym42: RequestHandler)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">post
-  <li><a class="reference" href="#post%2CRouteGroup%2Cstring%2CRequestHandler" title="post(group`gensym27: var RouteGroup; route`gensym27: string;
-     handler`gensym27: RequestHandler)">post(group`gensym27: var RouteGroup; route`gensym27: string;
-     handler`gensym27: RequestHandler)</a></li>
-<li><a class="reference" href="#post%2CRouter%2C%2CRequestHandler" title="post(router`gensym27: var Router; route`gensym27: string | static string;
-     handler`gensym27: RequestHandler)">post(router`gensym27: var Router; route`gensym27: string | static string;
-     handler`gensym27: RequestHandler)</a></li>
+  <li><a class="reference" href="#post%2CRouteGroup%2Cstring%2CRequestHandler" title="post(group`gensym38: var RouteGroup; route`gensym38: string;
+     handler`gensym38: RequestHandler)">post(group`gensym38: var RouteGroup; route`gensym38: string;
+     handler`gensym38: RequestHandler)</a></li>
+<li><a class="reference" href="#post%2CRouter%2C%2CRequestHandler" title="post(router`gensym38: var Router; route`gensym38: string | static string;
+     handler`gensym38: RequestHandler)">post(router`gensym38: var Router; route`gensym38: string | static string;
+     handler`gensym38: RequestHandler)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">put
-  <li><a class="reference" href="#put%2CRouteGroup%2Cstring%2CRequestHandler" title="put(group`gensym28: var RouteGroup; route`gensym28: string;
-    handler`gensym28: RequestHandler)">put(group`gensym28: var RouteGroup; route`gensym28: string;
-    handler`gensym28: RequestHandler)</a></li>
-<li><a class="reference" href="#put%2CRouter%2C%2CRequestHandler" title="put(router`gensym28: var Router; route`gensym28: string | static string;
-    handler`gensym28: RequestHandler)">put(router`gensym28: var Router; route`gensym28: string | static string;
-    handler`gensym28: RequestHandler)</a></li>
+  <li><a class="reference" href="#put%2CRouteGroup%2Cstring%2CRequestHandler" title="put(group`gensym39: var RouteGroup; route`gensym39: string;
+    handler`gensym39: RequestHandler)">put(group`gensym39: var RouteGroup; route`gensym39: string;
+    handler`gensym39: RequestHandler)</a></li>
+<li><a class="reference" href="#put%2CRouter%2C%2CRequestHandler" title="put(router`gensym39: var Router; route`gensym39: string | static string;
+    handler`gensym39: RequestHandler)">put(router`gensym39: var Router; route`gensym39: string | static string;
+    handler`gensym39: RequestHandler)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">routeCount
@@ -241,7 +251,12 @@
   <dt><pre><a href="#Router"><span class="Identifier">Router</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">notFoundHandler</span><span class="Operator">*</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a> <span class="Comment">## Called when no routes match the request URI</span>
   <span class="Identifier">methodNotAllowedHandler</span><span class="Operator">*</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a> <span class="Comment">## Called when the HTTP method is not registered for the route</span>
-  <span class="Identifier">errorHandler</span><span class="Operator">*</span><span class="Other">:</span> <a href="#RequestErrorHandler"><span class="Identifier">RequestErrorHandler</span></a> <span class="Comment">## Called when the route request handler raises an Exception</span></pre></dt>
+  <span class="Identifier">errorHandler</span><span class="Operator">*</span><span class="Other">:</span> <a href="#RequestErrorHandler"><span class="Identifier">RequestErrorHandler</span></a> <span class="Comment">## Called when the route request handler raises an Exception</span>
+  <span class="Identifier">autoHead</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Comment">## When true, a `HEAD` request that matches no explicit `HEAD` route is</span>
+                  <span class="Comment">## answered by the matching `GET` handler (RFC 9110 9.3.2: same headers</span>
+                  <span class="Comment">## as `GET`, no body), and `405 Allow` lists `HEAD` wherever `GET` is</span>
+                  <span class="Comment">## allowed. Off by default, so 0.9.x routers keep answering `405` to</span>
+                  <span class="Comment">## `HEAD` on `GET`-only routes.</span></pre></dt>
   <dd>
     
     Routes HTTP requests. See <tt class="docutils literal"><span class="pre"><span class="Identifier">addRoute</span></span></tt> for more info.
@@ -294,8 +309,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
 </div>
 <div id="delete-procs-all">
   <div id="delete,RouteGroup,string,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#delete%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">delete</span></a><span class="Other">(</span><span class="Identifier">group`gensym29</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym29</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
-            <span class="Identifier">handler`gensym29</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#delete%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">delete</span></a><span class="Other">(</span><span class="Identifier">group`gensym40</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym40</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+            <span class="Identifier">handler`gensym40</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -304,8 +319,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
   </dd>
 </div>
 <div id="delete,Router,,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#delete%2CRouter%2C%2CRequestHandler"><span class="Identifier">delete</span></a><span class="Other">(</span><span class="Identifier">router`gensym29</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym29</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
-            <span class="Identifier">handler`gensym29</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#delete%2CRouter%2C%2CRequestHandler"><span class="Identifier">delete</span></a><span class="Other">(</span><span class="Identifier">router`gensym40</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym40</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
+            <span class="Identifier">handler`gensym40</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
   <dd>
     
     Adds a route for the corresponding HTTP method. See <tt class="docutils literal"><span class="pre"><span class="Identifier">addRoute</span></span></tt> for more info.
@@ -316,8 +331,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
 </div>
 <div id="get-procs-all">
   <div id="get,RouteGroup,string,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#get%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">get</span></a><span class="Other">(</span><span class="Identifier">group`gensym25</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym25</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
-         <span class="Identifier">handler`gensym25</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#get%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">get</span></a><span class="Other">(</span><span class="Identifier">group`gensym36</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym36</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+         <span class="Identifier">handler`gensym36</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -326,8 +341,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
   </dd>
 </div>
 <div id="get,Router,,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#get%2CRouter%2C%2CRequestHandler"><span class="Identifier">get</span></a><span class="Other">(</span><span class="Identifier">router`gensym25</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym25</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
-         <span class="Identifier">handler`gensym25</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#get%2CRouter%2C%2CRequestHandler"><span class="Identifier">get</span></a><span class="Other">(</span><span class="Identifier">router`gensym36</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym36</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
+         <span class="Identifier">handler`gensym36</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
   <dd>
     
     Adds a route for the corresponding HTTP method. See <tt class="docutils literal"><span class="pre"><span class="Identifier">addRoute</span></span></tt> for more info.
@@ -360,8 +375,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
 </div>
 <div id="head-procs-all">
   <div id="head,RouteGroup,string,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#head%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">head</span></a><span class="Other">(</span><span class="Identifier">group`gensym26</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym26</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
-          <span class="Identifier">handler`gensym26</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#head%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">head</span></a><span class="Other">(</span><span class="Identifier">group`gensym37</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym37</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+          <span class="Identifier">handler`gensym37</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -370,8 +385,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
   </dd>
 </div>
 <div id="head,Router,,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#head%2CRouter%2C%2CRequestHandler"><span class="Identifier">head</span></a><span class="Other">(</span><span class="Identifier">router`gensym26</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym26</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
-          <span class="Identifier">handler`gensym26</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#head%2CRouter%2C%2CRequestHandler"><span class="Identifier">head</span></a><span class="Other">(</span><span class="Identifier">router`gensym37</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym37</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
+          <span class="Identifier">handler`gensym37</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
   <dd>
     
     Adds a route for the corresponding HTTP method. See <tt class="docutils literal"><span class="pre"><span class="Identifier">addRoute</span></span></tt> for more info.
@@ -392,10 +407,31 @@ See tests/test_routers.nim for more complex routing examples.</pre>
 </div>
 
 </div>
+<div id="mount-procs-all">
+  <div id="mount,RouteGroup,string,Router">
+  <dt><pre><span class="Keyword">proc</span> <a href="#mount%2CRouteGroup%2Cstring%2CRouter"><span class="Identifier">mount</span></a><span class="Other">(</span><span class="Identifier">group</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">prefix</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">subRouter</span><span class="Other">:</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Copies every route of <tt class="docutils literal"><span class="pre"><span class="Identifier">subRouter</span></span></tt> into the owning router under <tt class="docutils literal"><span class="pre"><span class="Identifier">prefix</span></span></tt> joined to <tt class="docutils literal"><span class="pre"><span class="Identifier">group</span></span></tt>'s prefix. Same snapshot and middleware composition rules as <tt class="docutils literal"><span class="pre"><span class="Identifier">router</span><span class="Operator">.</span><span class="Identifier">mount</span></span></tt>, with the group's middlewares wrapping the sub-router's.
+    
+  </dd>
+</div>
+<div id="mount,Router,string,Router">
+  <dt><pre><span class="Keyword">proc</span> <a href="#mount%2CRouter%2Cstring%2CRouter"><span class="Identifier">mount</span></a><span class="Other">(</span><span class="Identifier">router</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">prefix</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">subRouter</span><span class="Other">:</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">)</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Copies every route of <tt class="docutils literal"><span class="pre"><span class="Identifier">subRouter</span></span></tt> into <tt class="docutils literal"><span class="pre"><span class="Identifier">router</span></span></tt> under <tt class="docutils literal"><span class="pre"><span class="Identifier">prefix</span></span></tt>, like Chi <tt class="docutils literal"><span class="pre"><span class="Identifier">r</span><span class="Operator">.</span><span class="Identifier">Mount</span></span></tt> or Axum <tt class="docutils literal"><span class="pre"><span class="Identifier">Router</span><span class="Punctuation">:</span><span class="Punctuation">:</span><span class="Identifier">nest</span></span></tt>. The copy is a snapshot: routes added to <tt class="docutils literal"><span class="pre"><span class="Identifier">subRouter</span></span></tt> afterwards do not appear in <tt class="docutils literal"><span class="pre"><span class="Identifier">router</span></span></tt>. Middlewares compose outer-to-inner: <tt class="docutils literal"><span class="pre"><span class="Identifier">router</span></span></tt>'s global middlewares (which wrap dispatch as usual), then <tt class="docutils literal"><span class="pre"><span class="Identifier">subRouter</span></span></tt>'s global middlewares, then each mounted route's own middlewares.
+    
+  </dd>
+</div>
+
+</div>
 <div id="options-procs-all">
   <div id="options,RouteGroup,string,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#options%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">options</span></a><span class="Other">(</span><span class="Identifier">group`gensym30</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym30</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
-             <span class="Identifier">handler`gensym30</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#options%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">options</span></a><span class="Other">(</span><span class="Identifier">group`gensym41</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym41</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+             <span class="Identifier">handler`gensym41</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -404,9 +440,9 @@ See tests/test_routers.nim for more complex routing examples.</pre>
   </dd>
 </div>
 <div id="options,Router,,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#options%2CRouter%2C%2CRequestHandler"><span class="Identifier">options</span></a><span class="Other">(</span><span class="Identifier">router`gensym30</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span>
-             <span class="Identifier">route`gensym30</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
-             <span class="Identifier">handler`gensym30</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#options%2CRouter%2C%2CRequestHandler"><span class="Identifier">options</span></a><span class="Other">(</span><span class="Identifier">router`gensym41</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span>
+             <span class="Identifier">route`gensym41</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
+             <span class="Identifier">handler`gensym41</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
   <dd>
     
     Adds a route for the corresponding HTTP method. See <tt class="docutils literal"><span class="pre"><span class="Identifier">addRoute</span></span></tt> for more info.
@@ -417,8 +453,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
 </div>
 <div id="patch-procs-all">
   <div id="patch,RouteGroup,string,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#patch%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">patch</span></a><span class="Other">(</span><span class="Identifier">group`gensym31</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym31</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
-           <span class="Identifier">handler`gensym31</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#patch%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">patch</span></a><span class="Other">(</span><span class="Identifier">group`gensym42</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym42</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+           <span class="Identifier">handler`gensym42</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -427,8 +463,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
   </dd>
 </div>
 <div id="patch,Router,,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#patch%2CRouter%2C%2CRequestHandler"><span class="Identifier">patch</span></a><span class="Other">(</span><span class="Identifier">router`gensym31</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym31</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
-           <span class="Identifier">handler`gensym31</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#patch%2CRouter%2C%2CRequestHandler"><span class="Identifier">patch</span></a><span class="Other">(</span><span class="Identifier">router`gensym42</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym42</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
+           <span class="Identifier">handler`gensym42</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
   <dd>
     
     Adds a route for the corresponding HTTP method. See <tt class="docutils literal"><span class="pre"><span class="Identifier">addRoute</span></span></tt> for more info.
@@ -439,8 +475,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
 </div>
 <div id="post-procs-all">
   <div id="post,RouteGroup,string,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#post%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">post</span></a><span class="Other">(</span><span class="Identifier">group`gensym27</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym27</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
-          <span class="Identifier">handler`gensym27</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#post%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">post</span></a><span class="Other">(</span><span class="Identifier">group`gensym38</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym38</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+          <span class="Identifier">handler`gensym38</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -449,8 +485,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
   </dd>
 </div>
 <div id="post,Router,,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#post%2CRouter%2C%2CRequestHandler"><span class="Identifier">post</span></a><span class="Other">(</span><span class="Identifier">router`gensym27</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym27</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
-          <span class="Identifier">handler`gensym27</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#post%2CRouter%2C%2CRequestHandler"><span class="Identifier">post</span></a><span class="Other">(</span><span class="Identifier">router`gensym38</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym38</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
+          <span class="Identifier">handler`gensym38</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
   <dd>
     
     Adds a route for the corresponding HTTP method. See <tt class="docutils literal"><span class="pre"><span class="Identifier">addRoute</span></span></tt> for more info.
@@ -461,8 +497,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
 </div>
 <div id="put-procs-all">
   <div id="put,RouteGroup,string,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#put%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">put</span></a><span class="Other">(</span><span class="Identifier">group`gensym28</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym28</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
-         <span class="Identifier">handler`gensym28</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#put%2CRouteGroup%2Cstring%2CRequestHandler"><span class="Identifier">put</span></a><span class="Other">(</span><span class="Identifier">group`gensym39</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a><span class="Other">;</span> <span class="Identifier">route`gensym39</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span>
+         <span class="Identifier">handler`gensym39</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -471,8 +507,8 @@ See tests/test_routers.nim for more complex routing examples.</pre>
   </dd>
 </div>
 <div id="put,Router,,RequestHandler">
-  <dt><pre><span class="Keyword">proc</span> <a href="#put%2CRouter%2C%2CRequestHandler"><span class="Identifier">put</span></a><span class="Other">(</span><span class="Identifier">router`gensym28</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym28</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
-         <span class="Identifier">handler`gensym28</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#put%2CRouter%2C%2CRequestHandler"><span class="Identifier">put</span></a><span class="Other">(</span><span class="Identifier">router`gensym39</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#Router"><span class="Identifier">Router</span></a><span class="Other">;</span> <span class="Identifier">route`gensym39</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Operator">|</span> <span class="Identifier">static</span> <span class="Identifier">string</span><span class="Other">;</span>
+         <span class="Identifier">handler`gensym39</span><span class="Other">:</span> <a href="server_types.html#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span></pre></dt>
   <dd>
     
     Adds a route for the corresponding HTTP method. See <tt class="docutils literal"><span class="pre"><span class="Identifier">addRoute</span></span></tt> for more info.
@@ -560,7 +596,7 @@ See tests/test_routers.nim for more complex routing examples.</pre>
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-02 04:00:02 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-02 08:59:28 UTC</small>
       </div>
     </div>
   </div>

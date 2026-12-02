@@ -72,7 +72,9 @@
   allowDotfiles*: bool
   cacheControl*: string
   enableEtag*: bool
-  enableRange*: bool">StaticDirConfig</a></li>
+  enableRange*: bool
+  precompressedGzip*: bool = false ## Serve a `&lt;path&gt;.gz` sidecar when the client accepts `gzip`.
+  precompressedBrotli*: bool = false ## Serve a `&lt;path&gt;.br` sidecar when the client accepts `br`.">StaticDirConfig</a></li>
 
     </ul>
   </details>
@@ -121,7 +123,7 @@
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="response_io.html">response_io</a>
+    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="response_io.html">response_io</a>, <a class="reference external" href="static_encoding.html">static_encoding</a>
   </dl>
 </div>
 <div class="section" id="7">
@@ -133,7 +135,9 @@
   <span class="Identifier">allowDotfiles</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
   <span class="Identifier">cacheControl</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">enableEtag</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">enableRange</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span></pre></dt>
+  <span class="Identifier">enableRange</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">precompressedGzip</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Other">=</span> <span class="DecNumber">false</span> <span class="Comment">## Serve a `&lt;path&gt;.gz` sidecar when the client accepts `gzip`.</span>
+  <span class="Identifier">precompressedBrotli</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Other">=</span> <span class="DecNumber">false</span> <span class="Comment">## Serve a `&lt;path&gt;.br` sidecar when the client accepts `br`.</span></pre></dt>
   <dd>
     
     
@@ -207,7 +211,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-02 04:00:07 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-02 08:59:34 UTC</small>
       </div>
     </div>
   </div>
