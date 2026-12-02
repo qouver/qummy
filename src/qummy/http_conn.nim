@@ -51,6 +51,11 @@ proc parseRequests*(
     dataEntry.bytesReceived = 0
     return prWaitForData
 
+  if dataEntry.requestCounter > 0:
+    # RFC 9112 9.3.2: keep at most one request in flight per connection so a
+    # second TCP segment never races Response 1 or interleaves mid-stream.
+    return prWaitForData
+
   # Have we completed parsing the headers?
   if not dataEntry.requestState.headersParsed:
     # Not done with headers yet, look for the end of the headers

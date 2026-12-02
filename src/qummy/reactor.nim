@@ -134,6 +134,33 @@ proc closeReadClosedOrParse*(
       dataEntry.markClose(crRecvEof)
       return true
 
+proc releaseQueuedBytes(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  clientId: uint64,
+  countedBytes: int
+) {.raises: [], gcsafe.} =
+  if countedBytes <= 0:
+    return
+  withLock reactor.sendQueueLock:
+    let
+      key = WebSocket(
+        server: reactor.server,
+        clientSocket: clientSocket,
+        clientId: clientId,
+        reactorIdx: reactor.id
+      )
+      left = reactor.queuedBytes.getOrDefault(key) - countedBytes
+    if left > 0:
+      reactor.queuedBytes[key] = left
+    else:
+      reactor.queuedBytes.del(key)
+
+proc forgetQueuedBytes*(reactor: Reactor, frame: OutgoingBuffer) {.inline, raises: [], gcsafe.} =
+  ## The frame left the queue without being written: its bytes no longer count
+  ## toward the connection's `maxQueuedBytes`.
+  reactor.releaseQueuedBytes(frame.clientSocket, frame.clientId, frame.countedBytes)
+
 proc afterSend*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -154,20 +181,7 @@ proc afterSend*(
     # any) exactly once.
     outgoingBuffer.closeOutgoingFile()
     dataEntry.outgoingBuffers.shrink(fromFirst = 1)
-    if countedBytes > 0:
-      withLock reactor.sendQueueLock:
-        let
-          key = WebSocket(
-            server: reactor.server,
-            clientSocket: frameSocket,
-            clientId: frameClientId,
-            reactorIdx: reactor.id
-          )
-          left = reactor.queuedBytes.getOrDefault(key) - countedBytes
-        if left > 0:
-          reactor.queuedBytes[key] = left
-        else:
-          reactor.queuedBytes.del(key)
+    reactor.releaseQueuedBytes(frameSocket, frameClientId, countedBytes)
     if isCloseFrame:
       # The dance is "we sent Close, the peer has to answer", timed from when
       # the frame went out: a peer whose kernel buffer was full is still being
@@ -292,26 +306,8 @@ proc drainPipelinedParse*(
       needClosing.incl(clientSocket)
     else:
       reactor.releaseRecvBuf(dataEntry)
+      reactor.syncReadableEvents(clientSocket, dataEntry)
 
-
-proc forgetQueuedBytes*(reactor: Reactor, frame: OutgoingBuffer) {.raises: [], gcsafe.} =
-  ## The frame left the queue without being written: its bytes no longer count
-  ## toward the connection's `maxQueuedBytes`.
-  if frame.countedBytes == 0:
-    return
-  withLock reactor.sendQueueLock:
-    let
-      key = WebSocket(
-        server: reactor.server,
-        clientSocket: frame.clientSocket,
-        clientId: frame.clientId,
-        reactorIdx: reactor.id
-      )
-      left = reactor.queuedBytes.getOrDefault(key) - frame.countedBytes
-    if left > 0:
-      reactor.queuedBytes[key] = left
-    else:
-      reactor.queuedBytes.del(key)
 
 proc deliverResponse*(
   reactor: Reactor,
@@ -341,6 +337,7 @@ proc deliverResponse*(
       if encodedResponse.closeConnection:
         clientDataEntry.outgoingBuffers[^1].closeConnection = true
       elif not isStreamContinuation:
+        reactor.syncReadableEvents(clientSocket, clientDataEntry)
         reactor.schedulePipelinedParse(clientSocket, clientDataEntry)
       return false
     if encodedResponse.closeConnection:
@@ -352,6 +349,7 @@ proc deliverResponse*(
         return true
       return false
     if not isStreamContinuation:
+      reactor.syncReadableEvents(clientSocket, clientDataEntry)
       reactor.schedulePipelinedParse(clientSocket, clientDataEntry)
     return false
 
@@ -991,6 +989,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
         needClosing.incl(clientSocket)
       else:
         reactor.releaseRecvBuf(dataEntry)
+        reactor.syncReadableEvents(clientSocket, dataEntry)
 
     for clientSocket in sentTo:
       if clientSocket in needClosing:

@@ -656,7 +656,23 @@ proc readableEvents*(
   reactor: Reactor,
   dataEntry: DataEntry
 ): set[Event] {.inline, gcsafe.} =
-  if reactor.draining or dataEntry.readClosed: {} else: {Read}
+  if reactor.draining or dataEntry.readClosed or
+    (not dataEntry.upgradedToWebSocket and dataEntry.requestCounter > 0 and
+      dataEntry.bytesReceived >= reactor.server.maxHeadersLen):
+    {}
+  else:
+    {Read}
+
+proc syncReadableEvents*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+) {.inline, raises: [IOSelectorsException], gcsafe.} =
+  reactor.setSocketEvents(
+    clientSocket,
+    dataEntry,
+    readableEvents(reactor, dataEntry) + (dataEntry.armedEvents * {Write})
+  )
 
 proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
   when defined(nimdoc):
