@@ -68,6 +68,10 @@ writes then still load the `dochack.js` already on the branch. The only line
 that differs between two builds of the same commit is the `Generated:`
 timestamp; if the diff is only that, do not commit it.
 
+The branch also carries a reference build for 0.7.0, though no 0.7.0 tag
+exists: that work shipped as 0.7.1 (see `CHANGELOG.md`). The page is a
+historical record; leave it in place.
+
 ## Batch rule
 
 A release batches whatever is on `main` when the accumulated changes are worth
@@ -87,6 +91,19 @@ still do both. Treat a cut tag as permanent anyway, because the admin path is
 not something the release process should rely on. A badly cut tag ships the
 wrong version forever, so the pre-flight above is not optional. If a release is
 wrong, cut the next patch version; never reuse one.
+
+## Tag incidents
+
+A force-moved tag must be recorded in the release notes for the version it
+ships. One incident so far:
+
+- **2026-12-02, 0.9.2.** The first push pointed at `1b2305d`, not an ancestor
+  of `main`, and the ancestry gate refused the release in 9 seconds (run
+  46836355465). The tag was then force-moved onto `main` through the
+  ruleset's OrganizationAdmin bypass and re-cut unsigned; the release shipped
+  with the README still pinning 0.9.1 and no gh-pages rebuild. This is why
+  the ancestry gate exists and why the pre-flight items it defeated are now
+  machine-checked in `release.yml`.
 
 ## What release.yml does
 
