@@ -1061,3 +1061,181 @@ proc testMultiWildcardBacktracking() =
   deallocShared(request)
 
 testMultiWildcardBacktracking()
+
+proc testMount() =
+  # QW-6: router.mount / group.mount snapshot copies, prefix validation,
+  # path params, and 405 Allow on mounted paths.
+  var
+    router: Router
+    hit = 0
+    captured = ""
+    seenAllow = ""
+
+  router.notFoundHandler = proc(request: Request) =
+    hit = 404
+  router.methodNotAllowedHandler = proc(request: Request) =
+    hit = 405
+    seenAllow = request.allowedMethods()
+  router.errorHandler = proc(request: Request, e: ref Exception) =
+    doAssert false
+
+  var users: Router
+  users.get("/", proc(request: Request) = hit = 1)
+  users.get("/@id", proc(request: Request) =
+    hit = 2
+    captured = request.pathParams["id"]
+  )
+  users.post("/@id", proc(request: Request) = hit = 3)
+
+  router.mount("/users", users)
+  doAssert router.routeCount() == 3
+
+  # Snapshot semantics: routes added after mount do not appear.
+  users.get("/late", proc(request: Request) = hit = 99)
+  doAssert router.routeCount() == 3
+
+  # Nested mount through a group.
+  var admin: Router
+  admin.get("/stats", proc(request: Request) = hit = 4)
+  router.group("/api", proc(g: var RouteGroup) =
+    g.mount("/v1", admin)
+  )
+  doAssert router.routeCount() == 4
+
+  # Mounting at the root keeps the sub-router paths unchanged.
+  var rootSub: Router
+  rootSub.get("/rooted", proc(request: Request) = hit = 5)
+  router.mount("/", rootSub)
+
+  # Mounting an empty router is a no-op.
+  var empty: Router
+  router.mount("/empty", empty)
+
+  let routerHandler = router.toHandler()
+  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  request.httpMethod = "GET"
+
+  request.path = "/users"
+  routerHandler(request)
+  doAssert hit == 1
+
+  request.path = "/users/42"
+  routerHandler(request)
+  doAssert hit == 2 and captured == "42"
+
+  request.path = "/users/late"
+  routerHandler(request)
+  # The /@id pattern matches one segment, so "late" resolves to it; the
+  # post-mount /late route itself was never copied (routeCount above).
+  doAssert hit == 2 and captured == "late"
+
+  request.path = "/api/v1/stats"
+  routerHandler(request)
+  doAssert hit == 4
+
+  request.path = "/rooted"
+  routerHandler(request)
+  doAssert hit == 5
+
+  # 405 Allow on a mounted path lists every mounted method.
+  request.httpMethod = "DELETE"
+  request.path = "/users/42"
+  routerHandler(request)
+  doAssert hit == 405 and seenAllow == "GET, POST", seenAllow
+
+  deallocShared(request)
+
+  # Prefix validation raises ValueError.
+  var other: Router
+  doAssertRaises ValueError:
+    router.mount("", other)
+  doAssertRaises ValueError:
+    router.mount("api", other)
+  router.group("/g", proc(g: var RouteGroup) =
+    doAssertRaises ValueError:
+      g.mount("v1", other)
+  )
+
+testMount()
+
+proc testAutoHead() =
+  # QW-6: autoHead is opt-in; when enabled, HEAD falls back to the GET
+  # handler and 405 Allow lists HEAD next to GET.
+  block defaultOff:
+    var router: Router
+    var hit = 0
+    router.notFoundHandler = proc(request: Request) = hit = 404
+    router.methodNotAllowedHandler = proc(request: Request) = hit = 405
+    router.errorHandler = proc(request: Request, e: ref Exception) =
+      doAssert false
+    router.get("/items", proc(request: Request) = hit = 1)
+    router.post("/items", proc(request: Request) = hit = 2)
+
+    let h = router.toHandler()
+    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    request.httpMethod = "HEAD"
+    request.path = "/items"
+    h(request)
+    doAssert hit == 405 # 0.9.x behavior preserved by default
+    deallocShared(request)
+
+  block optIn:
+    var router: Router
+    router.autoHead = true
+    var
+      hit = 0
+      captured = ""
+      seenAllow = ""
+    router.notFoundHandler = proc(request: Request) = hit = 404
+    router.methodNotAllowedHandler = proc(request: Request) =
+      hit = 405
+      seenAllow = request.allowedMethods()
+    router.errorHandler = proc(request: Request, e: ref Exception) =
+      doAssert false
+    router.get("/items", proc(request: Request) = hit = 1)
+    router.post("/items", proc(request: Request) = hit = 2)
+    router.get("/users/@id", proc(request: Request) =
+      hit = 3
+      captured = request.pathParams["id"]
+    )
+    router.get("/explicit", proc(request: Request) = hit = 4)
+    router.head("/explicit", proc(request: Request) = hit = 5)
+
+    let h = router.toHandler()
+    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+
+    # Static route: HEAD is served by the GET handler.
+    request.httpMethod = "HEAD"
+    request.path = "/items"
+    h(request)
+    doAssert hit == 1
+
+    # Dynamic route: HEAD is served by GET with params captured.
+    request.path = "/users/42"
+    h(request)
+    doAssert hit == 3 and captured == "42"
+
+    # An explicit HEAD route always wins over the GET fallback.
+    request.path = "/explicit"
+    h(request)
+    doAssert hit == 5
+
+    # 405 Allow includes HEAD wherever GET is allowed, static and dynamic.
+    request.httpMethod = "DELETE"
+    request.path = "/items"
+    h(request)
+    doAssert hit == 405 and seenAllow == "GET, HEAD, POST", seenAllow
+
+    request.path = "/users/9"
+    h(request)
+    doAssert hit == 405 and seenAllow == "GET, HEAD", seenAllow
+
+    # GET dispatch itself is unchanged.
+    request.httpMethod = "GET"
+    request.path = "/items"
+    h(request)
+    doAssert hit == 1
+
+    deallocShared(request)
+
+testAutoHead()
