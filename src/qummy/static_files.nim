@@ -166,12 +166,6 @@ when defined(posix) and not defined(nimdoc):
     result.mtime = statBuf.st_mtim.tv_sec.int64
     result.canonical = canonical
 
-proc utcZone(): Timezone {.inline.} =
-  ## `utc` is overloaded three ways; this resolves it to the `Timezone` form.
-  utc()
-
-template gmtZone: Timezone = utcZone()
-
 proc httpDateOf(epochSeconds: int64): string {.raises: [], gcsafe.} =
   ## Formats an RFC 9110 IMF-fixdate `Last-Modified` timestamp.
   let t = fromUnix(epochSeconds).utc
@@ -186,15 +180,83 @@ proc httpDateOf(epochSeconds: int64): string {.raises: [], gcsafe.} =
     (if t.minute < 10: "0" else: "") & $t.minute & ":" &
     (if t.second < 10: "0" else: "") & $t.second & " GMT"
 
-proc parseHttpDate(value: string): int64 {.raises: [].} =
-  ## Only the IMF-fixdate form RFC 9110 5.6.7 makes mandatory. A date that
-  ## does not parse returns -1, which never matches and so never answers 304.
-  try:
-    return parse(
-      value.strip, "ddd, dd MMM yyyy HH:mm:ss 'GMT'", gmtZone
-    ).toTime.toUnix
-  except ValueError:
+proc parseTwoDigits(s: string, i: int): int {.inline, raises: [], gcsafe.} =
+  let
+    a = s[i]
+    b = s[i + 1]
+  if a notin {'0'..'9'} or b notin {'0'..'9'}:
     return -1
+  (ord(a) - ord('0')) * 10 + (ord(b) - ord('0'))
+
+proc matchThreeChars(s: string, i: int, lit: string): bool {.inline, raises: [], gcsafe.} =
+  s[i] == lit[0] and s[i + 1] == lit[1] and s[i + 2] == lit[2]
+
+proc parseHttpDate(value: string): int64 {.raises: [], gcsafe.} =
+  ## Strict allocation-free RFC 9110 IMF-fixdate parser (`ddd, dd MMM yyyy HH:mm:ss GMT`).
+  ## Malformed dates return -1, which never matches and so never answers 304.
+  var
+    lo = 0
+    hi = value.len - 1
+  while lo <= hi and value[lo] in {' ', '\t', '\r', '\n'}:
+    inc lo
+  while hi >= lo and value[hi] in {' ', '\t', '\r', '\n'}:
+    dec hi
+  if hi - lo + 1 != 29:
+    return -1
+  if value[lo + 3] != ',' or value[lo + 4] != ' ' or
+    value[lo + 7] != ' ' or value[lo + 11] != ' ' or
+    value[lo + 16] != ' ' or value[lo + 19] != ':' or
+    value[lo + 22] != ':' or value[lo + 25] != ' ' or
+    not matchThreeChars(value, lo + 26, "GMT"):
+    return -1
+  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+  var validDow = false
+  for dow in dayNames:
+    if matchThreeChars(value, lo, dow):
+      validDow = true
+      break
+  if not validDow:
+    return -1
+  const monthNames = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+  ]
+  var month = 0
+  for m in 0 ..< 12:
+    if matchThreeChars(value, lo + 8, monthNames[m]):
+      month = m + 1
+      break
+  if month == 0:
+    return -1
+  let
+    day = parseTwoDigits(value, lo + 5)
+    yearHi = parseTwoDigits(value, lo + 12)
+    yearLo = parseTwoDigits(value, lo + 14)
+    hour = parseTwoDigits(value, lo + 17)
+    minute = parseTwoDigits(value, lo + 20)
+    second = parseTwoDigits(value, lo + 23)
+  if day < 1 or yearHi < 0 or yearLo < 0 or
+    hour < 0 or hour > 23 or minute < 0 or minute > 59 or
+    second < 0 or second > 59:
+    return -1
+  let year = yearHi * 100 + yearLo
+  if year < 1970:
+    return -1
+  let isLeap = (year mod 4 == 0 and year mod 100 != 0) or (year mod 400 == 0)
+  const monthLengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  let maxDay = if month == 2 and isLeap: 29 else: monthLengths[month - 1]
+  if day > maxDay:
+    return -1
+  # Howard Hinnant days-from-civil algorithm (exact for year >= 1970).
+  let
+    y = int64(year - (if month <= 2: 1 else: 0))
+    era = y div 400
+    yoe = y - era * 400
+    mAdj = int64(if month > 2: month - 3 else: month + 9)
+    doy = (153 * mAdj + 2) div 5 + int64(day) - 1
+    doe = yoe * 365 + yoe div 4 - yoe div 100 + doy
+    days = era * 146097 + doe - 719468
+  days * 86400 + int64(hour) * 3600 + int64(minute) * 60 + int64(second)
 
 proc weakEtag(size, mtime: int64): string {.raises: [], gcsafe.} =
   ## A weak validator built from the size and mtime: cheap, and correct for a
@@ -282,6 +344,11 @@ when defined(posix) and not defined(nimdoc):
     enableEtag: bool,
     enableRange: bool
   ) {.raises: [], gcsafe.} =
+    var fdOwned = true
+    defer:
+      if fdOwned:
+        closeFd(fd)
+
     if headers["Content-Type"].len == 0:
       headers["Content-Type"] =
         mimeTypeForExt(splitFile(filePathForMime).ext.toLowerAscii)
@@ -300,12 +367,14 @@ when defined(posix) and not defined(nimdoc):
     let ifNoneMatch = request.headers["If-None-Match"]
     if etag.len > 0 and ifNoneMatch.len > 0 and
       matchesIfNoneMatch(ifNoneMatch, etag):
+      fdOwned = false
       closeFd(fd)
       request.respond(304, headers)
       return
     if ifNoneMatch.len == 0 and request.headers["If-Modified-Since"].len > 0:
       let since = parseHttpDate(request.headers["If-Modified-Since"])
       if since >= 0 and mtime <= since:
+        fdOwned = false
         closeFd(fd)
         request.respond(304, headers)
         return
@@ -335,6 +404,7 @@ when defined(posix) and not defined(nimdoc):
         if status == 416:
           headers["Content-Range"] = "bytes */" & $size
           headers["Content-Length"] = "0"
+          fdOwned = false
           closeFd(fd)
           request.respond(416, headers)
           return
@@ -348,10 +418,12 @@ when defined(posix) and not defined(nimdoc):
     if request.httpMethod == "HEAD" or bodyLength == 0:
       # RFC 9110 9.3.2: HEAD sends the same headers with no body, so the
       # descriptor has nothing left to do.
+      fdOwned = false
       closeFd(fd)
       request.respondFileFd(status, headers, -1, 0, 0)
       return
 
+    fdOwned = false
     request.respondFileFd(status, headers, fd, first, bodyLength)
 
 proc respondFile*(
