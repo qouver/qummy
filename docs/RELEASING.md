@@ -70,9 +70,14 @@ timestamp; if the diff is only that, do not commit it.
 
 ## Batch rule
 
-A tag ships a fix, not a pull request. Several merged pull requests may ride
-one tag; we do not tag per merge. Hold the tag until the next version is worth
-installing, then cut it once.
+A release batches whatever is on `main` when the accumulated changes are worth
+installing; we do not tag per merge. A fix that cannot wait may ship the same
+day as its own patch tag (0.9.1 followed 0.9.0 by five hours on 2026-12-02),
+but a same-day patch still goes through the full pre-flight.
+
+`CHANGELOG.md` carries an `## Unreleased` heading below the intro lines.
+Merged work that has no tag yet accumulates there; cutting a release renames
+that heading to the version and date.
 
 ## A tag is permanent
 
