@@ -15,6 +15,11 @@ when defined(posix) and not defined(nimdoc):
 
 const
   maxResolvedPathLen = 4096
+  httpDayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+  httpMonthNames = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+  ]
 
 type
   StaticDirConfig* = object
@@ -66,7 +71,18 @@ proc mimeTypeForExt*(ext: string): string {.raises: [], gcsafe.} =
   else: "application/octet-stream"
 
 when defined(posix) and not defined(nimdoc):
+  var
+    oDirectory {.importc: "O_DIRECTORY", header: "<fcntl.h>", nodecl.}: cint
+    oNofollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>", nodecl.}: cint
+    atSymlinkNofollow {.importc: "AT_SYMLINK_NOFOLLOW", header: "<fcntl.h>", nodecl.}: cint
+
   proc closeFd(fd: cint) {.importc: "close", header: "<unistd.h>".}
+  proc openatFd(dirfd: cint, path: cstring, flags: cint): cint {.
+    importc: "openat", header: "<fcntl.h>", varargs.}
+  proc fstatatFd(dirfd: cint, path: cstring, st: var Stat, flags: cint): cint {.
+    importc: "fstatat", header: "<sys/stat.h>".}
+  proc readlinkatFd(dirfd: cint, path: cstring, buf: cstring, bufsize: int): int {.
+    importc: "readlinkat", header: "<unistd.h>".}
 
   proc canonicalFdPath(fd: cint): string {.raises: [].} =
     ## The canonical path of an already opened descriptor, so the check is on
@@ -75,7 +91,7 @@ when defined(posix) and not defined(nimdoc):
       let procPath = "/proc/self/fd/" & $fd
       var buffer = newString(maxResolvedPathLen)
       let n = readlink(procPath.cstring, buffer.cstring, buffer.len)
-      if n > 0:
+      if n > 0 and n < buffer.len:
         buffer.setLen(n)
         return buffer
     elif defined(macosx):
@@ -92,7 +108,14 @@ when defined(posix) and not defined(nimdoc):
           return buffer
     ""
 
-  proc isDirectory(mode: Mode): bool {.inline.} = S_ISDIR(mode)
+  proc isFdExhausted(): bool {.inline, raises: [].} =
+    let err = osLastError().cint
+    err == EMFILE or err == ENFILE
+
+  proc appendPathParts(dest: var seq[string], path: string) {.inline, raises: [].} =
+    for seg in path.split('/'):
+      if seg.len > 0 and seg != ".":
+        dest.add seg
 
   proc resolveStaticFile(
     rootDir: string,
@@ -100,13 +123,10 @@ when defined(posix) and not defined(nimdoc):
     config: StaticDirConfig
   ): tuple[fd: cint, size: int64, mtime: int64, canonical: string, fdExhausted: bool] {.
     raises: [].} =
-    ## Opens `relativePath` under `rootDir` and validates it on the descriptor.
-    ## Returns `fd = -1` for anything that must not be served, including a
-    ## directory without an index file, a non-regular file, and a path that
-    ## escapes the root. Sets `fdExhausted = true` on `EMFILE`/`ENFILE`.
+    ## Traverses `relativePath` component-wise from a pinned `rootDir` fd using
+    ## `openat`/`O_NOFOLLOW`, rejecting escapes, special files, and disallowed
+    ## dotfiles before opening regular files and re-verifying on the descriptor.
     result.fd = -1
-    # realpath resolves symlinks in the root itself, so a root that *is* a
-    # symlink still matches the descriptors under it.
     var rootBuffer = newString(maxResolvedPathLen)
     if realpath(rootDir.cstring, rootBuffer.cstring) == nil:
       return
@@ -115,51 +135,120 @@ when defined(posix) and not defined(nimdoc):
       return
     rootBuffer.setLen(nulPos)
     let root = rootBuffer
-    var canonicalRoot = root
-    if canonicalRoot[^1] != DirSep:
-      canonicalRoot.add DirSep
+    let canonicalRoot = if root[^1] == DirSep: root else: root & DirSep
 
-    var candidate = root / relativePath
-    var fd = posix.open(
-      candidate.cstring, O_RDONLY or O_CLOEXEC or O_NONBLOCK, 0.Mode
-    )
-    if fd < 0:
-      let err = osLastError().cint
-      if err == EMFILE or err == ENFILE:
-        result.fdExhausted = true
+    let rootFd = posix.open(root.cstring, O_RDONLY or oDirectory or O_CLOEXEC, 0.Mode)
+    if rootFd < 0:
+      result.fdExhausted = isFdExhausted()
       return
-    var statBuf: Stat
-    if fstat(fd, statBuf) < 0:
-      closeFd(fd)
+    defer: closeFd(rootFd)
+
+    var
+      parts, dirParts: seq[string]
+      curFd = rootFd
+      idx = 0
+      hopsLeft = 16
+      appendedIndex = false
+      fd: cint = -1
+      statBuf: Stat
+    defer:
+      if curFd != rootFd and curFd >= 0:
+        closeFd(curFd)
+
+    proc tryAppendIndex(): bool =
+      if appendedIndex or config.indexFile.len == 0:
+        return false
+      appendedIndex = true
+      appendPathParts(parts, config.indexFile)
+      parts.len > idx
+
+    appendPathParts(parts, relativePath)
+    if parts.len == 0 and not tryAppendIndex():
       return
-    if isDirectory(statBuf.st_mode) and config.indexFile.len > 0:
-      # A directory path serves its index file, still validated on the
-      # descriptor of the file that is actually opened.
-      closeFd(fd)
-      candidate = candidate / config.indexFile
-      fd = posix.open(
-        candidate.cstring, O_RDONLY or O_CLOEXEC or O_NONBLOCK, 0.Mode
+
+    while idx < parts.len:
+      let seg = parts[idx]
+      if seg == ".." or seg.len == 0 or
+        fstatatFd(curFd, seg.cstring, statBuf, atSymlinkNofollow) < 0:
+        return
+      if S_ISLNK(statBuf.st_mode):
+        if hopsLeft <= 0:
+          return
+        dec hopsLeft
+        var linkBuf = newString(maxResolvedPathLen)
+        let n = readlinkatFd(curFd, seg.cstring, linkBuf.cstring, linkBuf.len)
+        if n <= 0 or n >= linkBuf.len:
+          return
+        linkBuf.setLen(n)
+        var nextParts: seq[string]
+        if linkBuf[0] == '/':
+          if linkBuf.startsWith(canonicalRoot):
+            linkBuf = linkBuf[canonicalRoot.len .. ^1]
+          elif linkBuf == root:
+            linkBuf.setLen(0)
+          else:
+            return
+        else:
+          nextParts = dirParts
+        for s in linkBuf.split('/'):
+          if s == "..":
+            if nextParts.len == 0:
+              return
+            nextParts.setLen(nextParts.len - 1)
+          elif s.len > 0 and s != ".":
+            nextParts.add s
+        for k in idx + 1 ..< parts.len:
+          nextParts.add parts[k]
+        if curFd != rootFd:
+          closeFd(curFd)
+          curFd = rootFd
+        dirParts.setLen(0)
+        parts = nextParts
+        idx = 0
+        if parts.len == 0 and not tryAppendIndex():
+          return
+        continue
+      let isLast = idx == parts.len - 1
+      if S_ISDIR(statBuf.st_mode):
+        let nextFd = openatFd(
+          curFd, seg.cstring, O_RDONLY or oDirectory or oNofollow or O_CLOEXEC
+        )
+        if nextFd < 0:
+          result.fdExhausted = isFdExhausted()
+          return
+        if curFd != rootFd:
+          closeFd(curFd)
+        curFd = nextFd
+        dirParts.add seg
+        inc idx
+        if isLast and not tryAppendIndex():
+          return
+        continue
+      if not isLast or not S_ISREG(statBuf.st_mode):
+        return
+      fd = openatFd(
+        curFd, seg.cstring, O_RDONLY or oNofollow or O_CLOEXEC or O_NONBLOCK
       )
       if fd < 0:
-        let err = osLastError().cint
-        if err == EMFILE or err == ENFILE:
-          result.fdExhausted = true
+        result.fdExhausted = isFdExhausted()
         return
-      if fstat(fd, statBuf) < 0:
-        closeFd(fd)
-        return
-    if not S_ISREG(statBuf.st_mode):
-      # A directory without an index, a FIFO, a device: never a static file.
-      closeFd(fd)
+      break
+
+    if fd < 0 or fstat(fd, statBuf) < 0 or not S_ISREG(statBuf.st_mode):
+      if fd >= 0: closeFd(fd)
       return
 
     let canonical = canonicalFdPath(fd)
     # canonicalRoot ends in a separator, so a sibling directory whose name
     # merely starts with the root's name cannot pass.
     if canonical.len == 0 or not canonical.startsWith(canonicalRoot):
-      # PERF-5: the descriptor resolves outside the root: a symlink escape.
       closeFd(fd)
       return
+    if not config.allowDotfiles:
+      for seg in canonical[canonicalRoot.len .. ^1].split(DirSep):
+        if seg.len > 0 and seg[0] == '.':
+          closeFd(fd)
+          return
 
     result.fd = fd
     result.size = statBuf.st_size.int64
@@ -169,63 +258,46 @@ when defined(posix) and not defined(nimdoc):
 proc httpDateOf(epochSeconds: int64): string {.raises: [], gcsafe.} =
   ## Formats an RFC 9110 IMF-fixdate `Last-Modified` timestamp.
   let t = fromUnix(epochSeconds).utc
-  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
-    "Oct", "Nov", "Dec"]
   let md = t.monthday.int
-  result = days[(ord(t.weekday) + 1) mod 7] & ", " &
+  result = httpDayNames[(ord(t.weekday) + 1) mod 7] & ", " &
     (if md < 10: "0" else: "") & $md & " " &
-    months[t.month.ord - 1] & " " & $t.year & " " &
+    httpMonthNames[t.month.ord - 1] & " " & $t.year & " " &
     (if t.hour < 10: "0" else: "") & $t.hour & ":" &
     (if t.minute < 10: "0" else: "") & $t.minute & ":" &
     (if t.second < 10: "0" else: "") & $t.second & " GMT"
 
 proc parseTwoDigits(s: string, i: int): int {.inline, raises: [], gcsafe.} =
-  let
-    a = s[i]
-    b = s[i + 1]
-  if a notin {'0'..'9'} or b notin {'0'..'9'}:
+  if s[i] notin {'0'..'9'} or s[i + 1] notin {'0'..'9'}:
     return -1
-  (ord(a) - ord('0')) * 10 + (ord(b) - ord('0'))
+  (ord(s[i]) - ord('0')) * 10 + (ord(s[i + 1]) - ord('0'))
 
-proc matchThreeChars(s: string, i: int, lit: string): bool {.inline, raises: [], gcsafe.} =
-  s[i] == lit[0] and s[i + 1] == lit[1] and s[i + 2] == lit[2]
+proc findThreeChar(
+  s: string,
+  i: int,
+  names: openArray[string]
+): int {.inline, raises: [], gcsafe.} =
+  for idx, lit in names:
+    if s[i] == lit[0] and s[i + 1] == lit[1] and s[i + 2] == lit[2]:
+      return idx
+  -1
 
 proc parseHttpDate(value: string): int64 {.raises: [], gcsafe.} =
   ## Strict allocation-free RFC 9110 IMF-fixdate parser (`ddd, dd MMM yyyy HH:mm:ss GMT`).
   ## Malformed dates return -1, which never matches and so never answers 304.
-  var
-    lo = 0
-    hi = value.len - 1
-  while lo <= hi and value[lo] in {' ', '\t', '\r', '\n'}:
-    inc lo
-  while hi >= lo and value[hi] in {' ', '\t', '\r', '\n'}:
-    dec hi
-  if hi - lo + 1 != 29:
-    return -1
-  if value[lo + 3] != ',' or value[lo + 4] != ' ' or
+  var lo = 0
+  var hi = value.len - 1
+  while lo <= hi and value[lo] in {' ', '\t', '\r', '\n'}: inc lo
+  while hi >= lo and value[hi] in {' ', '\t', '\r', '\n'}: dec hi
+  if hi - lo + 1 != 29 or
+    value[lo + 3] != ',' or value[lo + 4] != ' ' or
     value[lo + 7] != ' ' or value[lo + 11] != ' ' or
     value[lo + 16] != ' ' or value[lo + 19] != ':' or
     value[lo + 22] != ':' or value[lo + 25] != ' ' or
-    not matchThreeChars(value, lo + 26, "GMT"):
+    value[lo + 26] != 'G' or value[lo + 27] != 'M' or value[lo + 28] != 'T':
     return -1
-  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-  var validDow = false
-  for dow in dayNames:
-    if matchThreeChars(value, lo, dow):
-      validDow = true
-      break
-  if not validDow:
+  if findThreeChar(value, lo, httpDayNames) < 0:
     return -1
-  const monthNames = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-  ]
-  var month = 0
-  for m in 0 ..< 12:
-    if matchThreeChars(value, lo + 8, monthNames[m]):
-      month = m + 1
-      break
+  let month = findThreeChar(value, lo + 8, httpMonthNames) + 1
   if month == 0:
     return -1
   let
@@ -367,15 +439,11 @@ when defined(posix) and not defined(nimdoc):
     let ifNoneMatch = request.headers["If-None-Match"]
     if etag.len > 0 and ifNoneMatch.len > 0 and
       matchesIfNoneMatch(ifNoneMatch, etag):
-      fdOwned = false
-      closeFd(fd)
       request.respond(304, headers)
       return
     if ifNoneMatch.len == 0 and request.headers["If-Modified-Since"].len > 0:
       let since = parseHttpDate(request.headers["If-Modified-Since"])
       if since >= 0 and mtime <= since:
-        fdOwned = false
-        closeFd(fd)
         request.respond(304, headers)
         return
 
@@ -397,15 +465,10 @@ when defined(posix) and not defined(nimdoc):
           let parsedDate = parseHttpDate(ifRange)
           parsedDate >= 0 and parsedDate == mtime
       if useRange:
-        let parsed = parseRange(rangeHeader, size)
-        status = parsed.status
-        first = parsed.first
-        last = parsed.last
+        (status, first, last) = parseRange(rangeHeader, size)
         if status == 416:
           headers["Content-Range"] = "bytes */" & $size
           headers["Content-Length"] = "0"
-          fdOwned = false
-          closeFd(fd)
           request.respond(416, headers)
           return
         if status == 206:
@@ -418,8 +481,6 @@ when defined(posix) and not defined(nimdoc):
     if request.httpMethod == "HEAD" or bodyLength == 0:
       # RFC 9110 9.3.2: HEAD sends the same headers with no body, so the
       # descriptor has nothing left to do.
-      fdOwned = false
-      closeFd(fd)
       request.respondFileFd(status, headers, -1, 0, 0)
       return
 
@@ -441,11 +502,10 @@ proc respondFile*(
       filePath.cstring, O_RDONLY or O_CLOEXEC or O_NONBLOCK, 0.Mode
     )
     if fd < 0:
-      let err = osLastError()
-      if err.cint == EMFILE or err.cint == ENFILE:
+      if isFdExhausted():
         request.respondFdExhausted(headers)
-        return
-      request.respond(404)
+      else:
+        request.respond(404)
       return
     var statBuf: Stat
     if fstat(fd, statBuf) < 0 or not S_ISREG(statBuf.st_mode):
@@ -494,47 +554,38 @@ proc staticDirHandler*(
         request.respond(405, allowHeaders)
         return
       var path = request.path
+      if path.len == 0 and request.uri.len > 0:
+        let stopAt = request.uri.find({'?', '#'})
+        let rawPath = if stopAt >= 0: request.uri[0 ..< stopAt] else: request.uri
+        try:
+          path = decodeUrl(rawPath, decodePlus = false)
+        except ValueError:
+          request.respond(400)
+          return
       if prefix.len > 1:
         if not path.startsWith(prefix) or
           (path.len > prefix.len and path[prefix.len] != '/'):
           request.respond(404)
           return
         path = path[prefix.len .. ^1]
-        if path.len == 0:
-          path = "/"
-      # Decode percent escapes first: `%2e%2e` is a traversal that a raw
-      # string check would miss. Decoding once is enough because the resolved
-      # descriptor path is what gets validated below.
-      var decoded: string
-      try:
-        decoded = decodeUrl(path, decodePlus = false)
-      except ValueError:
-        request.respond(400)
-        return
-      if decoded.contains('\0') or '\\' in decoded:
+        if path.len == 0: path = "/"
+      if path.contains('\0') or '\\' in path:
         request.respond(404)
         return
-      var relative = decoded
+      var relative = path
       while relative.startsWith("/"):
         relative = relative[1 .. ^1]
-      # Any `..` segment is refused outright rather than normalized away: a
-      # static root has no business holding them.
       for segment in relative.split('/'):
-        if segment == "..":
-          request.respond(404)
-          return
-        if not cfg.allowDotfiles and segment.len > 1 and segment[0] == '.' and
-          segment != "..":
+        if segment == ".." or
+          (not cfg.allowDotfiles and segment.len > 1 and segment[0] == '.'):
           request.respond(404)
           return
       let resolved = resolveStaticFile(
         root, if relative.len > 0: relative else: ".", cfg
       )
       if resolved.fd < 0:
-        if resolved.fdExhausted:
-          request.respondFdExhausted()
-        else:
-          request.respond(404)
+        if resolved.fdExhausted: request.respondFdExhausted()
+        else: request.respond(404)
         return
       var headers: HttpHeaders
       request.serveOpenedFile(

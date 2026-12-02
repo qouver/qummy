@@ -2,16 +2,33 @@
 
 import qummy, qummy/static_files {.all.}, ./raw_tcp
 import std/[os, strutils]
+when defined(posix):
+  import std/posix
 
 const
-  port = Port(8171)
+  portDefault = Port(8171)
+  portDotfiles = Port(8172)
   testDir = "/tmp/qummy_static_files_test"
 
 proc setupFixture() =
   if dirExists(testDir):
     removeDir(testDir)
-  createDir(testDir)
+  createDir(testDir / "private")
+  createDir(testDir / ".hidden")
   writeFile(testDir / "hello.txt", "hello world")
+  writeFile(testDir / "private" / "secret.txt", "TOP-SECRET")
+  writeFile(testDir / "a%20b.txt", "literal percent twenty")
+  writeFile(testDir / ".env", "DOTFILE-SECRET=1")
+  writeFile(testDir / ".hidden" / "data.txt", "HIDDEN-DIR-SECRET")
+  when defined(posix):
+    discard symlink(".env".cstring, (testDir / "public.txt").cstring)
+    discard symlink(
+      (".hidden" / "data.txt").cstring, (testDir / "hidden-link").cstring
+    )
+    discard symlink("/dev/zero".cstring, (testDir / "dev-link").cstring)
+    discard symlink("../../etc/hosts".cstring, (testDir / "rel-escape").cstring)
+    discard symlink("loop-b".cstring, (testDir / "loop-a").cstring)
+    discard symlink("loop-a".cstring, (testDir / "loop-b").cstring)
 
 proc countOpenFds(): int =
   let dir = if dirExists("/proc/self/fd"): "/proc/self/fd" else: "/dev/fd"
@@ -51,10 +68,11 @@ block parseHttpDateEdgeCases:
     doAssert parseHttpDate(bad) == -1'i64, "expected -1 for " & repr(bad)
 
 setupFixture()
-let server = newServer(staticDirHandler(testDir, "/static"))
 
-proc clientProc() {.thread.} =
-  server.waitUntilReady()
+let serverDefault = newServer(staticDirHandler(testDir, "/static"))
+
+proc clientDefaultProc() {.thread.} =
+  serverDefault.waitUntilReady()
 
   block malformedDateHeadersNeverCrashOrLeakFds:
     let badHeaders = [
@@ -63,15 +81,14 @@ proc clientProc() {.thread.} =
       "If-Modified-Since: Sun, 01 Jan +9999999999999999 00:00:00 GMT",
       "Range: bytes=0-4\r\nIf-Range: Sun, 01 Jan +9999999999999999 00:00:00 GMT",
     ]
-    # Warm up one request before sampling FD baseline.
-    let warmup = exchange(port,
+    let warmup = exchange(portDefault,
       "GET /static/hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     doAssert warmup.startsWith("HTTP/1.1 200"), warmup
     let before = countOpenFds()
 
     for i in 0 ..< 50:
       let hdr = badHeaders[i mod badHeaders.len]
-      let raw = exchange(port,
+      let raw = exchange(portDefault,
         "GET /static/hello.txt HTTP/1.1\r\nHost: localhost\r\n" &
         hdr & "\r\nConnection: close\r\n\r\n")
       doAssert raw.startsWith("HTTP/1.1 200"), hdr & " -> " & raw
@@ -82,11 +99,63 @@ proc clientProc() {.thread.} =
     doAssert after <= before + 4,
       "FD leak on malformed date headers: " & $before & " -> " & $after
 
-  echo "test_static_files: PASS"
-  server.close()
+  block singleUrlDecodePreventsBypassAndPreservesLiteralPercent:
+    # Double-encoded `%2570` must stay `%70` and never resolve to `private/secret.txt`.
+    let doubleEnc = exchange(portDefault,
+      "GET /static/%2570rivate/secret.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    doAssert doubleEnc.startsWith("HTTP/1.1 404"), doubleEnc
+    doAssert not doubleEnc.contains("TOP-SECRET"), doubleEnc
 
-var clientThread: Thread[void]
-createThread(clientThread, clientProc)
-server.serve(port)
-joinThread(clientThread)
+    # Literal filename `a%20b.txt` is requested as `/static/a%2520b.txt`.
+    let literalPct = exchange(portDefault,
+      "GET /static/a%2520b.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    doAssert literalPct.startsWith("HTTP/1.1 200"), literalPct
+    doAssert bodyOf(literalPct) == "literal percent twenty", literalPct
+
+  block symlinksRespectAllowDotfilesFalseAndBlockEscapes:
+    for blocked in ["/static/public.txt", "/static/hidden-link",
+                    "/static/dev-link", "/static/rel-escape", "/static/loop-a"]:
+      let raw = exchange(portDefault,
+        "GET " & blocked & " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      doAssert raw.startsWith("HTTP/1.1 404"), blocked & " -> " & raw
+      doAssert not raw.contains("DOTFILE-SECRET"), blocked
+      doAssert not raw.contains("HIDDEN-DIR-SECRET"), blocked
+
+  serverDefault.close()
+
+var defaultThread: Thread[void]
+createThread(defaultThread, clientDefaultProc)
+serverDefault.serve(portDefault)
+joinThread(defaultThread)
+
+var allowDotCfg = defaultStaticDirConfig()
+allowDotCfg.allowDotfiles = true
+let serverDotfiles = newServer(staticDirHandler(testDir, "/static", allowDotCfg))
+
+proc clientDotfilesProc() {.thread.} =
+  serverDotfiles.waitUntilReady()
+
+  block symlinksToDotfilesAllowedWhenConfigured:
+    let pub = exchange(portDotfiles,
+      "GET /static/public.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    doAssert pub.startsWith("HTTP/1.1 200"), pub
+    doAssert bodyOf(pub) == "DOTFILE-SECRET=1", pub
+
+    let hidden = exchange(portDotfiles,
+      "GET /static/hidden-link HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    doAssert hidden.startsWith("HTTP/1.1 200"), hidden
+    doAssert bodyOf(hidden) == "HIDDEN-DIR-SECRET", hidden
+
+    # Out-of-root symlinks remain blocked even when allowDotfiles = true.
+    let esc = exchange(portDotfiles,
+      "GET /static/rel-escape HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    doAssert esc.startsWith("HTTP/1.1 404"), esc
+
+  echo "test_static_files: PASS"
+  serverDotfiles.close()
+
+var dotfilesThread: Thread[void]
+createThread(dotfilesThread, clientDotfilesProc)
+serverDotfiles.serve(portDotfiles)
+joinThread(dotfilesThread)
 removeDir(testDir)
