@@ -67,9 +67,9 @@ suite).
   RFC 9110 `Accept-Encoding` q-value negotiation, `Vary: Accept-Encoding`, and
   per-encoding `ETag`s.
 - **Health and readiness probes**: `qummy/health` provides `healthHandler`
-  (`/healthz` liveness) and a drain-aware `readinessHandler` with pluggable
-  checks, and `server.isDraining()` reports the shutdown drain state from an
-  atomic, without taking a lock.
+  (liveness, mount at `/healthz`) and a drain-aware `readinessHandler` with
+  pluggable checks, and `server.isDraining()` reports the shutdown drain
+  state from an atomic, without taking a lock.
 - **UNIX socket listener**: `server.serveUnix("/run/app.sock")` serves on an
   `AF_UNIX` stream socket, replacing a stale socket but never a live one, and
   unlinking only the socket it bound.

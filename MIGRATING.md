@@ -117,8 +117,14 @@ about:
   `queryInt` (plus non-raising `tryParamInt`/`tryQueryInt`), `bearerToken`,
   `respondNoContent`, and RFC 9457 `respondProblem`.
 - **BSD static-file containment.** On FreeBSD, OpenBSD and NetBSD,
-  `staticDirHandler` containment now walks the path component-wise with
-  `openat` from a pinned root descriptor instead of failing closed to `404`.
+  `staticDirHandler` no longer needs the canonical-path re-verification
+  (`/proc/self/fd`, `F_GETPATH`): the component-wise `openat` walk from a
+  pinned root descriptor that 0.9.2 introduced is now itself the containment
+  proof.
+- **Dot-segment hardening.** With `allowDotfiles = false`, intermediate path
+  segments with dot-names are now rejected before symlink expansion even when
+  the final target is a non-dot in-root file (`404`; previously served on
+  Linux and macOS).
 
 ```sh
 nimble install qummy@0.10.0

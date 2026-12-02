@@ -62,8 +62,9 @@ modules (`routers.nim`, `fileloggers.nim`, `static_files.nim`,
 
 `staticDirHandler`'s path containment is one of these security boundaries, not
 a convenience: it runs on the open descriptor on Linux (`/proc/self/fd`) and
-macOS (`F_GETPATH`), and since 0.10.0 walks each path component with `openat`
-from a pinned root descriptor on FreeBSD, OpenBSD and NetBSD. A symlink or
+macOS (`F_GETPATH`); on FreeBSD, OpenBSD and NetBSD the component-wise
+`openat` walk from a pinned root descriptor is itself the containment proof,
+so since 0.10.0 no canonical-path re-verification runs there. A symlink or
 dotfile escape out of the configured root is a vulnerability on every
 supported target, on every one of those paths.
 
