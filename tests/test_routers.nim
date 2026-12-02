@@ -1239,3 +1239,80 @@ proc testAutoHead() =
     deallocShared(request)
 
 testAutoHead()
+
+proc testAutoHeadShadowing() =
+  # With autoHead on, an explicit HEAD route must win over the GET fallback
+  # no matter the registration order; autoHead only answers HEAD when no
+  # explicit HEAD route matches the path.
+  block dynamicHeadAfterStaticGet:
+    var router: Router
+    router.autoHead = true
+    var hit = 0
+    router.notFoundHandler = proc(request: Request) = hit = 404
+    router.methodNotAllowedHandler = proc(request: Request) = hit = 405
+    router.errorHandler = proc(request: Request, e: ref Exception) =
+      doAssert false
+    router.get("/x", proc(request: Request) = hit = 1)
+    router.head("/*", proc(request: Request) = hit = 2)
+
+    let h = router.toHandler()
+    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    request.httpMethod = "HEAD"
+    request.path = "/x"
+    h(request)
+    doAssert hit == 2 # explicit dynamic HEAD beats the autoHead GET fallback
+
+    request.httpMethod = "GET"
+    h(request)
+    doAssert hit == 1 # GET dispatch is unaffected
+    deallocShared(request)
+
+  block dynamicHeadBeforeStaticGet:
+    var router: Router
+    router.autoHead = true
+    var hit = 0
+    router.notFoundHandler = proc(request: Request) = hit = 404
+    router.methodNotAllowedHandler = proc(request: Request) = hit = 405
+    router.errorHandler = proc(request: Request, e: ref Exception) =
+      doAssert false
+    router.head("/*", proc(request: Request) = hit = 2)
+    router.get("/x", proc(request: Request) = hit = 1)
+
+    let h = router.toHandler()
+    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    request.httpMethod = "HEAD"
+    request.path = "/x"
+    h(request)
+    doAssert hit == 2 # explicit HEAD registered first still wins
+    deallocShared(request)
+
+  block autoHeadWhenFallbackCannotMatchHead:
+    # A later fallback route matching the path but not HEAD must not stop
+    # the static GET from answering HEAD, and 405 Allow still lists HEAD.
+    var router: Router
+    router.autoHead = true
+    var
+      hit = 0
+      seenAllow = ""
+    router.notFoundHandler = proc(request: Request) = hit = 404
+    router.methodNotAllowedHandler = proc(request: Request) =
+      hit = 405
+      seenAllow = request.allowedMethods()
+    router.errorHandler = proc(request: Request, e: ref Exception) =
+      doAssert false
+    router.get("/x", proc(request: Request) = hit = 1)
+    router.post("/*", proc(request: Request) = hit = 3)
+
+    let h = router.toHandler()
+    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    request.httpMethod = "HEAD"
+    request.path = "/x"
+    h(request)
+    doAssert hit == 1 # no explicit HEAD anywhere: the GET handler answers
+
+    request.httpMethod = "DELETE"
+    h(request)
+    doAssert hit == 405 and seenAllow == "GET, HEAD, POST", seenAllow
+    deallocShared(request)
+
+testAutoHeadShadowing()

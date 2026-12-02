@@ -666,6 +666,7 @@ proc toHandler*(router: Router): RequestHandler =
       var
         matchedSomeRoute = false
         allowed: seq[string]
+        autoHeadGet: RequestHandler
 
       if compiledStatic.len > 0:
         compiledStatic.withValue(request.path, entry):
@@ -678,12 +679,18 @@ proc toHandler*(router: Router): RequestHandler =
           if autoHead and request.httpMethod == "HEAD":
             # No explicit HEAD handler: answer from the GET handler; the
             # response writer strips the body and keeps Content-Length.
+            # A later fallback route may still match HEAD explicitly and
+            # must win, so defer the GET answer until fallbacks ran.
             for pair in entry.handlers:
               if pair[0] == "GET":
-                if request.pathParams.len > 0:
-                  request.pathParams.setLen(0)
-                pair[1](request)
-                return
+                if entry.hasLaterFallback:
+                  autoHeadGet = pair[1]
+                else:
+                  if request.pathParams.len > 0:
+                    request.pathParams.setLen(0)
+                  pair[1](request)
+                  return
+                break
           matchedSomeRoute = true
           if not entry.hasLaterFallback:
             request.allowMethods = entry.allowHeader
@@ -691,6 +698,8 @@ proc toHandler*(router: Router): RequestHandler =
             return
           for pair in entry.handlers:
             addUniqueMethod(allowed, pair[0])
+            if autoHead and pair[0] == "GET":
+              addUniqueMethod(allowed, "HEAD")
 
       if compiledFallback.len > 0:
         var
@@ -738,6 +747,15 @@ proc toHandler*(router: Router): RequestHandler =
             addUniqueMethod(allowed, route.httpMethod)
             if autoHead and route.httpMethod == "GET":
               addUniqueMethod(allowed, "HEAD")
+
+        if autoHeadGet != nil:
+          # No explicit HEAD route matched in the fallbacks; the static
+          # entry's GET now answers, ahead of any fallback GET retry to
+          # match the static-before-fallback precedence of GET dispatch.
+          if request.pathParams.len > 0:
+            request.pathParams.setLen(0)
+          autoHeadGet(request)
+          return
 
         if autoHead and request.httpMethod == "HEAD":
           # No explicit HEAD route matched; retry the path as GET.
