@@ -13,7 +13,8 @@ on:
   pull_request:
     paths:
       - 'src/**'
-      - 'tests/api_surface_gate.py'
+      - 'tests/**'
+      - 'docs/REQUIREMENTS.md'
       - '.github/workflows/api-surface.yml'
   workflow_dispatch:
 
@@ -50,3 +51,7 @@ jobs:
           fi
           echo "comparing $tag .. HEAD"
           python3 tests/api_surface_gate.py "$tag" HEAD
+      - name: Lint test-header requirement IDs against the registry
+        # One direction only: a header ID must resolve to a row in
+        # docs/REQUIREMENTS.md; ID-less regression tests stay intentional.
+        run: python3 tests/requirements_lint.py
