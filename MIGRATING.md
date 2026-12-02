@@ -157,6 +157,31 @@ Since 0.6.0 Qummy requires Nim 2.2.6 or newer, `--threads:on` and `--mm:orc`
 (or `--mm:arc`). A project still on Nim 1.6.x cannot install it; raise the
 toolchain first.
 
+## Compatibility policy
+
+Qummy follows SemVer 2.0.0, read for a 0.x line as follows:
+
+- **Minor releases are additive.** New procs, new modules, new config fields
+  with behaviour-preserving defaults. A server that compiles against the
+  previous minor compiles unchanged.
+- **Breaking changes ship only in a minor release and only with a migration
+  note in this file.** 0.8.0 is the model: three breaking changes, each with
+  an exact upgrade recipe above.
+- **Patch releases are fixes only.** No API additions and no behaviour change
+  beyond the defect being fixed.
+
+Deprecations use Nim's `deprecated` pragma on the symbol, so the compiler
+warns at every call site. A deprecation is announced in the changelog one
+minor release before the symbol is removed, and the removal itself carries a
+migration note here.
+
+`ServerObj` stays public under this policy (the decision is recorded in
+`src/qummy/server_types.nim`): its exported fields are public surface, so
+renaming one is a breaking change like any other.
+
+This policy governs API shape. The support window is the adjacent promise in
+[SECURITY.md](SECURITY.md): only the latest minor release gets security fixes.
+
 ## What Qummy changes after the fork point
 
 The upstream project stopped at 0.4.8, and Qummy preserves its API with
