@@ -81,6 +81,7 @@
     <ul class="simple simple-toc-section">
       <ul class="simple nested-toc-section">close
   <li><a class="reference" href="#close%2CFileLogger" title="close(logger: FileLogger)">close(logger: FileLogger)</a></li>
+<li><a class="reference" href="#close%2CFileLogger_2" title="close(logger: var FileLogger)">close(logger: var FileLogger)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">debug
@@ -163,6 +164,14 @@
   <dd>
     
     Cleanly stops and deallocates the logger. Queued log lines will be written before this returns.
+    
+  </dd>
+</div>
+<div id="close,FileLogger_2">
+  <dt><pre><span class="Keyword">proc</span> <a href="#close%2CFileLogger_2"><span class="Identifier">close</span></a><span class="Other">(</span><span class="Identifier">logger</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Cleanly stops and deallocates the logger, then sets <tt class="docutils literal"><span class="pre"><span class="Identifier">logger</span> <span class="Operator">=</span> <span class="Keyword">nil</span></span></tt> so repeated <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> calls on the same variable are safe no-ops.
     
   </dd>
 </div>
@@ -259,7 +268,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-01 22:34:43 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-02 04:00:03 UTC</small>
       </div>
     </div>
   </div>

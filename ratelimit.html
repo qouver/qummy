@@ -101,7 +101,10 @@
 
 </ul>
 <ul class="simple nested-toc-section">take
-  <li><a class="reference" href="#take%2CRateLimiter%2Cstring%2Cint64" title="take(limiter: RateLimiter; key: string; now: int64): tuple[allowed: bool,
+  <li><a class="reference" href="#take%2CRateLimiter%2Cstring" title="take(limiter: RateLimiter; key: string): tuple[allowed: bool, remaining: int,
+    retryAfterMs: int]">take(limiter: RateLimiter; key: string): tuple[allowed: bool, remaining: int,
+    retryAfterMs: int]</a></li>
+<li><a class="reference" href="#take%2CRateLimiter%2Cstring%2Cint64" title="take(limiter: RateLimiter; key: string; now: int64): tuple[allowed: bool,
     remaining: int, retryAfterMs: int]">take(limiter: RateLimiter; key: string; now: int64): tuple[allowed: bool,
     remaining: int, retryAfterMs: int]</a></li>
 
@@ -211,7 +214,7 @@
 <div id="newRateLimiter-procs-all">
   <div id="newRateLimiter,RateLimitConfig">
   <dt><pre><span class="Keyword">proc</span> <a href="#newRateLimiter%2CRateLimitConfig"><span class="Identifier">newRateLimiter</span></a><span class="Other">(</span><span class="Identifier">config</span><span class="Other">:</span> <a href="#RateLimitConfig"><span class="Identifier">RateLimitConfig</span></a> <span class="Other">=</span> <span class="Identifier">defaultRateLimitConfig</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <a href="#RateLimiter"><span class="Identifier">RateLimiter</span></a> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><a href="common.html#QummyError"><span class="Identifier">QummyError</span></a><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><a href="common.html#QummyError"><span class="Identifier">QummyError</span></a><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Builds a limiter. Raises <tt class="docutils literal"><span class="pre"><span class="Identifier">QummyError</span></span></tt> when <tt class="docutils literal"><span class="pre"><span class="Identifier">maxKeys</span></span></tt> is below 32 (too few to be useful and a sign of a typo), when the rate is not positive, or when <tt class="docutils literal"><span class="pre"><span class="Identifier">burst</span></span></tt> is below 1.
@@ -221,9 +224,20 @@
 
 </div>
 <div id="take-procs-all">
-  <div id="take,RateLimiter,string,int64">
+  <div id="take,RateLimiter,string">
+  <dt><pre><span class="Keyword">proc</span> <a href="#take%2CRateLimiter%2Cstring"><span class="Identifier">take</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="#RateLimiter"><span class="Identifier">RateLimiter</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">allowed</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">,</span>
+    <span class="Identifier">remaining</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">retryAfterMs</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
+<div id="take,RateLimiter,string,int64">
   <dt><pre><span class="Keyword">proc</span> <a href="#take%2CRateLimiter%2Cstring%2Cint64"><span class="Identifier">take</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="#RateLimiter"><span class="Identifier">RateLimiter</span></a><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">now</span><span class="Other">:</span> <span class="Identifier">int64</span><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">allowed</span><span class="Other">:</span> <span class="Identifier">bool</span><span class="Other">,</span>
-    <span class="Identifier">remaining</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">retryAfterMs</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span class="Identifier">remaining</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">,</span> <span class="Identifier">retryAfterMs</span><span class="Other">:</span> <span class="Identifier">int</span><span class="Other">]</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     
@@ -242,7 +256,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-01 22:34:51 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-02 04:00:13 UTC</small>
       </div>
     </div>
   </div>
