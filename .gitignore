@@ -31,3 +31,7 @@ examples/*
 
 # internal plans and working notes, never published:
 docs/internal/
+
+# Bench build products: cargo writes the lock file next to the manifest on
+# every build; the target dir already lives under $BIN (see bench/run.sh).
+bench/servers/srv_axum/Cargo.lock

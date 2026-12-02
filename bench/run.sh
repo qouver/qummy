@@ -395,7 +395,8 @@ run_workload() {
   fi
 
   # cargo caches the build, so the second workload's build is a no-op. The
-  # target dir lives under $BIN so the checkout stays clean.
+  # target dir lives under $BIN and the lock file cargo writes next to
+  # Cargo.toml is gitignored, so the checkout stays clean.
   if command -v cargo >/dev/null 2>&1 &&
      (cd "$dir/srv_axum" && CARGO_TARGET_DIR="$BIN/axum-target" cargo build --release) >>"$BIN/build.log" 2>&1; then
     LOG=$BIN/axum_$workload.log
