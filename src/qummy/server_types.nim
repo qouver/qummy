@@ -7,9 +7,6 @@ import common, std/[
 ], webby/[httpheaders, queryparams]
 
 const
-  listenBacklogLen* =
-    when defined(posix): 4096'i32
-    else: min(SOMAXCONN.int32, 4096'i32)
   maxEventsPerSelectLoop* = 256
   maxAcceptsPerPass* = 64
   initialRecvBufLen* = (4 * 1024) - 9 # 8 byte cap field + null terminator
@@ -55,6 +52,9 @@ const
     ## Upper bound on pipelined requests parsed in one pass from buffered bytes.
 
 let
+  listenBacklogLen* =
+    when defined(posix): 4096'i32
+    else: min(SOMAXCONN.int32, 4096'i32)
   http10* = "HTTP/1.0"
   http11* = "HTTP/1.1"
 
@@ -412,6 +412,7 @@ type
       outgoingBuffers*: Deque[OutgoingBuffer]
       closeFrameQueuedAt*: float64
       upgradedToWebSocket*, closeFrameSent*, closeDanceCounted*: bool
+      wsClosingRead*: bool # Close reply queued with closeConnection; halt further WS reads
       closeFrameSentAt*: float64
       closeReason*: CloseReason
       httpRejected*: bool # A 400 is queued, discard further input
@@ -476,7 +477,7 @@ type
     fileFd*: cint ## Open file body descriptor, valid only while `hasFile`.
     fileOffset*: int64 ## Next byte of the file to send.
     fileRemaining*: int64 ## Bytes of the file still to send.
-    fileDeadlineAt*: float64 ## epochTime() deadline, 0.0 disables it.
+    fileDeadlineAt*: int64 ## Monotonic ticks deadline, 0 disables it.
 
   WebSocketUpdate* = object
     event*: WebSocketEvent
@@ -580,6 +581,18 @@ proc owningReactor*(
 ): Reactor {.inline, raises: [], gcsafe.} =
   server.reactors[idx.int]
 
+proc wsHandle*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  clientId: uint64
+): WebSocket {.inline, raises: [], gcsafe.} =
+  WebSocket(
+    server: reactor.server,
+    clientSocket: clientSocket,
+    clientId: clientId,
+    reactorIdx: reactor.id
+  )
+
 proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsafe.} =
   ## Atomically reserves one slot against `maxConnections` across all reactors.
   if server.maxConnections <= 0:
@@ -656,7 +669,23 @@ proc readableEvents*(
   reactor: Reactor,
   dataEntry: DataEntry
 ): set[Event] {.inline, gcsafe.} =
-  if reactor.draining or dataEntry.readClosed: {} else: {Read}
+  if reactor.draining or dataEntry.readClosed or dataEntry.wsClosingRead or
+    (not dataEntry.upgradedToWebSocket and dataEntry.requestCounter > 0 and
+      dataEntry.bytesReceived >= reactor.server.maxHeadersLen):
+    {}
+  else:
+    {Read}
+
+proc syncReadableEvents*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+) {.inline, raises: [IOSelectorsException], gcsafe.} =
+  reactor.setSocketEvents(
+    clientSocket,
+    dataEntry,
+    readableEvents(reactor, dataEntry) + (dataEntry.armedEvents * {Write})
+  )
 
 proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
   when defined(nimdoc):

@@ -4,11 +4,14 @@ import common, server_types, std/[nativesockets, os]
 
 when defined(posix) and not defined(nimdoc):
   import std/posix
-  when defined(linux) and not declared(SO_REUSEPORT):
-    let SO_REUSEPORT
-      {.importc: "SO_REUSEPORT", header: "<sys/socket.h>".}: cint
+  when defined(linux):
+    let SOCK_NONBLOCK
+      {.importc: "SOCK_NONBLOCK", header: "<sys/socket.h>".}: cint
+    when not declared(SO_REUSEPORT):
+      let SO_REUSEPORT
+        {.importc: "SO_REUSEPORT", header: "<sys/socket.h>".}: cint
 elif defined(windows):
-  from std/winlean import TCP_NODELAY
+  import std/winlean
 elif defined(posix):
   from std/posix import TCP_NODELAY
 
@@ -236,3 +239,67 @@ proc createListenerSocket*(
   except OSError as e:
     result.close()
     raise e
+
+when defined(windows) and not defined(nimdoc):
+  proc acceptClientWindows*(
+    listenerSocket: SocketHandle
+  ): tuple[socket: SocketHandle, remoteAddress: string] {.raises: [], gcsafe.} =
+    ## Raw `winlean.accept` into `Sockaddr_storage` so IPv6 peer addresses are
+    ## never truncated and `WSAEWOULDBLOCK` is not clobbered by `setInheritable`.
+    var
+      sockAddr: Sockaddr_storage
+      addrLen = sizeof(sockAddr).SockLen
+    let socket = winlean.accept(
+      listenerSocket,
+      cast[ptr SockAddr](sockAddr.addr),
+      addrLen.addr
+    )
+    if socket == osInvalidSocket:
+      return (osInvalidSocket, "")
+    let sockAddrStr =
+      try:
+        getAddrString(cast[ptr SockAddr](sockAddr.addr))
+      except Exception:
+        ""
+    (socket, sockAddrStr)
+
+proc acceptClient*(
+  server: Server,
+  listenerSocket: SocketHandle
+): tuple[socket: SocketHandle, remoteAddress: string] {.raises: [], gcsafe.} =
+  ## Non-clobbering single-connection accept returning `(osInvalidSocket, "")`
+  ## with `osLastError()` intact on failure/EAGAIN/WSAEWOULDBLOCK.
+  when defined(posix) and not defined(nimdoc):
+    var
+      sockAddr: Sockaddr_storage
+      addrLen = sizeof(sockAddr).SockLen
+    let socket =
+      when defined(linux):
+        accept4(
+          listenerSocket,
+          cast[ptr SockAddr](sockAddr.addr),
+          addrLen.addr,
+          SOCK_CLOEXEC or SOCK_NONBLOCK
+        )
+      else:
+        posix.accept(
+          listenerSocket,
+          cast[ptr SockAddr](sockAddr.addr),
+          addrLen.addr
+        )
+    let sockAddrStr =
+      if socket == osInvalidSocket: ""
+      elif server.unixListener: "unix"
+      else:
+        try:
+          getAddrString(cast[ptr SockAddr](sockAddr.addr))
+        except Exception:
+          ""
+    (socket, sockAddrStr)
+  elif defined(windows) and not defined(nimdoc):
+    acceptClientWindows(listenerSocket)
+  else:
+    try:
+      listenerSocket.accept()
+    except Exception:
+      (osInvalidSocket, "")

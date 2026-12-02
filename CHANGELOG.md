@@ -4,6 +4,97 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.9.1 - 2026-12-02
+
+Zero breaking API changes. Security, reliability, protocol, Windows, and CI
+hardening from a full six-sector adversarial audit of `0.9.0`.
+
+### Security
+
+- **`static_files` HTTP-date parser & FD ownership guard:** replaced
+  `std/times.parse` in `parseHttpDate` with a strict, allocation-free 29-byte
+  IMF-fixdate parser and added a `defer` FD guard in `serveOpenedFile`,
+  preventing malformed conditional date headers from raising a `Defect` or
+  leaking open file descriptors.
+- **`staticDirHandler` single-decode & symlink dotfile containment:** removed
+  redundant URL decoding of `request.path` (which `http_conn` already decodes
+  once) and enforced `allowDotfiles` against the resolved canonical relative
+  path (with Linux `readlink` truncation guard and `openat` component
+  traversal) so in-root symlinks cannot expose dotfiles.
+- **WebSocket 0-byte frame queue accounting:** `MessageEvent` updates now charge
+  `sizeof(WebSocketUpdate)` in addition to payload length against
+  `maxQueuedEventBytes`, preventing unbounded inbound queue growth from empty
+  frames.
+- **HTTP/1.1 framing hardening:** reject control characters and bare CR/LF
+  inside chunk extensions, enforce `field-name ":"` syntax on non-empty
+  trailers, reject duplicate `Host` headers and `Transfer-Encoding` on HTTP/1.0
+  requests, and reject non-minimal WebSocket payload length encodings
+  (RFC 6455 §5.2).
+- **`trusted_proxy`, `ip_limits`, and `ratelimit`:** reject leading-zero IPv4
+  octets, handle IPv4-mapped IPv6 CIDR prefixes (`/96`..`/128` vs `/0`..`/95`)
+  accurately, reject dotted-quad IPv4 before `::` in IPv6 literals, require a
+  single `Origin` header in `validateOrigin`, cap `burst` below the `float64`
+  precision boundary, and seed shard hashing per instance via `std/sysrand`.
+
+### Fixed
+
+- **HTTP/1.1 pipelining serialization:** `parseRequests` now defers subsequent
+  pipelined requests arriving across separate `Read` events while a request is
+  in flight on the connection (with read backpressure), preventing out-of-order
+  responses and mid-stream framing corruption.
+- **Reactor lifecycle and error safety:** abort secondary reactors immediately
+  on primary reactor failure and avoid tearing down shared resources for
+  unjoined threads; run `sentTo` before `receivedFrom` and guard empty deques in
+  `afterSend` (fixing an `IndexDefect` under `inlineHandler = true`); skip
+  closing sockets and catch `IOSelectorsException` in `encodedResponses` without
+  leaking `fileFd`s; catch `OSError`/`IOSelectorsException` in the accept loop;
+  treat `EINTR`/`EAGAIN`/`EWOULDBLOCK` on `recv()` as transient; allow POSIX
+  listener sockets on fd `0`; yield 512 KiB per pass in `writeQueuedNow` and use
+  monotonic `getMonoTime()` for `fileTransferTimeout`.
+- **WebSocket and HTTP edge cases:** preserve `Connection: Upgrade` on `101`
+  responses even when the request included `Connection: Upgrade, close`; stop
+  decoding frames after a peer Close frame or invalid-UTF-8 error; omit
+  `Content-Length: 0` and suppress bodies on `304`/`204`/`1xx` responses.
+- **Compression & `Expect: 100-continue`:** emit RFC 1950 zlib (`dfZlib`) for
+  `Content-Encoding: deflate` (RFC 9110 §8.4.1.2), honor `identity` q-values in
+  `Accept-Encoding`, skip automatic compression on strong `ETag` responses,
+  always emit `Vary: Accept-Encoding` on compression-eligible responses, and
+  respond to `Expect: 100-continue` (or `417` on unknown expectations).
+- **Multipart & 32-bit safety:** parse `Content-Type` `boundary` parameters
+  case-insensitively with `;` delimiting and quoted-string support via
+  `formDataValue`; fix 32-bit `bigEndian64` frame-length read and
+  `strictParseHex` width guard.
+- **`ratelimit` concurrency:** only refill and advance `lastRefill` when
+  monotonic time moves forward (sampling the default clock under the shard
+  lock), preventing concurrent out-of-order timestamps from minting extra
+  tokens.
+- **`FileLogger` lifecycle:** guard `nil` loggers, add a `var FileLogger`
+  `close()` overload for idempotent double-close, serialize `destroy()` with
+  in-flight `log()`/`ErrorLevel` writes, reject `File(nil)` in `newFileLogger`,
+  and avoid closing caller-owned `File` handles on thread creation failure.
+- **Routers, middlewares, cookies, helpers, metrics:** add backtracking for `**`
+  multi-wildcard routes (including static-shadowing detection in
+  `compileRoutes`); fix wildcard CORS caching, empty-`allowOrigins` `OPTIONS`
+  passthrough, preflight header guards, and `nil` `request.server` logging in
+  `recoveryMiddleware`; parse all `Cookie` header lines, default `Cookie.maxAge`
+  to `-1`, enforce ASCII case-insensitive `__Host-`/`__Secure-` prefixes, and
+  reject non-ASCII cookie attribute bytes; validate `redirect` `Location`
+  headers safely (responding `500` on control/non-ASCII bytes), drop SSE `id:`
+  fields containing NUL, and return `405` (`Allow: GET, HEAD`) on non-read
+  methods in `metricsHandler`.
+- **Windows compatibility:** move `listenBacklogLen` from `const` to `let`
+  (`SOMAXCONN` is runtime-imported on Windows) and replace `nativesockets.accept`
+  with direct `winlean.accept` using `Sockaddr_storage`.
+- **CI, soak harness, examples, and docs:** isolate `macos (sendfile, AF_UNIX)`
+  into `.github/workflows/macos.yml` so hosted macOS runner capacity outages do
+  not turn `CI` on `main` red; run unmutated `tests/test_multipart_stream.nim`
+  under ASan in `ci.yml` and `release.yml`; add Windows type-check to `ci.yml`;
+  raise `soak.yml` FD limit and fix `tests/soak.py` deadline busy-spin and FD
+  handling; fix `clientToChannel` leak on disconnect in
+  `examples/advanced_websockets.nim`; update `CONTRIBUTING.md`, `SECURITY.md`,
+  `docs/RELEASING.md`, `docs/benchmarks.md`, and
+  `docs/security-hotspot-review-0.9.md`.
+
 ## 0.9.0 - 2026-12-01
 
 Zero breaking API changes. Kernel-assisted file transfer, a UNIX-domain

@@ -8,15 +8,13 @@ import common, http_conn, ip_limits, listener, response_io, server_types,
 
 when defined(linux):
   when defined(nimdoc):
-    from std/posix import write, TPollfd, POLLIN, poll, close, EAGAIN, O_CLOEXEC, O_NONBLOCK
+    from std/posix import EAGAIN, EWOULDBLOCK, EINTR
   else:
-    import std/posix
-  let SOCK_NONBLOCK
-    {.importc: "SOCK_NONBLOCK", header: "<sys/socket.h>".}: cint
+    from std/posix import EAGAIN, EWOULDBLOCK, EINTR
 elif defined(windows):
   from std/winlean import WSAEWOULDBLOCK
 elif defined(posix):
-  from std/posix import EAGAIN, EWOULDBLOCK, EINTR, accept
+  from std/posix import EAGAIN, EWOULDBLOCK, EINTR
 
 proc printCloseReasons*(server: Server) {.raises: [].} =
   ## Plan-performance row 4: one line per close reason, at exit, when
@@ -134,11 +132,35 @@ proc closeReadClosedOrParse*(
       dataEntry.markClose(crRecvEof)
       return true
 
+proc releaseQueuedBytes(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  clientId: uint64,
+  countedBytes: int
+) {.raises: [], gcsafe.} =
+  if countedBytes <= 0:
+    return
+  withLock reactor.sendQueueLock:
+    let
+      key = reactor.wsHandle(clientSocket, clientId)
+      left = reactor.queuedBytes.getOrDefault(key) - countedBytes
+    if left > 0:
+      reactor.queuedBytes[key] = left
+    else:
+      reactor.queuedBytes.del(key)
+
+proc forgetQueuedBytes*(reactor: Reactor, frame: OutgoingBuffer) {.inline, raises: [], gcsafe.} =
+  ## The frame left the queue without being written: its bytes no longer count
+  ## toward the connection's `maxQueuedBytes`.
+  reactor.releaseQueuedBytes(frame.clientSocket, frame.clientId, frame.countedBytes)
+
 proc afterSend*(
   reactor: Reactor,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
 ): bool {.raises: [IOSelectorsException], gcsafe.} =
+  if dataEntry.outgoingBuffers.len == 0:
+    return false
   let
     outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
     totalBytes = outgoingBuffer.buffer1.len + outgoingBuffer.buffer2.len
@@ -154,20 +176,7 @@ proc afterSend*(
     # any) exactly once.
     outgoingBuffer.closeOutgoingFile()
     dataEntry.outgoingBuffers.shrink(fromFirst = 1)
-    if countedBytes > 0:
-      withLock reactor.sendQueueLock:
-        let
-          key = WebSocket(
-            server: reactor.server,
-            clientSocket: frameSocket,
-            clientId: frameClientId,
-            reactorIdx: reactor.id
-          )
-          left = reactor.queuedBytes.getOrDefault(key) - countedBytes
-        if left > 0:
-          reactor.queuedBytes[key] = left
-        else:
-          reactor.queuedBytes.del(key)
+    reactor.releaseQueuedBytes(frameSocket, frameClientId, countedBytes)
     if isCloseFrame:
       # The dance is "we sent Close, the peer has to answer", timed from when
       # the frame went out: a peer whose kernel buffer was full is still being
@@ -225,9 +234,15 @@ proc writeQueuedNow*(
         # afterSend re-armed Read for a connection that has nothing left.
         return false
       continue
+    let
+      head = addr dataEntry.outgoingBuffers.peekFirst()
+      wasFileStep = head.hasFile and
+        head.bytesSent == head.buffer1.len + head.buffer2.len
     case reactor.trySendHead(clientSocket, dataEntry)
     of srSent:
-      discard
+      if wasFileStep and head.fileRemaining > 0:
+        # PERF-3 fairness: cap each pass to one 512 KiB file step.
+        break
     of srWouldBlock:
       break
     of srError:
@@ -292,26 +307,8 @@ proc drainPipelinedParse*(
       needClosing.incl(clientSocket)
     else:
       reactor.releaseRecvBuf(dataEntry)
+      reactor.syncReadableEvents(clientSocket, dataEntry)
 
-
-proc forgetQueuedBytes*(reactor: Reactor, frame: OutgoingBuffer) {.raises: [], gcsafe.} =
-  ## The frame left the queue without being written: its bytes no longer count
-  ## toward the connection's `maxQueuedBytes`.
-  if frame.countedBytes == 0:
-    return
-  withLock reactor.sendQueueLock:
-    let
-      key = WebSocket(
-        server: reactor.server,
-        clientSocket: frame.clientSocket,
-        clientId: frame.clientId,
-        reactorIdx: reactor.id
-      )
-      left = reactor.queuedBytes.getOrDefault(key) - frame.countedBytes
-    if left > 0:
-      reactor.queuedBytes[key] = left
-    else:
-      reactor.queuedBytes.del(key)
 
 proc deliverResponse*(
   reactor: Reactor,
@@ -335,12 +332,14 @@ proc deliverResponse*(
       max(clientDataEntry.requestCounter - 1, 0)
 
   if not hasPayload:
+    closeOutgoingFile(addr encodedResponse)
     # Empty terminator (e.g. `finish()` on a `HEAD` stream): never push a
     # 0-byte buffer into `outgoingBuffers`; propagate close or resume reading.
     if clientDataEntry.outgoingBuffers.len > 0:
       if encodedResponse.closeConnection:
         clientDataEntry.outgoingBuffers[^1].closeConnection = true
       elif not isStreamContinuation:
+        reactor.syncReadableEvents(clientSocket, clientDataEntry)
         reactor.schedulePipelinedParse(clientSocket, clientDataEntry)
       return false
     if encodedResponse.closeConnection:
@@ -352,6 +351,7 @@ proc deliverResponse*(
         return true
       return false
     if not isStreamContinuation:
+      reactor.syncReadableEvents(clientSocket, clientDataEntry)
       reactor.schedulePipelinedParse(clientSocket, clientDataEntry)
     return false
 
@@ -365,12 +365,7 @@ proc deliverResponse*(
     if not clientDataEntry.upgradedToWebSocket:
       clientDataEntry.upgradedToWebSocket = true
       inc reactor.liveWebSocketCount
-    let websocket = WebSocket(
-      server: server,
-      clientSocket: clientSocket,
-      clientId: clientDataEntry.clientId,
-      reactorIdx: reactor.id
-    )
+    let websocket = reactor.wsHandle(clientSocket, clientDataEntry.clientId)
     withLock server.websocketQueuesLock:
       server.websocketQueues[websocket] = initDeque[WebSocketUpdate]()
       server.websocketClaimed[websocket] = false
@@ -436,7 +431,7 @@ proc sweepTimeouts*(
     if dataEntry.outgoingBuffers.len > 0:
       let head = addr dataEntry.outgoingBuffers.peekFirst()
       if head.hasFile and head.fileDeadlineAt > 0 and
-        epochTime() >= head.fileDeadlineAt:
+        now >= head.fileDeadlineAt:
         # PERF-3: a trickling reader cannot pin the file descriptor past the
         # transfer deadline. writeTimeout alone does not cover it because it
         # measures progress, and a byte every 29 seconds is progress.
@@ -506,8 +501,7 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
   # as `crDraining`; `destroy()` aggregates all reactors once they exit.
   reactor.preDrainCloseReasons = reactor.closeReasons
   reactor.preDrainCaptured = true
-  if reactor.socket != osInvalidSocket and reactor.socket.int != 0 and
-    not reactor.listenerClosed:
+  if reactor.socket != osInvalidSocket and not reactor.listenerClosed:
     try:
       reactor.selector.unregister(reactor.socket)
     except Exception:
@@ -519,12 +513,7 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
       let dataEntry = reactor.selector.getData(clientSocket)
       if dataEntry.upgradedToWebSocket and dataEntry.closeFrameQueuedAt == 0 and
         not dataEntry.closeFrameSent:
-        let ws = WebSocket(
-          server: server,
-          clientSocket: clientSocket,
-          clientId: dataEntry.clientId,
-          reactorIdx: reactor.id
-        )
+        let ws = reactor.wsHandle(clientSocket, dataEntry.clientId)
         withLock reactor.sendQueueLock:
           reactor.closingWebSockets.incl(ws)
         var close = closeFrame(
@@ -568,6 +557,22 @@ proc registerAcceptedClient*(
   reactor.clientSockets.incl(clientSocket)
   inc reactor.acceptedConnections
   dataEntry
+
+proc tryRegisterAccepted(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  remoteAddress: sink string,
+  countedInActive: bool,
+  countedInPeerTable = false
+): DataEntry {.raises: [], gcsafe.} =
+  try:
+    reactor.registerAcceptedClient(
+      clientSocket, move remoteAddress, countedInActive, countedInPeerTable
+    )
+  except IOSelectorsException:
+    inc reactor.closeReasons[crSelectorError]
+    reactor.server.log(DebugLevel, "Error registering accepted client socket")
+    nil
 
 proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gcsafe.} =
   let server = reactor.server
@@ -664,17 +669,13 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           server.peerLimiter.release(conn.remoteAddress)
           inc reactor.closeReasons[crDraining]
         else:
-          try:
-            # The accepting reactor acquired the per-peer slot before handing
-            # the connection over, so this reactor holds it from here on and
-            # must release it at teardown.
-            discard reactor.registerAcceptedClient(
-              conn.clientSocket, move conn.remoteAddress, countedInActive = true,
-              countedInPeerTable = true
-            )
-          except Exception:
-            inc reactor.closeReasons[crSelectorError]
-            server.log(DebugLevel, "Error registering accepted client socket")
+          # The accepting reactor acquired the per-peer slot before handing
+          # the connection over, so this reactor holds it from here on and
+          # must release it at teardown.
+          discard reactor.tryRegisterAccepted(
+            conn.clientSocket, move conn.remoteAddress, countedInActive = true,
+            countedInPeerTable = true
+          )
 
     if responseQueuedTriggered or reactor.responseQueueNonEmpty.load(moAcquire):
       # If we have responses queued move them to the outgoing buffer queue of
@@ -690,21 +691,20 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
         let
           clientSocket = encodedResponse.clientSocket
           clientId = encodedResponse.clientId
-        if clientSocket in reactor.selector:
-          let clientDataEntry =
-            reactor.selector.getData(clientSocket)
+        var delivered = false
+        if clientSocket notin needClosing and clientSocket in reactor.selector:
+          let clientDataEntry = reactor.selector.getData(clientSocket)
           if clientId == clientDataEntry.clientId:
-            if reactor.deliverResponse(
-              clientSocket, clientDataEntry, move encodedResponse
-            ):
+            delivered = true
+            try:
+              if reactor.deliverResponse(
+                clientSocket, clientDataEntry, move encodedResponse
+              ):
+                needClosing.incl(clientSocket)
+            except IOSelectorsException:
+              clientDataEntry.markClose(crSelectorError)
               needClosing.incl(clientSocket)
-          else:
-            # Was this file descriptor reused for a different client?
-            server.log(DebugLevel, "Dropped response to disconnected client")
-            closeOutgoingFile(addr encodedResponse)
-            if encodedResponse.isStreamContinuation:
-              reactor.clearActiveStream(clientSocket, clientId)
-        else:
+        if not delivered:
           server.log(DebugLevel, "Dropped response to disconnected client")
           closeOutgoingFile(addr encodedResponse)
           if encodedResponse.isStreamContinuation:
@@ -725,14 +725,11 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           clientSocket = encodedFrame.clientSocket
           clientId = encodedFrame.clientId
           isCloseFrame = encodedFrame.isCloseFrame
-        if clientSocket in needClosing:
-          reactor.forgetQueuedBytes(encodedFrame)
-          continue
-        if clientSocket in reactor.selector:
-          let clientDataEntry =
-            reactor.selector.getData(clientSocket)
+        var matched = false
+        if clientSocket notin needClosing and clientSocket in reactor.selector:
+          let clientDataEntry = reactor.selector.getData(clientSocket)
           if clientId == clientDataEntry.clientId:
-            # Have we sent the upgrade response yet?
+            matched = true
             if clientDataEntry.upgradedToWebSocket:
               if clientDataEntry.closeFrameQueuedAt > 0:
                 server.log(DebugLevel, "Dropped message after WebSocket close")
@@ -746,19 +743,15 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
                 if reactor.writeQueuedNow(clientSocket, clientDataEntry):
                   needClosing.incl(clientSocket)
             else:
-              # If we haven't, queue this to wait for the upgrade response
               clientDataEntry.sendsWaitingForUpgrade.add(move encodedFrame)
-          else:
-            # Was this file descriptor reused for a different client?
+        if not matched:
+          if clientSocket notin needClosing:
             server.log(DebugLevel, "Dropped message to disconnected client")
-            reactor.forgetQueuedBytes(encodedFrame)
-        else:
-          server.log(DebugLevel, "Dropped message to disconnected client")
           reactor.forgetQueuedBytes(encodedFrame)
 
     if shutdownTriggered:
-      if server.shutdownDrainTimeout <= 0:
-        # No drain: stop this reactor immediately; serve() joins and destroys.
+      if server.shutdownDrainTimeout <= 0 or server.reactorFailed.load(moAcquire):
+        # No drain or peer reactor failed: stop immediately; serve() joins/destroys.
         return
       if not reactor.draining:
         reactor.beginShutdownDrain()
@@ -767,8 +760,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
     for i in 0 ..< readyCount:
       let readyKey = readyKeys[i]
 
-      if reactor.socket != osInvalidSocket and reactor.socket.int != 0 and
-        readyKey.fd == reactor.socket.int:
+      if reactor.socket != osInvalidSocket and readyKey.fd == reactor.socket.int:
         if reactor.listenerClosed or
           server.lifecycleState.load(moAcquire) != ssServing.uint8:
           # A drain that began in this same pass already closed and
@@ -780,38 +772,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
             if server.lifecycleState.load(moAcquire) != ssServing.uint8:
               break
             let (clientSocket, remoteAddress) =
-              when defined(posix) and not defined(nimdoc):
-                var
-                  sockAddr: Sockaddr_storage
-                  addrLen = sizeof(sockAddr).SockLen
-                let socket =
-                  when defined(linux):
-                    accept4(
-                      reactor.socket,
-                      cast[ptr SockAddr](sockAddr.addr),
-                      addrLen.addr,
-                      SOCK_CLOEXEC or SOCK_NONBLOCK
-                    )
-                  else:
-                    # Call posix.accept directly so errno (EAGAIN/EWOULDBLOCK)
-                    # is never clobbered by nativesockets.accept's setInheritable
-                    # on osInvalidSocket.
-                    posix.accept(
-                      reactor.socket,
-                      cast[ptr SockAddr](sockAddr.addr),
-                      addrLen.addr
-                    )
-                let sockAddrStr =
-                  if socket == osInvalidSocket: ""
-                  elif server.unixListener: "unix"
-                  else:
-                    try:
-                      getAddrString(cast[ptr SockAddr](sockAddr.addr))
-                    except Exception:
-                      ""
-                (socket, sockAddrStr)
-              else:
-                reactor.socket.accept()
+              acceptClient(server, reactor.socket)
 
             if clientSocket == osInvalidSocket:
               let err = osLastError()
@@ -836,7 +797,11 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
               # Not needed on linux where we can use SOCK_CLOEXEC or SOCK_NONBLOCK
               when declared(setInheritable):
                 discard setInheritable(clientSocket, false)
-              clientSocket.setBlocking(false)
+              try:
+                clientSocket.setBlocking(false)
+              except OSError:
+                clientSocket.close()
+                continue
             server.setNoSigPipe(clientSocket)
 
             if not server.tryAcquireConnectionSlot():
@@ -850,11 +815,12 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
                   "Answered 503, at maxConnections ", $server.maxConnections,
                   " (", $count, " connections rejected so far)"
                 )
-              let dataEntry = reactor.registerAcceptedClient(
+              let dataEntry = reactor.tryRegisterAccepted(
                 clientSocket, "", countedInActive = false
               )
-              dataEntry.markClose(crMaxConnections)
-              discard reactor.rejectHttp(clientSocket, dataEntry, 503)
+              if dataEntry != nil:
+                dataEntry.markClose(crMaxConnections)
+                discard reactor.rejectHttp(clientSocket, dataEntry, 503)
               continue
 
             if not server.peerLimiter.tryAcquire(remoteAddress):
@@ -869,11 +835,12 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
                   $server.maxConnectionsPerPeer, " (", $count,
                   " per-peer connections rejected so far)"
                 )
-              let dataEntry = reactor.registerAcceptedClient(
+              let dataEntry = reactor.tryRegisterAccepted(
                 clientSocket, "", countedInActive = false
               )
-              dataEntry.markClose(crMaxConnectionsPerPeer)
-              discard reactor.rejectHttp(clientSocket, dataEntry, 503)
+              if dataEntry != nil:
+                dataEntry.markClose(crMaxConnectionsPerPeer)
+                discard reactor.rejectHttp(clientSocket, dataEntry, 503)
               continue
 
             if server.tcpNoDelay and not server.unixListener:
@@ -884,23 +851,21 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
                 not server.unixListener or server.ioThreads == 1
               else:
                 server.ioThreads == 1
-            if useLocalAccept:
-              discard reactor.registerAcceptedClient(
+            let targetIdx =
+              if useLocalAccept: 0
+              else:
+                let idx = reactor.rrNextReactor mod server.ioThreads
+                inc reactor.rrNextReactor
+                idx
+            if targetIdx == 0:
+              discard reactor.tryRegisterAccepted(
                 clientSocket, remoteAddress, countedInActive = true,
                 countedInPeerTable = true
               )
             else:
-              let targetIdx = reactor.rrNextReactor mod server.ioThreads
-              inc reactor.rrNextReactor
-              if targetIdx == 0:
-                discard reactor.registerAcceptedClient(
-                  clientSocket, remoteAddress, countedInActive = true,
-                  countedInPeerTable = true
-                )
-              else:
-                server.reactors[targetIdx].enqueueIncoming(
-                  clientSocket, remoteAddress
-                )
+              server.reactors[targetIdx].enqueueIncoming(
+                clientSocket, remoteAddress
+              )
       else: # Client socket
         if readyKey.fd.SocketHandle in needClosing:
           # A same-pass write earlier in this loop already decided this
@@ -936,7 +901,11 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
             dataEntry.bytesReceived += bytesReceived
             dataEntry.lastActivityAt = passNow
             receivedFrom.add(readyKey.fd.SocketHandle)
-          elif bytesReceived == 0 and not dataEntry.upgradedToWebSocket:
+          elif bytesReceived == 0:
+            if dataEntry.upgradedToWebSocket:
+              dataEntry.markClose(crRecvEof)
+              needClosing.incl(readyKey.fd.SocketHandle)
+              continue
             dataEntry.readClosed = true
             reactor.releaseRecvBuf(dataEntry)
             if dataEntry.requestCounter == 0 and
@@ -957,11 +926,20 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
               needClosing.incl(readyKey.fd.SocketHandle)
             continue
           else:
-            dataEntry.markClose(crRecvError)
-            when defined(posix):
-              inc reactor.recvErrorErrnos.mgetOrPut(osLastError().cint, 0)
-            needClosing.incl(readyKey.fd.SocketHandle)
-            continue
+            let err = osLastError()
+            let transient =
+              when defined(windows): err.cint == WSAEWOULDBLOCK
+              elif defined(posix):
+                err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR
+              else: false
+            if transient:
+              reactor.releaseRecvBuf(dataEntry)
+            else:
+              dataEntry.markClose(crRecvError)
+              when defined(posix):
+                inc reactor.recvErrorErrnos.mgetOrPut(err.cint, 0)
+              needClosing.incl(readyKey.fd.SocketHandle)
+              continue
 
         if Write in readyKey.events and dataEntry.outgoingBuffers.len > 0:
           case reactor.trySendHead(readyKey.fd.SocketHandle, dataEntry)
@@ -981,6 +959,15 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
             readyKey.fd.SocketHandle, dataEntry, readableEvents(reactor, dataEntry)
           )
 
+    for clientSocket in sentTo:
+      if clientSocket in needClosing:
+        continue
+      let
+        dataEntry = reactor.selector.getData(clientSocket)
+        needsClosing = reactor.afterSend(clientSocket, dataEntry)
+      if needsClosing:
+        needClosing.incl(clientSocket)
+
     for clientSocket in receivedFrom:
       if clientSocket in needClosing:
         continue
@@ -991,15 +978,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
         needClosing.incl(clientSocket)
       else:
         reactor.releaseRecvBuf(dataEntry)
-
-    for clientSocket in sentTo:
-      if clientSocket in needClosing:
-        continue
-      let
-        dataEntry = reactor.selector.getData(clientSocket)
-        needsClosing = reactor.afterSend(clientSocket, dataEntry)
-      if needsClosing:
-        needClosing.incl(clientSocket)
+        reactor.syncReadableEvents(clientSocket, dataEntry)
 
     if not reactor.draining:
       reactor.drainPipelinedParse(needClosing, pendingTasks)
@@ -1028,11 +1007,8 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
       for outgoingBuffer in dataEntry.outgoingBuffers.mitems:
         closeOutgoingFile(addr outgoingBuffer)
       dataEntry.outgoingBuffers.clear()
-      if dataEntry.recvBuf.len == initialRecvBufLen and
-        reactor.recvBufPool.len < maxRecvBufPool:
-        reactor.recvBufPool.add(move dataEntry.recvBuf)
-      else:
-        dataEntry.recvBuf = ""
+      dataEntry.bytesReceived = 0
+      reactor.releaseRecvBuf(dataEntry)
       reactor.noteClose(dataEntry)
       try:
         reactor.selector.unregister(clientSocket)
@@ -1048,13 +1024,8 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           dataEntry.countedInPeerTable = false
           server.peerLimiter.release(dataEntry.remoteAddress)
       reactor.clearActiveStream(clientSocket, dataEntry.clientId)
+      let key = reactor.wsHandle(clientSocket, dataEntry.clientId)
       withLock reactor.sendQueueLock:
-        let key = WebSocket(
-          server: server,
-          clientSocket: clientSocket,
-          clientId: dataEntry.clientId,
-          reactorIdx: reactor.id
-        )
         reactor.queuedBytes.del(key)
         reactor.closingWebSockets.excl(key)
         reactor.activeWebSockets.excl(key)
@@ -1066,22 +1037,16 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
       if dataEntry.upgradedToWebSocket:
         if reactor.liveWebSocketCount > 0:
           dec reactor.liveWebSocketCount
-        let websocket = WebSocket(
-          server: server,
-          clientSocket: clientSocket,
-          clientId: dataEntry.clientId,
-          reactorIdx: reactor.id
-        )
         withLock server.websocketQueuesLock:
-          if websocket in server.websocketQueues and
-            websocket notin server.websocketGoneSince:
-            server.websocketGoneSince[websocket] = epochTime()
+          if key in server.websocketQueues and
+            key notin server.websocketGoneSince:
+            server.websocketGoneSince[key] = epochTime()
             inc reactor.goneEventQueuesPending
         if not dataEntry.closeFrameSent:
           var error = WebSocketUpdate(event: ErrorEvent)
-          websocket.postWebSocketUpdate(error)
+          key.postWebSocketUpdate(error)
         var close = WebSocketUpdate(event: CloseEvent)
-        websocket.postWebSocketUpdate(close)
+        key.postWebSocketUpdate(close)
 
     reactor.releaseGoneWebSocketQueues()
 
@@ -1114,6 +1079,14 @@ proc reactorProc*(reactor: Reactor) {.thread, raises: [].} =
       if r != nil and hasSelectEvent(r.shutdown):
         server.trigger(r.shutdown)
 
+proc registerWakeEvent(
+  selector: Selector[DataEntry],
+  ev: SelectEvent
+) {.raises: [IOSelectorsException].} =
+  let entry = DataEntry(kind: EventEntry)
+  entry.event = ev
+  selector.registerEvent(ev, entry)
+
 proc initReactor*(
   server: Server,
   id: uint16
@@ -1132,24 +1105,13 @@ proc initReactor*(
   result.shutdown = newSelectEvent()
 
   result.selector = newSelector[DataEntry]()
-
-  let responseQueuedData = DataEntry(kind: EventEntry)
-  responseQueuedData.event = result.responseQueued
-  result.selector.registerEvent(result.responseQueued, responseQueuedData)
-
-  let sendQueuedData = DataEntry(kind: EventEntry)
-  sendQueuedData.event = result.sendQueued
-  result.selector.registerEvent(result.sendQueued, sendQueuedData)
-
-  let shutdownData = DataEntry(kind: EventEntry)
-  shutdownData.event = result.shutdown
-  result.selector.registerEvent(result.shutdown, shutdownData)
+  result.selector.registerWakeEvent(result.responseQueued)
+  result.selector.registerWakeEvent(result.sendQueued)
+  result.selector.registerWakeEvent(result.shutdown)
 
   if id > 0:
     result.incomingEvent = newSelectEvent()
-    let incomingData = DataEntry(kind: EventEntry)
-    incomingData.event = result.incomingEvent
-    result.selector.registerEvent(result.incomingEvent, incomingData)
+    result.selector.registerWakeEvent(result.incomingEvent)
 
   initLock(result.responseQueueLock)
   initLock(result.sendQueueLock)
@@ -1192,7 +1154,7 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
         r.selector.close()
       except Exception:
         discard
-    if r.socket != osInvalidSocket and r.socket.int != 0 and not r.listenerClosed:
+    if r.socket != osInvalidSocket and not r.listenerClosed:
       r.socket.close()
       r.listenerClosed = true
     for clientSocket in r.clientSockets:

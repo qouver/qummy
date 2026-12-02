@@ -57,7 +57,7 @@ proc requesterProc() =
     client.headers = newHttpHeaders({"Accept-Encoding": "deflate"})
     let response = client.request("http://localhost:8081/compressed")
     doAssert response.headers["Content-Encoding"] == "deflate"
-    discard uncompress(response.body, dfDeflate)
+    discard uncompress(response.body, dfZlib)
 
   block:
     let client = newHttpClient()

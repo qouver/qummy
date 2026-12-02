@@ -112,7 +112,7 @@ proc prometheusMetrics*(
   prefix = "qummy"
 ): string {.raises: [], gcsafe.} =
   ## `formatPrometheus` for a live server, reading one weak snapshot.
-  formatPrometheus(server.metrics(), prefix, "0.9.0")
+  formatPrometheus(server.metrics(), prefix, "0.9.1")
 
 proc metricsHandler*(
   server: Server,
@@ -123,6 +123,10 @@ proc metricsHandler*(
   ## with a middleware allowlist, a reverse proxy rule, or a separate listener.
   result = proc(request: Request) {.gcsafe.} =
     var headers: HttpHeaders
+    if request.httpMethod != "GET" and request.httpMethod != "HEAD":
+      headers["Allow"] = "GET, HEAD"
+      request.respond(405, headers)
+      return
     headers["Content-Type"] = "text/plain; version=0.0.4; charset=utf-8"
     headers["Cache-Control"] = "no-store"
     request.respond(200, headers, prometheusMetrics(server, prefix))

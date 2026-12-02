@@ -51,6 +51,11 @@ proc parseRequests*(
     dataEntry.bytesReceived = 0
     return prWaitForData
 
+  if dataEntry.requestCounter > 0:
+    # RFC 9112 9.3.2: keep at most one request in flight per connection so a
+    # second TCP segment never races Response 1 or interleaves mid-stream.
+    return prWaitForData
+
   # Have we completed parsing the headers?
   if not dataEntry.requestState.headersParsed:
     # Not done with headers yet, look for the end of the headers
@@ -259,6 +264,7 @@ proc parseRequests*(
 
     var
       foundContentLength, foundTransferEncoding: bool
+      foundExpect, unknownExpect: bool
       hostCount: int
       hostValue: string
     for (k, v) in dataEntry.requestState.headers:
@@ -286,6 +292,14 @@ proc parseRequests*(
           # must surface rather than be answered with a closed connection.
           return prClose # Parsing Content-Length failed, close the connection
       elif cmpIgnoreCase(k, "Transfer-Encoding") == 0:
+        if dataEntry.requestState.httpVersion == Http10:
+          # RFC 9112 6.1: HTTP/1.0 does not define Transfer-Encoding.
+          server.log(
+            DebugLevel,
+            "Dropped connection, Transfer-Encoding on HTTP/1.0"
+          )
+          discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+          return prRejected
         if foundTransferEncoding:
           # This is a second Transfer-Encoding header, not valid
           return prClose # Close the connection
@@ -305,13 +319,19 @@ proc parseRequests*(
           dataEntry.requestState.reqClose = true
         elif valueContainsToken(v, "keep-alive"):
           dataEntry.requestState.reqKeepAlive = true
+      elif cmpIgnoreCase(k, "Expect") == 0:
+        foundExpect = true
+        if cmpIgnoreCase(v, "100-continue") != 0:
+          unknownExpect = true
 
     if foundContentLength and foundTransferEncoding:
       # Found both Transfer-Encoding and Content-Length headers
       return prClose # Close the connection
 
-    if dataEntry.requestState.httpVersion == Http11 and hostCount != 1:
-      # RFC 9112 3.2: an HTTP/1.1 request has exactly one Host
+    if hostCount > 1 or
+      (dataEntry.requestState.httpVersion == Http11 and hostCount == 0):
+      # RFC 9112 3.2: HTTP/1.1 requires exactly one Host; duplicate Host is
+      # rejected on HTTP/1.0 as well.
       server.log(DebugLevel, "Dropped connection, Host count is ", $hostCount)
       discard reactor.rejectHttp(clientSocket, dataEntry, 400)
       return prRejected
@@ -326,6 +346,15 @@ proc parseRequests*(
 
     if dataEntry.requestState.contentLength < 0:
       return prClose # Invalid Content-Length, close the connection
+
+    if unknownExpect:
+      server.log(DebugLevel, "Rejected connection, unsupported Expect header")
+      discard reactor.rejectHttp(clientSocket, dataEntry, 417)
+      return prRejected
+
+    if dataEntry.requestState.contentLength > server.maxBodyLen:
+      server.log(DebugLevel, "Dropped connection, body too long")
+      return prClose
 
     # Remove the headers from the receive buffer
     # We do this so we can hopefully just move the receive buffer at the end
@@ -349,6 +378,20 @@ proc parseRequests*(
     # 1) We received a Content-Length header, so we know the content length
     # 2) We received a Transfer-Encoding: chunked header
     # 3) Neither, so we assume a content length of 0
+
+    # RFC 9110 10.1.1: send 100 Continue on HTTP/1.1 when body bytes are still
+    # awaited after header validation succeeds.
+    if foundExpect and dataEntry.requestState.httpVersion == Http11 and
+      ((dataEntry.requestState.chunked and dataEntry.bytesReceived == 0) or
+        (not dataEntry.requestState.chunked and
+          dataEntry.requestState.contentLength > 0 and
+          dataEntry.bytesReceived < dataEntry.requestState.contentLength)):
+      var cont = OutgoingBuffer()
+      cont.clientSocket = clientSocket
+      cont.clientId = dataEntry.clientId
+      cont.isStreamContinuation = true
+      cont.buffer1 = "HTTP/1.1 100 Continue\r\n\r\n"
+      reactor.enqueueResponse(move cont)
 
     # Mark that headers have been parsed, must end this block
     dataEntry.requestState.headersParsed = true
@@ -382,14 +425,23 @@ proc parseRequests*(
             return prClose # Trailer-section too long, close the connection
           return prWaitForData # Try again after receiving more bytes
 
-        for i in 0 ..< trailerLineEnd:
-          let c = dataEntry.recvBuf[i]
-          if (c < ' ' and c != '\t') or c == '\x7F':
-            server.log(
-              DebugLevel,
-              "Dropped connection, control character in trailer"
-            )
-            return prClose # Control character or bare CR/LF in trailer line
+        if trailerLineEnd > 0:
+          let colon = dataEntry.recvBuf.find(':', 0, trailerLineEnd - 1)
+          if colon <= 0:
+            server.log(DebugLevel, "Dropped connection, invalid trailer field line")
+            return prClose
+          for i in 0 ..< colon:
+            if dataEntry.recvBuf[i] notin tchar:
+              server.log(DebugLevel, "Dropped connection, invalid trailer field name")
+              return prClose
+          for i in colon + 1 ..< trailerLineEnd:
+            let c = dataEntry.recvBuf[i]
+            if (c < ' ' and c != '\t') or c == '\x7F':
+              server.log(
+                DebugLevel,
+                "Dropped connection, control character in trailer"
+              )
+              return prClose # Control character or bare CR/LF in trailer line
 
         let
           consumed = trailerLineEnd + 2
@@ -425,8 +477,18 @@ proc parseRequests*(
         return prWaitForData # Try again after receiving more bytes
 
       # After we know we've seen the end of the chunk length, parse it
-      var sizeEnd = dataEntry.recvBuf.find(';', 0, chunkLenEnd - 1)
-      if sizeEnd >= 0:
+      let semiIdx = dataEntry.recvBuf.find(';', 0, chunkLenEnd - 1)
+      var sizeEnd: int
+      if semiIdx >= 0:
+        for i in semiIdx ..< chunkLenEnd:
+          let c = dataEntry.recvBuf[i]
+          if (c < ' ' and c != '\t') or c == '\x7F':
+            server.log(
+              DebugLevel,
+              "Dropped connection, control character in chunk extension"
+            )
+            return prClose
+        sizeEnd = semiIdx
         # RFC 9112 7.1.1: chunk-ext allows BWS (SP / HTAB) strictly before `;`.
         while sizeEnd > 0 and dataEntry.recvBuf[sizeEnd - 1] in whitespace:
           dec sizeEnd

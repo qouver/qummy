@@ -44,15 +44,14 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   if server.locksInitialized:
     withLock server.taskQueueLock:
       server.destroyCalled = true
+    broadcast(server.taskQueueCond)
   else:
     server.destroyCalled = true
-  server.closeReactorResources()
-  if server.peerLimiter != nil:
-    destroy(server.peerLimiter)
-    server.peerLimiter = nil
-  if server.locksInitialized:
-    broadcast(server.taskQueueCond)
   if joinThreads:
+    server.closeReactorResources()
+    if server.peerLimiter != nil:
+      destroy(server.peerLimiter)
+      server.peerLimiter = nil
     var allWorkersExited = true
     if server.threadsStarted > 0:
       let joinDeadline = getMonoTime().ticks + workerJoinGraceNs
@@ -153,6 +152,7 @@ proc runReactors(server: Server) {.raises: [QummyError].} =
   except Exception as e:
     loopFailed = true
     server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
+    server.reactorFailed.store(true, moRelease)
     for i in 1 ..< server.ioThreads:
       server.trigger(server.reactors[i].shutdown)
     let joinDeadline = getMonoTime().ticks + workerJoinGraceNs

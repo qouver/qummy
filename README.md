@@ -17,7 +17,7 @@ nimble install qummy
 Or pin a specific release:
 
 ```sh
-nimble install qummy@0.9.0
+nimble install qummy@0.9.1
 ```
 
 ```nim
@@ -195,7 +195,7 @@ Method, workloads and how to read the rows: [docs/benchmarks.md](docs/benchmarks
 | Document | Contents |
 | --- | --- |
 | [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, workloads, caveats |
-| [docs/security-hotspot-review-0.9.md](docs/security-hotspot-review-0.9.md) | 0.9.0 security hotspot sign-off |
+| [docs/security-hotspot-review-0.9.md](docs/security-hotspot-review-0.9.md) | 0.9.x security hotspot sign-off |
 | [MIGRATING.md](MIGRATING.md) | moving a project from Mummy to Qummy |
 | [CHANGELOG.md](CHANGELOG.md) | release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, sending a change |

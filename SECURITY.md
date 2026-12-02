@@ -44,21 +44,25 @@ and earlier are not maintained by us, and upstream is unmaintained.
 Upgrade with:
 
 ```
-nimble install qummy@0.9.0
+nimble install qummy@0.9.1
 ```
 
 ## Scope
 
-In scope: the HTTP/1.1 parser (`src/qummy/http_parse.nim`), response compression
-(`src/qummy/compression.nim`), the WebSocket handshake and frame handling
-(`src/qummy/ws_frames.nim`), the multipart parser (`src/qummy/multipart.nim`),
-the router (`src/qummy/routers.nim`), `src/qummy/fileloggers.nim`, and the
-receive buffer and server runtime (`src/qummy.nim`) that production relies on.
+In scope: `src/qummy.nim` and every module under `src/qummy/*.nim` — including
+the server runtime, listener, reactor, worker pool, HTTP/WebSocket connection
+and response I/O (`reactor.nim`, `listener.nim`, `workers.nim`, `http_conn.nim`,
+`ws_conn.nim`, `response_io.nim`, `server_types.nim`, `internal.nim`,
+`common.nim`), protocol parsers and codecs (`http_parse.nim`, `ws_frames.nim`,
+`compression.nim`, `multipart.nim`), and the routing, logging, and security/DX
+modules (`routers.nim`, `fileloggers.nim`, `static_files.nim`,
+`trusted_proxy.nim`, `ip_limits.nim`, `ratelimit.nim`, `middlewares.nim`,
+`cookies.nim`, `helpers.nim`, `metrics.nim`).
 
-Out of scope: findings that need a modified `src/qummy.nim`, a build without
-`--threads:on`, denial of service that requires the operator to disable timeouts
-and size limits we document, and anything that is only reproducible on upstream
-Mummy without Qummy installed.
+Out of scope: findings that require a modified Qummy source tree, a build
+without `--threads:on`, denial of service that requires the operator to disable
+timeouts and size limits we document, and anything that is only reproducible on
+upstream Mummy without Qummy installed.
 
 ## For maintainers
 

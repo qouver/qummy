@@ -45,10 +45,11 @@ proc parseQValue(v: string, start, stop: int): int {.raises: [], gcsafe.} =
     return -1
 
 proc negotiateEncoding*(headers: HttpHeaders): CompressionEncoding {.raises: [], gcsafe.} =
-  ## RFC 9110 12.5.3 Accept-Encoding negotiation with q-values and `*`.
+  ## RFC 9110 12.5.3 Accept-Encoding negotiation with q-values, `identity`, and `*`.
   var
     gzipQ = -1
     deflateQ = -1
+    identityQ = -1
     starQ = -1
   for (k, v) in headers:
     if cmpIgnoreCase(k, "Accept-Encoding") != 0:
@@ -102,6 +103,11 @@ proc negotiateEncoding*(headers: HttpHeaders): CompressionEncoding {.raises: [],
               deflateQ = 0
             elif deflateQ != 0 and q > deflateQ:
               deflateQ = q
+          elif eqIgnoreCaseSlice(v, cStart, cLen, "identity"):
+            if q == 0:
+              identityQ = 0
+            elif identityQ != 0 and q > identityQ:
+              identityQ = q
           elif cLen == 1 and v[cStart] == '*':
             if q == 0:
               starQ = 0
@@ -111,7 +117,10 @@ proc negotiateEncoding*(headers: HttpHeaders): CompressionEncoding {.raises: [],
   let
     effGzip = if gzipQ >= 0: gzipQ elif starQ >= 0: starQ else: 0
     effDeflate = if deflateQ >= 0: deflateQ elif starQ >= 0: starQ else: 0
+    effIdentity = if identityQ >= 0: identityQ elif starQ >= 0: starQ else: 0
   if effGzip <= 0 and effDeflate <= 0:
+    return ceNone
+  if effIdentity > max(effGzip, effDeflate):
     return ceNone
   if effGzip >= effDeflate:
     return ceGzip
@@ -174,6 +183,7 @@ proc compressBody*(
   of ceGzip:
     compress(body.cstring, body.len, BestSpeed, dfGzip)
   of ceDeflate:
-    compress(body.cstring, body.len, BestSpeed, dfDeflate)
+    # RFC 9110 8.4.1.2: HTTP "deflate" is the zlib format (RFC 1950), not raw DEFLATE.
+    compress(body.cstring, body.len, BestSpeed, dfZlib)
   of ceNone:
     body

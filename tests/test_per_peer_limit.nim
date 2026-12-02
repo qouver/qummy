@@ -2,7 +2,7 @@
 ## address for IPv4, so one host cannot multiply its allowance by walking its
 ## own IPv6 space.
 
-import qummy, qummy/ip_limits, ./raw_tcp
+import qummy, qummy/ip_limits {.all.}, ./raw_tcp
 import std/[atomics, nativesockets, os, strutils]
 
 block peerKeyNormalization:
@@ -19,6 +19,21 @@ block peerKeyNormalization:
   # The full form and the compressed form of the same address agree.
   doAssert normalizePeerKey("2001:0db8:0000:0000:0000:0000:0000:0001") ==
     normalizePeerKey("2001:db8::1")
+  # Leading-zero IPv4-mapped IPv6 is malformed and kept verbatim.
+  doAssert normalizePeerKey("::ffff:010.0.0.1") == "::ffff:010.0.0.1"
+
+block seededShardDistributionVariesAcrossInstances:
+  let a = newPeerConnectionLimiter(2)
+  let b = newPeerConnectionLimiter(2)
+  defer:
+    a.destroy()
+    b.destroy()
+  var diffCount = 0
+  for i in 0 ..< 64:
+    let k = normalizePeerKey("2001:db8:abcd:" & toHex(i, 4) & "::1")
+    if a.shardOf(k) != b.shardOf(k):
+      inc diffCount
+  doAssert diffCount > 0, "two peer limiter instances must not share shard mapping"
 
 block limiterCountsAndReleases:
   let limiter = newPeerConnectionLimiter(3)

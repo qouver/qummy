@@ -5,7 +5,39 @@
 ## their `/64`, which is the smallest block a single subscriber is normally
 ## given, so one host cannot open 2^64 connections past the cap.
 
-import ./server_types, ./trusted_proxy, std/[locks, strutils, tables]
+import ./server_types, ./trusted_proxy, std/[
+  locks, monotimes, strutils, sysrand, tables
+]
+
+type
+  SeededPeerLimiterObj = object
+    base: PeerConnectionLimiterObj
+    seed: uint64
+
+proc generateShardSeed*(fallbackAddr: uint64): uint64 {.raises: [], gcsafe.} =
+  ## Returns a per-instance random 64-bit seed for shard hashing, falling back
+  ## to monotonic time mixed with the limiter pointer if OS randomness fails.
+  var buf: array[8, byte]
+  if urandom(buf):
+    for i in 0 ..< 8:
+      result = (result shl 8) or buf[i].uint64
+  else:
+    result = cast[uint64](getMonoTime().ticks) xor fallbackAddr
+
+proc seededShardIndex*(
+  key: string,
+  seed: uint64,
+  shardCount: uint64
+): int {.inline, raises: [], gcsafe.} =
+  ## FNV-1a with per-instance seed and splitmix64 finalizer so crafted keys
+  ## cannot predictably target a single shard across instances.
+  var h = 14695981039346656037'u64 xor seed
+  for c in key:
+    h = (h xor uint64(ord(c))) * 1099511628211'u64
+  h = (h xor (h shr 30)) * 0xbf58476d1ce4e5b9'u64
+  h = (h xor (h shr 27)) * 0x94d049bb133111eb'u64
+  h = h xor (h shr 31)
+  int(h mod shardCount)
 
 proc normalizePeerKey*(ip: string): string {.raises: [], gcsafe.} =
   ## The key a peer is counted under. IPv4-mapped IPv6 addresses (including
@@ -35,32 +67,38 @@ proc normalizePeerKey*(ip: string): string {.raises: [], gcsafe.} =
     result.add toHex(word).toLowerAscii
   result.add "::/64"
 
-proc shardIndex(key: string): int {.inline, raises: [].} =
-  var h = 0'u32
-  for c in key:
-    h = h * 31'u32 + uint32(ord(c))
-  int(h mod peerLimiterShards.uint32)
-
 proc newPeerConnectionLimiter*(maxPerPeer: int): PeerConnectionLimiter {.raises: [].} =
   ## Allocates a limiter for `maxPerPeer` connections per peer. A value of `0`
   ## or less means unlimited and returns `nil`, so the accept path can skip the
   ## table entirely.
   if maxPerPeer <= 0:
     return nil
-  result = cast[PeerConnectionLimiter](allocShared0(sizeof(PeerConnectionLimiterObj)))
-  result.maxPerPeer = maxPerPeer
-  for shard in result.shards.mitems:
+  let seeded = cast[ptr SeededPeerLimiterObj](
+    allocShared0(sizeof(SeededPeerLimiterObj))
+  )
+  seeded.base.maxPerPeer = maxPerPeer
+  seeded.seed = generateShardSeed(cast[uint64](seeded))
+  for shard in seeded.base.shards.mitems:
     initLock(shard.lock)
+  addr seeded.base
 
 proc destroy*(limiter: PeerConnectionLimiter) {.raises: [], gcsafe.} =
   ## Frees every shard. Safe on `nil`, so teardown does not need a branch.
   if limiter == nil:
     return
-  for shard in limiter.shards.mitems:
+  let seeded = cast[ptr SeededPeerLimiterObj](limiter)
+  for shard in seeded.base.shards.mitems:
     deinitLock(shard.lock)
     {.gcsafe.}:
       `=destroy`(shard.counts)
-  deallocShared(limiter)
+  deallocShared(seeded)
+
+proc shardOf(
+  limiter: PeerConnectionLimiter,
+  key: string
+): int {.inline, raises: [], gcsafe.} =
+  let seeded = cast[ptr SeededPeerLimiterObj](limiter)
+  seededShardIndex(key, seeded.seed, peerLimiterShards.uint64)
 
 proc tryAcquire*(
   limiter: PeerConnectionLimiter,
@@ -71,7 +109,7 @@ proc tryAcquire*(
   if limiter == nil:
     return true
   let key = normalizePeerKey(ip)
-  let shard = addr limiter.shards[shardIndex(key)]
+  let shard = addr limiter.shards[limiter.shardOf(key)]
   withLock shard.lock:
     let count = shard.counts.getOrDefault(key)
     if count >= limiter.maxPerPeer:
@@ -88,7 +126,7 @@ proc release*(
   if limiter == nil:
     return
   let key = normalizePeerKey(ip)
-  let shard = addr limiter.shards[shardIndex(key)]
+  let shard = addr limiter.shards[limiter.shardOf(key)]
   withLock shard.lock:
     let count = shard.counts.getOrDefault(key)
     if count <= 1:

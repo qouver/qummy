@@ -23,6 +23,16 @@ proc handler(request: Request) =
     request.redirect("/target")
   of "/redirect301":
     request.redirect("/target", 301)
+  of "/redirect-crlf":
+    request.redirect("/ok\r\nX-Injected: 1")
+  of "/redirect-tab":
+    request.redirect("/ok\tbad")
+  of "/redirect-nonascii":
+    request.redirect("/ok/\x80")
+  of "/sse-nul-id":
+    var stream = request.startSse()
+    doAssert stream.sendEvent("payload", id = "1\x00" & "2")
+    stream.finish()
   of "/sse":
     var stream = request.startSse()
     doAssert stream.isOpen()
@@ -79,6 +89,22 @@ proc clientProc() {.thread.} =
     let moved301 = exchange(port,
       "GET /redirect301 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     doAssert moved301.startsWith("HTTP/1.1 301"), moved301
+
+    # P2-12: invalid redirect Location (CR/LF/HTAB/non-ASCII) fails safe to 500
+    # without emitting a Location header.
+    for badPath in ["/redirect-crlf", "/redirect-tab", "/redirect-nonascii"]:
+      let bad = exchange(port,
+        "GET " & badPath & " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      doAssert bad.startsWith("HTTP/1.1 500"), badPath & ": " & bad
+      doAssert not bad.toLowerAscii().contains("\r\nlocation:"), badPath & ": " & bad
+
+  block sseDropsIdContainingNul:
+    # P2-12: SSE id containing NUL must drop the id: field per HTML EventSource spec.
+    let raw = exchange(port,
+      "GET /sse-nul-id HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    doAssert raw.startsWith("HTTP/1.1 200"), raw
+    doAssert not raw.contains("id: "), raw
+    doAssert raw.contains("data: payload\n\n"), raw
 
   block sseFramesAreExact:
     let raw = exchange(port,

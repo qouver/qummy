@@ -321,3 +321,37 @@ block: # Boundary search and per-part header bounds (AUD-SEC-13)
     request.body = "--123\r\nX-Big: " & repeat('a', 9 * 1024)
     doAssertRaises BadRequestError:
       discard request.decodeMultipart()
+
+block: # RFC 2046/7578 Content-Type boundary parameter parsing (P1-11)
+  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  request.body = "--abc123\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n--abc123--"
+
+  for validCt in [
+    "multipart/form-data; boundary=abc123; charset=utf-8",
+    "multipart/form-data; charset=utf-8; BOUNDARY=abc123",
+    "multipart/form-data ;  boundary = \"abc123\" ; charset=utf-8",
+    "  multipart/form-data\t;\tfoo=\"boundary=fake\"; boundary=abc123",
+    "multipart/form-data; notboundary=fake; boundary=abc123",
+  ]:
+    request.headers["Content-Type"] = validCt
+    let entries = request.decodeMultipart()
+    doAssert entries.len == 1 and entries[0].name == "k", validCt
+
+  # Quoted boundary containing semicolon
+  request.body = "--a;b\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n--a;b--"
+  request.headers["Content-Type"] = "multipart/form-data; boundary=\"a;b\"; charset=utf-8"
+  doAssert request.decodeMultipart().len == 1
+
+  # Reject empty, missing, spoofed-only, or unclosed-quote boundaries
+  request.body = "--abc123--"
+  for badCt in [
+    "multipart/form-data; boundary=\"\"",
+    "multipart/form-data; boundary=\"abc123",
+    "multipart/form-data; foo=\"boundary=abc123\"",
+    "multipart/form-data; notboundary=abc123",
+    "multipart/form-data; boundary=   ; charset=utf-8",
+  ]:
+    request.headers["Content-Type"] = badCt
+    doAssertRaises QummyError:
+      discard request.decodeMultipart()
+

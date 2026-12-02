@@ -1,4 +1,4 @@
-import qummy {.all.}, qummy/http_parse, qummy/internal, qummy/server_types, std/atomics
+import qummy {.all.}, qummy/http_parse, qummy/internal, qummy/server_types, std/[atomics, strutils]
 
 block:
   var headers: HttpHeaders
@@ -85,6 +85,18 @@ block:
   discard strictParseHex("1111111111111111")
   doAssertRaises ValueError:
     discard strictParseHex("11111111111111111")
+
+block: # P2-06: 64-bit WebSocket frame header length encoding & hex digit bound
+  let hdr64 = encodeFrameHeader(0x2, 70_000)
+  doAssert hdr64.len == 10
+  doAssert hdr64[0].uint8 == 0x82'u8
+  doAssert hdr64[1].uint8 == 127'u8
+  var decoded: uint64
+  for i in 2 ..< 10:
+    decoded = (decoded shl 8) or hdr64[i].uint8.uint64
+  doAssert decoded == 70_000'u64, $decoded
+  doAssertRaises ValueError:
+    discard strictParseHex("1" & "0".repeat(sizeof(uint) * 2))
 
 var
   rateLimitStamp: Atomic[int64]

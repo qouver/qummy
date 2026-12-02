@@ -14,6 +14,7 @@ const
   limiterShards = 32
   noSlot = -1
   maxRetryAfterMs = 1_000_000_000 # ~11.5 days; fits in int32 with +999 headroom
+  maxRateLimitBurst = 1_000_000_000 # well below float64 2^53 exact-integer bound
 
 type
   RateLimitKeyExtractor* = proc(request: Request): string {.gcsafe.}
@@ -48,6 +49,7 @@ type
     shards: array[limiterShards, Shard]
     refillPerNs: float64
     maxPerShard: int
+    seed: uint64
 
   RateLimiter* = ptr RateLimiterObj
 
@@ -60,12 +62,6 @@ proc defaultRateLimitConfig*(): RateLimitConfig {.raises: [], gcsafe.} =
     keyExtractor: nil,
     clock: nil
   )
-
-proc shardOf(key: string): int {.inline, raises: [].} =
-  var h = 0'u32
-  for c in key:
-    h = h * 31'u32 + uint32(ord(c))
-  int(h mod limiterShards.uint32)
 
 proc unlink(shard: var Shard, idx: int) {.raises: [].} =
   let
@@ -113,12 +109,16 @@ proc newRateLimiter*(
     raise newException(
       QummyError, "RateLimitConfig.requestsPerSecond must be finite and > 0"
     )
-  if config.burst < 1:
-    raise newException(QummyError, "RateLimitConfig.burst must be >= 1")
+  if config.burst < 1 or config.burst > maxRateLimitBurst:
+    raise newException(
+      QummyError,
+      "RateLimitConfig.burst must be between 1 and " & $maxRateLimitBurst
+    )
   result = cast[RateLimiter](allocShared0(sizeof(RateLimiterObj)))
   result.config = config
   result.refillPerNs = config.requestsPerSecond / 1_000_000_000.0
   result.maxPerShard = max(config.maxKeys div limiterShards, 1)
+  result.seed = generateShardSeed(cast[uint64](result))
   for shard in result.shards.mitems:
     initLock(shard.lock)
     shard.head = noSlot
@@ -138,23 +138,29 @@ proc destroy*(limiter: RateLimiter) {.raises: [], gcsafe.} =
     `=destroy`(limiter.config)
   deallocShared(limiter)
 
-proc take*(
+proc shardOf(limiter: RateLimiter, key: string): int {.inline, raises: [], gcsafe.} =
+  seededShardIndex(key, limiter.seed, limiterShards.uint64)
+
+proc takeImpl(
   limiter: RateLimiter,
   key: string,
-  now: int64
-): tuple[allowed: bool, remaining: int, retryAfterMs: int] {.raises: [].} =
-  let shard = addr limiter.shards[shardOf(key)]
+  useMonoClock: bool,
+  explicitNow: int64
+): tuple[allowed: bool, remaining: int, retryAfterMs: int] {.raises: [], gcsafe.} =
+  let shard = addr limiter.shards[limiter.shardOf(key)]
   let burst = limiter.config.burst.float64
   withLock shard.lock:
+    let now = if useMonoClock: getMonoTime().ticks else: explicitNow
     var idx = shard.buckets.getOrDefault(key, noSlot)
     if idx != noSlot:
-      # Refill by elapsed time and promote to most recently used.
-      let elapsed = max(now - shard.nodes[idx].lastRefill, 0'i64)
-      shard.nodes[idx].tokens = min(
-        burst,
-        shard.nodes[idx].tokens + elapsed.float64 * limiter.refillPerNs
-      )
-      shard.nodes[idx].lastRefill = now
+      # Refill only when time advances; out-of-order timestamps never rewind.
+      if now > shard.nodes[idx].lastRefill:
+        let elapsed = cast[uint64](now) - cast[uint64](shard.nodes[idx].lastRefill)
+        shard.nodes[idx].tokens = min(
+          burst,
+          shard.nodes[idx].tokens + elapsed.float64 * limiter.refillPerNs
+        )
+        shard.nodes[idx].lastRefill = now
       if shard.head != idx:
         unlink(shard[], idx)
         linkFront(shard[], idx)
@@ -194,6 +200,22 @@ proc take*(
         maxRetryAfterMs
     return (false, 0, waitMs)
 
+proc take*(
+  limiter: RateLimiter,
+  key: string,
+  now: int64
+): tuple[allowed: bool, remaining: int, retryAfterMs: int] {.raises: [], gcsafe.} =
+  takeImpl(limiter, key, useMonoClock = false, explicitNow = now)
+
+proc take*(
+  limiter: RateLimiter,
+  key: string
+): tuple[allowed: bool, remaining: int, retryAfterMs: int] {.raises: [], gcsafe.} =
+  if limiter.config.clock != nil:
+    takeImpl(limiter, key, useMonoClock = false, explicitNow = limiter.config.clock())
+  else:
+    takeImpl(limiter, key, useMonoClock = true, explicitNow = 0'i64)
+
 proc middleware*(limiter: RateLimiter): Middleware {.raises: [], gcsafe.} =
   ## A middleware that answers `429 Too Many Requests` with `Retry-After` when
   ## the caller's bucket is empty, and otherwise adds `X-RateLimit-Limit` and
@@ -207,8 +229,9 @@ proc middleware*(limiter: RateLimiter): Middleware {.raises: [], gcsafe.} =
     let key =
       if cfg.keyExtractor != nil: cfg.keyExtractor(request)
       else: normalizePeerKey(request.clientIp())
-    let now = if cfg.clock != nil: cfg.clock() else: getMonoTime().ticks
-    let decision = limiter.take(key, now)
+    let decision =
+      if cfg.clock != nil: limiter.take(key, cfg.clock())
+      else: limiter.take(key)
     var headers: HttpHeaders
     headers["X-RateLimit-Limit"] = $limit
     headers["X-RateLimit-Remaining"] = $decision.remaining

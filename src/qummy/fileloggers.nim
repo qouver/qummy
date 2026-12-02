@@ -32,18 +32,21 @@ type
   FileLogger* = ptr FileLoggerObj
     ## FileLogger is a thread-safe log writer that appends lines to a file.
 
+proc reportWriteErrorMsg(e: ref Exception) {.raises: [], gcsafe.} =
+  try:
+    stderr.writeLine(
+      "Qummy: FileLogger write failed (" & $e.name & ": " & e.msg &
+      "); further write errors are not reported"
+    )
+  except Exception:
+    discard # stderr itself is gone; there is nowhere left to report to
+
 proc reportWriteError(
   logger: FileLogger,
   e: ref Exception
 ) {.raises: [], gcsafe.} =
   if not logger.writeErrorReported.exchange(true):
-    try:
-      stderr.writeLine(
-        "Qummy: FileLogger write failed (" & $e.name & ": " & e.msg &
-        "); further write errors are not reported"
-      )
-    except Exception:
-      discard # stderr itself is gone; there is nowhere left to report to
+    reportWriteErrorMsg(e)
 
 proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
   ## Escapes one string for an RFC 8259 object. A byte that is not valid UTF-8
@@ -126,6 +129,8 @@ proc formatLine(logger: FileLogger, level: LogLevel, message: string): string =
 proc droppedLines*(logger: FileLogger): int {.raises: [], gcsafe.} =
   ## Number of non-error log lines dropped because the queue reached
   ## `maxQueuedLines`.
+  if logger == nil:
+    return 0
   logger.droppedLines.load(moRelaxed)
 
 proc log*(
@@ -136,6 +141,8 @@ proc log*(
   ## Adds a log entry to the queue. Log entries are taken from the queue
   ## and written to the file by an internal thread.
   ## Error logs skip the queue and are flushed directly by the calling thread.
+  if logger == nil:
+    return
   var lineLen = 1
   for arg in args:
     lineLen += arg.len
@@ -144,35 +151,45 @@ proc log*(
     message.add(arg)
   var line = logger.formatLine(level, message)
   if level == ErrorLevel:
-    try:
-      withLock logger.writeLock:
+    var
+      writeErr: ref Exception = nil
+      reportErr = false
+    withLock logger.writeLock:
+      if logger.file == nil:
+        return
+      try:
         write(logger.file, line)
         flushFile(logger.file)
-    except Exception as e:
-      logger.reportWriteError(e)
+      except Exception as e:
+        writeErr = e
+        reportErr = not logger.writeErrorReported.exchange(true)
+    if reportErr and writeErr != nil:
+      reportWriteErrorMsg(writeErr)
   else:
     var
-      queueWasEmpty = false
-      dropped = false
+      warnDrop = false
+      maxLines = 0
     withLock logger.queueLock:
+      if logger.destroyCalled:
+        return
       if logger.maxQueuedLines > 0 and logger.queue.len >= logger.maxQueuedLines:
-        dropped = true
+        discard logger.droppedLines.fetchAdd(1, moRelaxed) # atomic counter
+        warnDrop = not logger.dropWarningReported.exchange(true)
+        maxLines = logger.maxQueuedLines
       else:
-        queueWasEmpty = logger.queue.len == 0
+        let queueWasEmpty = logger.queue.len == 0
         logger.queue.addLast(move line)
-    if dropped:
-      discard logger.droppedLines.fetchAdd(1, moRelaxed)
-      if not logger.dropWarningReported.exchange(true):
-        try:
-          stderr.writeLine(
-            "Qummy: FileLogger queue reached maxQueuedLines (" &
-            $logger.maxQueuedLines &
-            "), dropping log lines; further drops are not reported"
-          )
-        except Exception:
-          discard # stderr itself is gone; there is nowhere left to report to
-    elif queueWasEmpty:
-      signal(logger.cond)
+        if queueWasEmpty:
+          signal(logger.cond)
+    if warnDrop:
+      try:
+        stderr.writeLine(
+          "Qummy: FileLogger queue reached maxQueuedLines (" &
+          $maxLines &
+          "), dropping log lines; further drops are not reported"
+        )
+      except Exception:
+        discard # stderr itself is gone; there is nowhere left to report to
 
 proc debug*(
   logger: FileLogger,
@@ -197,13 +214,18 @@ proc error*(
   ## Error logs skip the queue and are flushed directly by the calling thread.
   logger.log(ErrorLevel, args)
 
-proc destroy(logger: FileLogger) =
+proc destroy(logger: FileLogger, closeFile = true) {.raises: [], gcsafe.} =
+  if logger == nil:
+    return
   if logger.threadStarted:
     withLock logger.queueLock:
       logger.destroyCalled = true
-    signal(logger.cond)
+      signal(logger.cond)
     joinThread(logger.writerThread)
-  close(logger.file)
+  withLock logger.writeLock:
+    if closeFile and logger.file != nil:
+      close(logger.file)
+    logger.file = nil
   deinitLock(logger.queueLock)
   deinitLock(logger.writeLock)
   deinitCond(logger.cond)
@@ -216,6 +238,13 @@ proc close*(logger: FileLogger) {.raises: [], gcsafe.} =
   ## Cleanly stops and deallocates the logger.
   ## Queued log lines will be written before this returns.
   logger.destroy()
+
+proc close*(logger: var FileLogger) {.raises: [], gcsafe.} =
+  ## Cleanly stops and deallocates the logger, then sets `logger = nil` so
+  ## repeated `close()` calls on the same variable are safe no-ops.
+  if logger != nil:
+    logger.destroy()
+    logger = nil
 
 proc writerProc(logger: FileLogger) {.raises: [].} =
   var
@@ -237,9 +266,10 @@ proc writerProc(logger: FileLogger) {.raises: [].} =
     if logLines.len > 0:
       try:
         withLock logger.writeLock:
-          for line in logLines:
-            write(logger.file, line)
-          flushFile(logger.file)
+          if logger.file != nil:
+            for line in logLines:
+              write(logger.file, line)
+            flushFile(logger.file)
       except Exception as e:
         logger.reportWriteError(e)
       logLines.setLen(0)
@@ -254,6 +284,8 @@ proc newFileLogger*(
 ): FileLogger {.raises: [IOError, ResourceExhaustedError].} =
   ## Creates a logger writing to an already open `file`. `format = lfJson`
   ## emits one RFC 8259 object per line instead of the plain text.
+  if file == nil:
+    raise newException(IOError, "FileLogger requires a non-nil File")
   result = cast[FileLogger](allocShared0(sizeof(FileLoggerObj)))
   result.file = file
   result.maxQueuedLines = maxQueuedLines
@@ -265,7 +297,7 @@ proc newFileLogger*(
     createThread(result.writerThread, writerProc, result)
     result.threadStarted = true
   except ResourceExhaustedError as e:
-    result.destroy()
+    result.destroy(closeFile = false)
     raise e
 
 proc newFileLogger*(
@@ -274,5 +306,12 @@ proc newFileLogger*(
   format = lfText
 ): FileLogger {.raises: [IOError, ResourceExhaustedError].} =
   ## Creates a logger appending to `filePath`.
-  newFileLogger(open(filePath, fmAppend), maxQueuedLines, format)
+  let f = open(filePath, fmAppend)
+  var ok = false
+  try:
+    result = newFileLogger(f, maxQueuedLines, format)
+    ok = true
+  finally:
+    if not ok:
+      close(f)
 

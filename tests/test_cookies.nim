@@ -40,6 +40,12 @@ block formatEmitsOnlyThePartsThatWereSet:
     "a=1; Path=/; HttpOnly; SameSite=Strict"
   doAssert formatSetCookie(newCookie("a", "1", domain = "example.test")).contains(
     "Domain=example.test")
+  # P1-14: direct Cookie(...) defaults maxAge = -1 (no accidental Max-Age=0).
+  let direct = Cookie(name: "sid", value: "abc")
+  doAssert direct.maxAge == -1
+  let directFormatted = formatSetCookie(direct)
+  doAssert directFormatted == "sid=abc; SameSite=Lax", directFormatted
+  doAssert not directFormatted.contains("Max-Age=0"), directFormatted
 
 block browserRejectedCombinationsRaise:
   raisesValueError(proc() = discard formatSetCookie(
@@ -52,6 +58,21 @@ block browserRejectedCombinationsRaise:
     newCookie("__Host-a", "1", secure = false)))
   raisesValueError(proc() = discard formatSetCookie(
     newCookie("__Secure-a", "1", secure = false)))
+  # P2-11: RFC 6265bis ASCII case-insensitive prefix enforcement.
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("__host-a", "1", secure = false)))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("__HOST-a", "1", path = "/sub", secure = true)))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("__hOsT-a", "1", domain = "example.test", secure = true)))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("__SECURE-a", "1", secure = false)))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("__secure-a", "1", secure = false)))
+  doAssert formatSetCookie(newCookie("__host-a", "1", secure = true)).startsWith(
+    "__host-a=1; Path=/")
+  doAssert formatSetCookie(newCookie("__SECURE-a", "1", secure = true)).startsWith(
+    "__SECURE-a=1; Path=/")
   # The valid forms of both prefixes are accepted.
   doAssert formatSetCookie(newCookie("__Host-a", "1", secure = true)).startsWith(
     "__Host-a=1; Path=/")
@@ -86,6 +107,11 @@ block headerInjectionIsRejected:
     newCookie("a", "1", domain = "example.test\x7f")))
   raisesValueError(proc() = discard formatSetCookie(
     newCookie("a", "1", domain = "example.test\t")))
+  # P2-11: Non-ASCII bytes (>= 0x80) in Path/Domain are rejected.
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("a", "1", path = "/caf\xC3\xA9")))
+  raisesValueError(proc() = discard formatSetCookie(
+    newCookie("a", "1", domain = "ex\x80ample.test")))
 
 block repeatedSetCookieIsSeparateLinesAndParsesBack:
   var headers: HttpHeaders
@@ -134,6 +160,13 @@ block deleteCookieExpiresImmediately:
     var bad: HttpHeaders
     bad.deleteCookie("__Host-session", path = "/sub")
   )
+  # P2-11: Case-insensitive __host- / __SECURE- auto-Secure in deleteCookie.
+  var lowerHost: HttpHeaders
+  lowerHost.deleteCookie("__host-session")
+  doAssert lowerHost["Set-Cookie"].contains("; Secure")
+  var upperSecure: HttpHeaders
+  upperSecure.deleteCookie("__SECURE-token", path = "/app")
+  doAssert upperSecure["Set-Cookie"].contains("; Secure")
 
 const port = Port(8143)
 
@@ -169,6 +202,14 @@ proc clientProc() {.thread.} =
     let raw = exchange(port,
       "GET /all HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "Cookie: a=1; b=2; c=3\r\n\r\n")
+    doAssert bodyOf(raw) == "a=1,b=2,c=3", raw
+
+  # P1-14: Multiple Cookie header lines are all parsed with first-wins dedup.
+  block multipleCookieHeadersAreAllParsed:
+    let raw = exchange(port,
+      "GET /all HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "Cookie: a=1; b=2\r\n" &
+      "cookie: b=override; c=3\r\n\r\n")
     doAssert bodyOf(raw) == "a=1,b=2,c=3", raw
 
   block setCookieReachesTheWireAsTwoLines:

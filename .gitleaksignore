@@ -6,5 +6,8 @@ tests/test_duplicate_respond.nim:generic-api-key:282
 tests/test_duplicate_respond.nim:generic-api-key:299
 tests/test_overlappingrecv.nim:generic-api-key:327
 tests/test_unresponded_handler.nim:generic-api-key:81
+tests/test_http_hardening.nim:generic-api-key:152
 tests/test_unix_socket.nim:generic-api-key:139
 tests/test_trusted_proxy.nim:generic-api-key:129
+tests/test_trusted_proxy.nim:generic-api-key:145
+tests/test_trusted_proxy.nim:generic-api-key:153

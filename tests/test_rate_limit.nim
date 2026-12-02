@@ -1,7 +1,7 @@
 ## SEC-3: the O(1) LRU rate limiter. An injected clock makes every case exact:
 ## no test here sleeps, so a burst/refill assertion cannot flake.
 
-import qummy, qummy/ratelimit, qummy/routers, ./raw_tcp
+import qummy, qummy/ratelimit {.all.}, qummy/routers, ./raw_tcp
 import std/[atomics, strutils]
 
 var nowNs {.global.}: int64
@@ -34,6 +34,69 @@ block validation:
   except QummyError:
     raised = true
   doAssert raised
+
+  for badBurst in [1_000_000_001, high(int)]:
+    var hugeBurst = defaultRateLimitConfig()
+    hugeBurst.burst = badBurst
+    raised = false
+    try:
+      discard newRateLimiter(hugeBurst)
+    except QummyError:
+      raised = true
+    doAssert raised, "burst " & $badBurst & " must be rejected"
+
+  var maxValidBurst = defaultRateLimitConfig()
+  maxValidBurst.burst = 1_000_000_000
+  let maxLimiter = newRateLimiter(maxValidBurst)
+  maxLimiter.destroy()
+
+block clockRewindNeverMintsTokens:
+  var config = defaultRateLimitConfig()
+  config.requestsPerSecond = 10.0
+  config.burst = 2
+  config.clock = fakeClock
+  let limiter = newRateLimiter(config)
+  defer: limiter.destroy()
+
+  let t1 = 1_000_000_000'i64
+  let tBack = 500_000_000'i64
+  doAssert limiter.take("rewind", t1).allowed
+  doAssert limiter.take("rewind", t1).allowed
+  doAssert not limiter.take("rewind", t1).allowed
+  # Out-of-order earlier timestamp must not rewind lastRefill.
+  doAssert not limiter.take("rewind", tBack).allowed
+  doAssert not limiter.take("rewind", t1).allowed
+  # Advancing 100ms past t1 grants exactly one token (10/s).
+  doAssert limiter.take("rewind", t1 + 100_000_000'i64).allowed
+  doAssert not limiter.take("rewind", t1 + 100_000_000'i64).allowed
+
+  # Extreme signed timestamp jump must not overflow or raise RangeDefect.
+  doAssert limiter.take("span", low(int64)).allowed
+  doAssert limiter.take("span", high(int64)).allowed
+
+  # Two-arg take() with injected clock and with nil default monotonic clock.
+  nowNs = t1 + 200_000_000'i64
+  doAssert limiter.take("rewind").allowed
+  var monoCfg = defaultRateLimitConfig()
+  monoCfg.burst = 1
+  monoCfg.requestsPerSecond = 0.001
+  let monoLimiter = newRateLimiter(monoCfg)
+  defer: monoLimiter.destroy()
+  doAssert monoLimiter.take("mono-key").allowed
+  doAssert not monoLimiter.take("mono-key").allowed
+
+block seededShardDistributionVariesAcrossInstances:
+  let a = newRateLimiter(defaultRateLimitConfig())
+  let b = newRateLimiter(defaultRateLimitConfig())
+  defer:
+    a.destroy()
+    b.destroy()
+  var diffCount = 0
+  for i in 0 ..< 64:
+    let k = normalizePeerKey("2001:db8:abcd:" & toHex(i, 4) & "::1")
+    if a.shardOf(k) != b.shardOf(k):
+      inc diffCount
+  doAssert diffCount > 0, "two rate limiter instances must not share shard mapping"
 
 block burstThenRefill:
   var config = defaultRateLimitConfig()

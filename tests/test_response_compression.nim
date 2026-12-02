@@ -5,8 +5,8 @@
 ## must skip a response whose length the caller already stated, and must still
 ## add the header when the caller did not.
 
-import qummy, ./raw_tcp
-import std/nativesockets, std/os
+import qummy, ./raw_ws, zippy
+import std/nativesockets
 
 const port = Port(8126)
 
@@ -47,6 +47,13 @@ proc handler(request: Request) =
     headers["Content-Type"] = "application/br"
   of "/woff2":
     headers["Content-Type"] = "font/woff2"
+  of "/strong-etag":
+    headers["ETag"] = "\"abc123\""
+  of "/weak-etag":
+    headers["ETag"] = "W/\"abc123\""
+  of "/echo":
+    request.respond(200, headers, request.body)
+    return
   else:
     discard
   request.respond(200, headers, body)
@@ -134,7 +141,11 @@ proc requesterProc() =
       ("gzip;q=0.8, deflate;q=0.5", "gzip"),
       ("gzip;q=0.5, deflate;q=0.5", "gzip"),
       ("*", "gzip"),
-      ("gzip;q=0, *;q=1", "deflate")
+      ("gzip;q=0, *;q=1", "deflate"),
+      ("identity;q=1, gzip;q=0.5", ""),
+      ("identity, gzip;q=0.8, deflate;q=0.9", ""),
+      ("identity;q=0.5, gzip;q=0.5", "gzip"),
+      ("identity;q=0.5, deflate;q=0.8", "deflate")
     ]:
       let response = exchange(port,
         "GET /server HTTP/1.1\r\nHost: localhost\r\n" &
@@ -144,12 +155,77 @@ proc requesterProc() =
       doAssert headerOf(response, "Content-Encoding") == expectEnc,
         "Accept-Encoding: " & ae & " -> got " &
         repr(headerOf(response, "Content-Encoding")) & ", want " & repr(expectEnc)
+      # RFC 9110 12.5.5: Vary: Accept-Encoding is emitted whenever a response is
+      # compression-eligible, even when negotiated to identity (ceNone).
+      doAssert headerOf(response, "Vary") == "Accept-Encoding", repr(response)
       if expectEnc == "":
-        doAssert headerOf(response, "Vary") == "", repr(response)
         doAssert bodyOf(response) == body
+      elif expectEnc == "deflate":
+        # P1-09: Content-Encoding: deflate must be RFC 1950 zlib (dfZlib).
+        doAssert uncompress(bodyOf(response), dfZlib) == body
       else:
-        doAssert headerOf(response, "Vary") == "Accept-Encoding", repr(response)
-    echo "  q-values and wildcard negotiation: PASS"
+        doAssert uncompress(bodyOf(response), dfGzip) == body
+    echo "  q-values, identity, zlib deflate and wildcard negotiation: PASS"
+
+  block:
+    # P2-08: strong ETag skips automatic compression; weak ETag still compresses.
+    let rStrong = exchange(port,
+      "GET /strong-etag HTTP/1.1\r\nHost: localhost\r\n" &
+        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+    )
+    doAssert rStrong.startsWith("HTTP/1.1 200"), repr(rStrong)
+    doAssert headerOf(rStrong, "Content-Encoding") == "", repr(rStrong)
+    doAssert headerOf(rStrong, "Vary") == "", repr(rStrong)
+    doAssert bodyOf(rStrong) == body
+
+    let rWeak = exchange(port,
+      "GET /weak-etag HTTP/1.1\r\nHost: localhost\r\n" &
+        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+    )
+    doAssert rWeak.startsWith("HTTP/1.1 200"), repr(rWeak)
+    doAssert headerOf(rWeak, "Content-Encoding") == "gzip", repr(rWeak)
+    doAssert headerOf(rWeak, "Vary") == "Accept-Encoding", repr(rWeak)
+    doAssert uncompress(bodyOf(rWeak), dfGzip) == body
+    echo "  strong ETag skips compression, weak ETag compresses: PASS"
+
+  block:
+    # P2-08: Expect: 100-continue emits 100 Continue before body, unknown Expect -> 417.
+    let sock = openTcpSocket(port)
+    try:
+      sock.sendAll(
+        "POST /echo HTTP/1.1\r\nHost: localhost\r\n" &
+        "Expect: 100-continue\r\nContent-Length: 11\r\nConnection: close\r\n\r\n"
+      )
+      let interim = sock.readUntil("\r\n\r\n")
+      doAssert interim == "HTTP/1.1 100 Continue\r\n\r\n", repr(interim)
+      sock.sendAll("hello-world")
+      let finalResp = sock.recvUntilClose()
+      doAssert finalResp.startsWith("HTTP/1.1 200"), repr(finalResp)
+      doAssert bodyOf(finalResp) == "hello-world", repr(finalResp)
+    finally:
+      sock.close()
+
+    let sockChunked = openTcpSocket(port)
+    try:
+      sockChunked.sendAll(
+        "POST /echo HTTP/1.1\r\nHost: localhost\r\n" &
+        "Expect: 100-Continue\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+      )
+      let interim = sockChunked.readUntil("\r\n\r\n")
+      doAssert interim == "HTTP/1.1 100 Continue\r\n\r\n", repr(interim)
+      sockChunked.sendAll("5\r\nchunk\r\n0\r\n\r\n")
+      let finalResp = sockChunked.recvUntilClose()
+      doAssert finalResp.startsWith("HTTP/1.1 200"), repr(finalResp)
+      doAssert bodyOf(finalResp) == "chunk", repr(finalResp)
+    finally:
+      sockChunked.close()
+
+    let badExpect = exchange(port,
+      "POST /echo HTTP/1.1\r\nHost: localhost\r\n" &
+      "Expect: unknown-token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    doAssert badExpect.startsWith("HTTP/1.1 417"), repr(badExpect)
+    echo "  Expect: 100-continue and 417 Expectation Failed: PASS"
 
   block:
     # AUD-SEC-12: Vary header merging rules.

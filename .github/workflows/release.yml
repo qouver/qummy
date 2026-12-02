@@ -68,13 +68,17 @@ jobs:
         run: >
           nimble install -y
           "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
-      - name: Run the regression test under ASan
+      - name: Run the regression tests under ASan
         env:
           ASAN_OPTIONS: detect_leaks=0
         run: |
+          set -euo pipefail
           nim c -r -d:useMalloc \
             --passC:-fsanitize=address --passL:-fsanitize=address \
             tests/test_overlappingrecv.nim
+          nim c -r -d:useMalloc \
+            --passC:-fsanitize=address --passL:-fsanitize=address \
+            tests/test_multipart_stream.nim
       - name: Every overlapping shift must still abort under ASan with copyMem
         env:
           ASAN_OPTIONS: detect_leaks=0

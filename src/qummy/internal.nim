@@ -33,8 +33,10 @@ proc encodeFrameHeader*(
     copyMem(result[result.len - 2].addr, l.addr, 2)
   else:
     result.add 127.char
-    var l: uint64
-    bigEndian64(l.addr, payloadLen.unsafeAddr)
+    var
+      src = payloadLen.uint64
+      l: uint64
+    bigEndian64(l.addr, src.addr)
     result.setLen(result.len + 8)
     copyMem(result[result.len - 8].addr, l.addr, 8)
 
@@ -257,7 +259,7 @@ proc strictParseHex*(s: openArray[char]): int =
   if s.len > 1 and s[i] == '0':
     invalidHexError()
 
-  if s.len > 16:
+  if s.len > sizeof(uint) * 2:
     integerOutOfRangeError()
 
   while i < s.len:
