@@ -3,7 +3,9 @@
 ## the EventSource algorithm in the HTML standard (one `data:` line per line of
 ## the payload).
 
-import ./common, ./server_types, ./response_io, webby/httpheaders
+import ./common, ./server_types, ./response_io, std/strutils, webby/[
+  httpheaders, queryparams
+]
 
 proc respondText*(
   request: Request,
@@ -155,3 +157,225 @@ proc sendComment*(
 proc lastEventId*(request: Request): string {.raises: [], gcsafe.} =
   ## The `Last-Event-ID` a reconnecting EventSource sent, or an empty string.
   request.headers["Last-Event-ID"]
+
+proc param*(
+  request: Request,
+  name: string,
+  default = ""
+): string {.raises: [], gcsafe.} =
+  ## The router named path parameter `name` (`/@id`), or `default`.
+  request.pathParams.getOrDefault(name, default)
+
+proc query*(
+  request: Request,
+  name: string,
+  default = ""
+): string {.raises: [], gcsafe.} =
+  ## The decoded query parameter `name` (`?name=value`), or `default`.
+  request.queryParams.getOrDefault(name, default)
+
+proc tryParseInt64Strict(text: string, value: var int64): bool {.
+  raises: [], gcsafe.} =
+  ## Strict base-10 signed int64: optional leading `-`, at least one digit,
+  ## nothing else. Overflow fails instead of wrapping or raising.
+  if text.len == 0:
+    return false
+  var
+    i = 0
+    negative = false
+  if text[0] == '-':
+    negative = true
+    i = 1
+    if i == text.len:
+      return false
+  const
+    posLimit = 9_223_372_036_854_775_807'u64
+    negLimit = 9_223_372_036_854_775_808'u64
+  let limit = if negative: negLimit else: posLimit
+  var acc = 0'u64
+  while i < text.len:
+    let c = text[i]
+    if c notin '0'..'9':
+      return false
+    let d = uint64(ord(c) - ord('0'))
+    if acc > (limit - d) div 10:
+      return false
+    acc = acc * 10 + d
+    inc i
+  if negative:
+    value = if acc == negLimit: low(int64) else: -int64(acc)
+  else:
+    value = int64(acc)
+  true
+
+proc tryParamInt*(
+  request: Request,
+  name: string,
+  value: var int64
+): bool {.raises: [], gcsafe.} =
+  ## Parses the named path parameter as a strict base-10 int64. Returns false
+  ## (leaving `value` untouched) when the parameter is missing, empty, has
+  ## trailing garbage, or overflows.
+  let raw = request.pathParams.getOrDefault(name, "")
+  raw.len > 0 and tryParseInt64Strict(raw, value)
+
+proc paramInt*(
+  request: Request,
+  name: string,
+  default: int64 = 0
+): int64 {.raises: [], gcsafe.} =
+  ## The named path parameter as an int64, or `default` when it is missing
+  ## or not a strict base-10 int64.
+  var value: int64
+  if request.tryParamInt(name, value): value else: default
+
+proc tryQueryInt*(
+  request: Request,
+  name: string,
+  value: var int64
+): bool {.raises: [], gcsafe.} =
+  ## Parses the query parameter as a strict base-10 int64. Returns false
+  ## (leaving `value` untouched) when the parameter is missing, empty, has
+  ## trailing garbage, or overflows.
+  let raw = request.queryParams.getOrDefault(name, "")
+  raw.len > 0 and tryParseInt64Strict(raw, value)
+
+proc queryInt*(
+  request: Request,
+  name: string,
+  default: int64 = 0
+): int64 {.raises: [], gcsafe.} =
+  ## The query parameter as an int64, or `default` when it is missing or not
+  ## a strict base-10 int64.
+  var value: int64
+  if request.tryQueryInt(name, value): value else: default
+
+proc bearerToken*(request: Request): string {.raises: [], gcsafe.} =
+  ## The RFC 6750 bearer token from the `Authorization` header. The scheme
+  ## match is ASCII case-insensitive and OWS around the token is trimmed;
+  ## a missing header, another scheme, an empty credential, or anything
+  ## that is not exactly one `b64token` yields "".
+  const scheme = "bearer"
+  let header = request.headers["Authorization"]
+  var i = 0
+  while i < header.len and header[i] in {' ', '\t'}:
+    inc i
+  if header.len - i <= scheme.len:
+    return ""
+  if cmpIgnoreCase(header[i ..< i + scheme.len], scheme) != 0:
+    return ""
+  i += scheme.len
+  if header[i] notin {' ', '\t'}:
+    return ""
+  while i < header.len and header[i] in {' ', '\t'}:
+    inc i
+  var j = header.len
+  while j > i and header[j - 1] in {' ', '\t'}:
+    dec j
+  let token = header[i ..< j]
+  if token.len == 0:
+    return ""
+  for c in token:
+    if c notin {
+      'a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~', '+', '/', '='
+    }:
+      return ""
+  token
+
+proc respondNoContent*(
+  request: Request,
+  headers: sink HttpHeaders = emptyHttpHeaders()
+) {.raises: [], gcsafe.} =
+  ## Responds `204 No Content`: success with deliberately no body.
+  request.respond(204, headers)
+
+proc appendJsonEscaped(
+  result: var string,
+  text: string
+) {.raises: [], gcsafe.} =
+  ## RFC 8259 string escaping. A byte sequence that is not valid UTF-8
+  ## becomes U+FFFD, so a problem document built from client input is always
+  ## well-formed JSON.
+  const hex = "0123456789abcdef"
+  var i = 0
+  while i < text.len:
+    let b = text[i].uint8
+    if b == uint8('"'):
+      result.add "\\\""
+    elif b == uint8('\\'):
+      result.add "\\\\"
+    elif b == 0x08:
+      result.add "\\b"
+    elif b == 0x09:
+      result.add "\\t"
+    elif b == 0x0A:
+      result.add "\\n"
+    elif b == 0x0C:
+      result.add "\\f"
+    elif b == 0x0D:
+      result.add "\\r"
+    elif b < 0x20:
+      result.add "\\u00"
+      result.add hex[b shr 4]
+      result.add hex[b and 0x0F]
+    elif b < 0x80:
+      result.add text[i]
+    else:
+      let need =
+        if b >= 0xC2'u8 and b <= 0xDF'u8: 1
+        elif b >= 0xE0'u8 and b <= 0xEF'u8: 2
+        elif b >= 0xF0'u8 and b <= 0xF4'u8: 3
+        else: 0
+      var valid = need > 0 and i + need < text.len
+      if valid:
+        for k in 1 .. need:
+          if (text[i + k].uint8 and 0xC0'u8) != 0x80'u8:
+            valid = false
+            break
+      if valid:
+        # RFC 3629: reject overlong forms, surrogates, and > U+10FFFF.
+        let b1 = text[i + 1].uint8
+        if (b == 0xE0'u8 and b1 < 0xA0'u8) or
+          (b == 0xED'u8 and b1 > 0x9F'u8) or
+          (b == 0xF0'u8 and b1 < 0x90'u8) or
+          (b == 0xF4'u8 and b1 > 0x8F'u8):
+          valid = false
+      if valid:
+        result.add text[i .. i + need]
+        i += need
+      else:
+        result.add "\xEF\xBF\xBD"
+    inc i
+
+proc respondProblem*(
+  request: Request,
+  statusCode: int,
+  title: string,
+  detail = "",
+  problemType = "about:blank",
+  instance = "",
+  headers: sink HttpHeaders = emptyHttpHeaders()
+) {.raises: [], gcsafe.} =
+  ## Responds with an RFC 9457 `application/problem+json` document. Empty
+  ## optional members (`detail`, `instance`) are omitted; every string is
+  ## RFC 8259-escaped with invalid UTF-8 replaced by U+FFFD.
+  var body = newStringOfCap(
+    problemType.len + title.len + detail.len + instance.len + 64
+  )
+  body.add "{\"type\":\""
+  body.appendJsonEscaped(problemType)
+  body.add "\",\"title\":\""
+  body.appendJsonEscaped(title)
+  body.add "\",\"status\":"
+  body.add $statusCode
+  if detail.len > 0:
+    body.add ",\"detail\":\""
+    body.appendJsonEscaped(detail)
+    body.add '"'
+  if instance.len > 0:
+    body.add ",\"instance\":\""
+    body.appendJsonEscaped(instance)
+    body.add '"'
+  body.add '}'
+  headers["Content-Type"] = "application/problem+json"
+  request.respond(statusCode, headers, body)

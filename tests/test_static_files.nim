@@ -1,6 +1,6 @@
 ## Regression tests for `static_files.nim` (0.9.1 security & reliability fixes).
 
-import qummy, qummy/static_files {.all.}, ./raw_tcp
+import qummy, qummy/static_files {.all.}, qummy/static_encoding {.all.}, ./raw_tcp
 import std/[os, strutils]
 when defined(posix):
   import std/posix
@@ -8,6 +8,7 @@ when defined(posix):
 const
   portDefault = Port(8171)
   portDotfiles = Port(8172)
+  portPrecompressed = Port(8173)
   testDir = "/tmp/qummy_static_files_test"
 
 proc setupFixture() =
@@ -15,11 +16,21 @@ proc setupFixture() =
     removeDir(testDir)
   createDir(testDir / "private")
   createDir(testDir / ".hidden")
+  createDir(testDir / "sub")
   writeFile(testDir / "hello.txt", "hello world")
   writeFile(testDir / "private" / "secret.txt", "TOP-SECRET")
   writeFile(testDir / "a%20b.txt", "literal percent twenty")
   writeFile(testDir / ".env", "DOTFILE-SECRET=1")
   writeFile(testDir / ".hidden" / "data.txt", "HIDDEN-DIR-SECRET")
+  writeFile(testDir / "app.js", "console.log('identity')")
+  writeFile(testDir / "app.js.br", "BR-APP-JS")
+  writeFile(testDir / "app.js.gz", "GZ-APP-JS")
+  writeFile(testDir / "only-gz.txt", "only-gz identity")
+  writeFile(testDir / "only-gz.txt.gz", "GZ-ONLY")
+  writeFile(testDir / "escape.txt", "escape identity")
+  writeFile(testDir / "dotlink.txt", "dotlink identity")
+  writeFile(testDir / "sub" / "index.html", "<h1>identity index</h1>")
+  writeFile(testDir / "sub" / "index.html.br", "BR-INDEX")
   when defined(posix):
     discard symlink(".env".cstring, (testDir / "public.txt").cstring)
     discard symlink(
@@ -29,6 +40,19 @@ proc setupFixture() =
     discard symlink("../../etc/hosts".cstring, (testDir / "rel-escape").cstring)
     discard symlink("loop-b".cstring, (testDir / "loop-a").cstring)
     discard symlink("loop-a".cstring, (testDir / "loop-b").cstring)
+    # Sidecar symlinks: escaping the root or pointing at a dotfile must never
+    # be served; the request falls back to the identity file.
+    discard symlink("/etc/hosts".cstring, (testDir / "escape.txt.br").cstring)
+    discard symlink(".env".cstring, (testDir / "dotlink.txt.br").cstring)
+
+proc headerValue(resp, name: string): string =
+  let headEnd = resp.find("\r\n\r\n")
+  let head = if headEnd >= 0: resp[0 ..< headEnd] else: resp
+  let prefix = name.toLowerAscii() & ":"
+  for line in head.split("\r\n"):
+    if line.toLowerAscii().startsWith(prefix):
+      return line[prefix.len .. ^1].strip()
+  ""
 
 proc countOpenFds(): int =
   let dir = if dirExists("/proc/self/fd"): "/proc/self/fd" else: "/dev/fd"
@@ -68,6 +92,151 @@ block parseHttpDateEdgeCases:
     doAssert parseHttpDate(bad) == -1'i64, "expected -1 for " & repr(bad)
 
 setupFixture()
+
+block negotiateEncodingsUnit:
+  template ranked(header: string): array[2, string] =
+    negotiateEncodings(header, allowBrotli = true, allowGzip = true)
+
+  doAssert ranked("br, gzip") == ["br", "gzip"]
+  doAssert ranked("gzip, br") == ["br", "gzip"] # tie broken for br
+  doAssert ranked("BR, GZip") == ["br", "gzip"] # case-insensitive codings
+  doAssert ranked("br;q=0, gzip;q=1") == ["gzip", ""]
+  doAssert ranked("br;q=0.000, gzip") == ["gzip", ""]
+  doAssert ranked("br;q=0.5, gzip;q=0.5") == ["br", "gzip"]
+  doAssert ranked("gzip;q=0.8, br;q=0.5") == ["gzip", "br"]
+  doAssert ranked("br;q=1.000, gzip;q=0.999") == ["br", "gzip"]
+  doAssert ranked("*") == ["br", "gzip"]
+  doAssert ranked("*;q=0") == ["", ""]
+  doAssert ranked("gzip, *;q=0.1") == ["gzip", "br"]
+  doAssert ranked("br;q=0, *") == ["gzip", ""]
+  doAssert ranked("identity") == ["", ""]
+  doAssert ranked("") == ["", ""]
+  doAssert ranked("gzip;q=0") == ["", ""]
+  doAssert ranked("x-gzip") == ["gzip", ""]
+  doAssert ranked("br;q=bogus, gzip") == ["gzip", ""] # malformed q excludes
+  doAssert ranked("br;q=1.5, gzip") == ["gzip", ""]
+  doAssert ranked("br;q=2, gzip;q=0.1") == ["gzip", ""]
+  doAssert ranked("br; q=0.7 , gzip ; q=0.9") == ["gzip", "br"]
+  doAssert negotiateEncodings("br, gzip", true, false) == ["br", ""]
+  doAssert negotiateEncodings("br, gzip", false, true) == ["gzip", ""]
+  doAssert negotiateEncodings("br, gzip", false, false) == ["", ""]
+
+var preCfg = defaultStaticDirConfig()
+preCfg.precompressedBrotli = true
+preCfg.precompressedGzip = true
+let serverPrecompressed = newServer(staticDirHandler(testDir, "/static", preCfg))
+
+proc clientPrecompressedProc() {.thread.} =
+  serverPrecompressed.waitUntilReady()
+
+  block brotliPreferredAndHeaders:
+    let raw = exchange(portPrecompressed,
+      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br, gzip\r\nConnection: close\r\n\r\n")
+    doAssert raw.startsWith("HTTP/1.1 200"), raw
+    doAssert headerValue(raw, "Content-Encoding") == "br", raw
+    doAssert headerValue(raw, "Vary") == "Accept-Encoding", raw
+    doAssert headerValue(raw, "Content-Type") ==
+      "text/javascript; charset=utf-8", raw
+    doAssert bodyOf(raw) == "BR-APP-JS", raw
+    let etag = headerValue(raw, "ETag")
+    doAssert etag.startsWith("W/\"") and etag.endsWith("-br\""), etag
+
+    # The identity and br validators never collide, and 304 works per coding.
+    let identity = exchange(portPrecompressed,
+      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    let identityEtag = headerValue(identity, "ETag")
+    doAssert identityEtag.len > 0 and identityEtag != etag, identity
+    doAssert headerValue(identity, "Vary") == "Accept-Encoding", identity
+    let notModified = exchange(portPrecompressed,
+      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br\r\nIf-None-Match: " & etag &
+      "\r\nConnection: close\r\n\r\n")
+    doAssert notModified.startsWith("HTTP/1.1 304"), notModified
+    let identityMiss = exchange(portPrecompressed,
+      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+      "If-None-Match: " & etag & "\r\nConnection: close\r\n\r\n")
+    doAssert identityMiss.startsWith("HTTP/1.1 200"), identityMiss
+
+  block gzipWhenBrotliRefusedOrAbsent:
+    let q0 = exchange(portPrecompressed,
+      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br;q=0, gzip;q=1\r\nConnection: close\r\n\r\n")
+    doAssert headerValue(q0, "Content-Encoding") == "gzip", q0
+    doAssert bodyOf(q0) == "GZ-APP-JS", q0
+    # br accepted but the .br sidecar is missing: fall to the .gz sidecar.
+    let fallback = exchange(portPrecompressed,
+      "GET /static/only-gz.txt HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br, gzip\r\nConnection: close\r\n\r\n")
+    doAssert headerValue(fallback, "Content-Encoding") == "gzip", fallback
+    doAssert bodyOf(fallback) == "GZ-ONLY", fallback
+    doAssert headerValue(fallback, "Content-Type") ==
+      "text/plain; charset=utf-8", fallback
+
+  block identityAndMissingSidecarFallback:
+    let identity = exchange(portPrecompressed,
+      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: identity\r\nConnection: close\r\n\r\n")
+    doAssert headerValue(identity, "Content-Encoding") == "", identity
+    doAssert bodyOf(identity) == "console.log('identity')", identity
+    doAssert headerValue(identity, "Vary") == "Accept-Encoding", identity
+
+    let noHeader = exchange(portPrecompressed,
+      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    doAssert bodyOf(noHeader) == "console.log('identity')", noHeader
+
+    let noSidecar = exchange(portPrecompressed,
+      "GET /static/hello.txt HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br, gzip\r\nConnection: close\r\n\r\n")
+    doAssert noSidecar.startsWith("HTTP/1.1 200"), noSidecar
+    doAssert headerValue(noSidecar, "Content-Encoding") == "", noSidecar
+    doAssert headerValue(noSidecar, "Vary") == "Accept-Encoding", noSidecar
+    doAssert bodyOf(noSidecar) == "hello world", noSidecar
+
+  block rangeAlwaysServedFromIdentity:
+    let raw = exchange(portPrecompressed,
+      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br, gzip\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n")
+    doAssert raw.startsWith("HTTP/1.1 206"), raw
+    doAssert headerValue(raw, "Content-Encoding") == "", raw
+    doAssert headerValue(raw, "Vary") == "Accept-Encoding", raw
+    doAssert bodyOf(raw) == "cons", raw
+
+  block indexFileSidecar:
+    let raw = exchange(portPrecompressed,
+      "GET /static/sub/ HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
+    doAssert raw.startsWith("HTTP/1.1 200"), raw
+    doAssert headerValue(raw, "Content-Encoding") == "br", raw
+    doAssert bodyOf(raw) == "BR-INDEX", raw
+
+  block sidecarSymlinksNeverEscapeContainment:
+    for path in ["/static/escape.txt", "/static/dotlink.txt"]:
+      let raw = exchange(portPrecompressed,
+        "GET " & path & " HTTP/1.1\r\nHost: localhost\r\n" &
+        "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
+      doAssert raw.startsWith("HTTP/1.1 200"), path & " -> " & raw
+      doAssert headerValue(raw, "Content-Encoding") == "", path & " -> " & raw
+      doAssert not raw.contains("DOTFILE-SECRET"), path
+      doAssert not raw.contains("root:"), path # /etc/hosts has no root: but be safe
+      doAssert bodyOf(raw).endsWith("identity"), path & " -> " & raw
+
+  block headOnSidecar:
+    let raw = exchange(portPrecompressed,
+      "HEAD /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
+    doAssert raw.startsWith("HTTP/1.1 200"), raw
+    doAssert headerValue(raw, "Content-Encoding") == "br", raw
+    doAssert headerValue(raw, "Content-Length") == $len("BR-APP-JS"), raw
+    doAssert bodyOf(raw) == "", raw
+
+  echo "  precompressed sidecars: ok"
+  serverPrecompressed.close()
+
+var precompressedThread: Thread[void]
+createThread(precompressedThread, clientPrecompressedProc)
+serverPrecompressed.serve(portPrecompressed)
+joinThread(precompressedThread)
 
 let serverDefault = newServer(staticDirHandler(testDir, "/static"))
 
@@ -120,6 +289,15 @@ proc clientDefaultProc() {.thread.} =
       doAssert raw.startsWith("HTTP/1.1 404"), blocked & " -> " & raw
       doAssert not raw.contains("DOTFILE-SECRET"), blocked
       doAssert not raw.contains("HIDDEN-DIR-SECRET"), blocked
+
+  block noVaryWhenPrecompressionDisabled:
+    let raw = exchange(portDefault,
+      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br, gzip\r\nConnection: close\r\n\r\n")
+    doAssert raw.startsWith("HTTP/1.1 200"), raw
+    doAssert headerValue(raw, "Vary") == "", raw
+    doAssert headerValue(raw, "Content-Encoding") == "", raw
+    doAssert bodyOf(raw) == "console.log('identity')", raw
 
   serverDefault.close()
 
