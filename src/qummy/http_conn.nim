@@ -46,8 +46,8 @@ proc parseRequests*(
   ## requests are answered in the same pass.
   let server = reactor.server
   if dataEntry.httpRejected:
-    # The 400 is queued; anything else this client sends is dropped until the
-    # response is sent and the connection is closed.
+    # The rejection response is queued; anything else this client sends is
+    # dropped until the response is sent and the connection is closed.
     dataEntry.bytesReceived = 0
     return prWaitForData
 
@@ -353,8 +353,9 @@ proc parseRequests*(
       return prRejected
 
     if dataEntry.requestState.contentLength > server.maxBodyLen:
-      server.log(DebugLevel, "Dropped connection, body too long")
-      return prClose
+      server.log(DebugLevel, "Rejected connection, body too long")
+      discard reactor.rejectHttp(clientSocket, dataEntry, 413)
+      return prRejected
 
     # Remove the headers from the receive buffer
     # We do this so we can hopefully just move the receive buffer at the end
@@ -512,8 +513,9 @@ proc parseRequests*(
 
       if dataEntry.requestState.contentLength > server.maxBodyLen or
         chunkLen > server.maxBodyLen - dataEntry.requestState.contentLength:
-        server.log(DebugLevel, "Dropped connection, body too long")
-        return prClose # Body is too large, close the connection
+        server.log(DebugLevel, "Rejected connection, body too long")
+        discard reactor.rejectHttp(clientSocket, dataEntry, 413)
+        return prRejected
 
       let chunkStart = chunkLenEnd + 2
       if chunkLen == 0: # A chunk of len 0 marks the end of the request body
@@ -566,8 +568,9 @@ proc parseRequests*(
       dataEntry.bytesReceived = bytesRemaining
   else:
     if dataEntry.requestState.contentLength > server.maxBodyLen:
-      server.log(DebugLevel, "Dropped connection, body too long")
-      return prClose # Body is too large, close the connection
+      server.log(DebugLevel, "Rejected connection, body too long")
+      discard reactor.rejectHttp(clientSocket, dataEntry, 413)
+      return prRejected
 
     if dataEntry.bytesReceived < dataEntry.requestState.contentLength:
       return prWaitForData # Need to receive more bytes

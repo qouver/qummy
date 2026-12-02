@@ -727,9 +727,10 @@ proc rejectHttp*(
 ): bool {.raises: [], gcsafe.} =
   ## Answers with statusCode and a `Connection: close`, for a request that is
   ## rejected before or instead of reaching a handler: a request the parser
-  ## refuses (400) and a transfer the server has no room for (503). Further
-  ## bytes on the connection are discarded. Returns false: the connection is
-  ## closed by the select loop once the response has been sent.
+  ## refuses (400), a body over `maxBodyLen` (413) and a transfer the server
+  ## has no room for (503). Further bytes on the connection are discarded.
+  ## Returns false: the connection is closed by the select loop once the
+  ## response has been sent.
   var headers: HttpHeaders
   headers["Content-Length"] = "0"
   headers["Connection"] = "close"

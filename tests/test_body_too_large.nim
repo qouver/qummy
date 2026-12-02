@@ -1,0 +1,58 @@
+## A request body over `maxBodyLen` is answered with 413, not a silent close,
+## so a client can tell "body too large" apart from a network failure.
+
+import qummy, ./raw_tcp
+import std/strutils
+
+const
+  port = Port(8175)
+  bodyLimit = 64
+
+proc handler(request: Request) =
+  request.respond(200, body = "ok")
+
+let server = newServer(
+  handler,
+  config = serverConfig(maxBodyLen = bodyLimit)
+)
+
+proc clientProc() {.thread.} =
+  server.waitUntilReady()
+
+  block contentLengthOverLimit:
+    let response = exchange(
+      port,
+      "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: " &
+        $(bodyLimit + 1) & "\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 413"),
+      "oversized Content-Length must get 413, got: " & response
+
+  block chunkedBodyOverLimit:
+    # One chunk that fits, then one that would grow the body past the limit.
+    let response = exchange(
+      port,
+      "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n" &
+        "20\r\n" & repeat('a', 32) & "\r\n" &
+        "21\r\n" & repeat('b', 33) & "\r\n" &
+        "0\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 413"),
+      "oversized chunked body must get 413, got: " & response
+
+  block bodyAtLimitIsAccepted:
+    let response = exchange(
+      port,
+      "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: " & $bodyLimit &
+        "\r\nConnection: close\r\n\r\n" & repeat('a', bodyLimit)
+    )
+    doAssert response.startsWith("HTTP/1.1 200"),
+      "body at the limit must be accepted, got: " & response
+
+  echo "test_body_too_large: PASS"
+  server.close()
+
+var clientThread: Thread[void]
+createThread(clientThread, clientProc)
+server.serve(port)
+joinThread(clientThread)
