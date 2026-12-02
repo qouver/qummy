@@ -104,6 +104,18 @@ block: # Public types, constructors, config validation, and server metrics
 
   server.close()
 
+block: # 0.10.0 facade additions: drain-aware health/readiness probes
+  let alwaysReady: ReadinessCheck = proc(): bool {.gcsafe.} = true
+  let
+    live: RequestHandler = healthHandler()
+    checks: array[1, ReadinessCheck] = [alwaysReady]
+    ready: RequestHandler = readinessHandler(nil, checks)
+    readyDefault: RequestHandler = readinessHandler(nil)
+  doAssert live != nil
+  doAssert ready != nil
+  doAssert readyDefault != nil
+  doAssert isDraining(nil) # fail closed: a nil server reports draining
+
 block: # Internal runtime types and helpers must NOT leak through `import qummy`
   doAssert not compiles(block:
     var x: Reactor
