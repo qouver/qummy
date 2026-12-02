@@ -236,9 +236,15 @@ proc writeQueuedNow*(
         # afterSend re-armed Read for a connection that has nothing left.
         return false
       continue
+    let
+      head = addr dataEntry.outgoingBuffers.peekFirst()
+      wasFileStep = head.hasFile and
+        head.bytesSent == head.buffer1.len + head.buffer2.len
     case reactor.trySendHead(clientSocket, dataEntry)
     of srSent:
-      discard
+      if wasFileStep and head.fileRemaining > 0:
+        # PERF-3 fairness: cap each pass to one 512 KiB file step.
+        break
     of srWouldBlock:
       break
     of srError:
@@ -427,7 +433,7 @@ proc sweepTimeouts*(
     if dataEntry.outgoingBuffers.len > 0:
       let head = addr dataEntry.outgoingBuffers.peekFirst()
       if head.hasFile and head.fileDeadlineAt > 0 and
-        epochTime() >= head.fileDeadlineAt:
+        now >= head.fileDeadlineAt:
         # PERF-3: a trickling reader cannot pin the file descriptor past the
         # transfer deadline. writeTimeout alone does not cover it because it
         # measures progress, and a byte every 29 seconds is progress.
@@ -497,8 +503,7 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
   # as `crDraining`; `destroy()` aggregates all reactors once they exit.
   reactor.preDrainCloseReasons = reactor.closeReasons
   reactor.preDrainCaptured = true
-  if reactor.socket != osInvalidSocket and reactor.socket.int != 0 and
-    not reactor.listenerClosed:
+  if reactor.socket != osInvalidSocket and not reactor.listenerClosed:
     try:
       reactor.selector.unregister(reactor.socket)
     except Exception:
@@ -722,14 +727,11 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           clientSocket = encodedFrame.clientSocket
           clientId = encodedFrame.clientId
           isCloseFrame = encodedFrame.isCloseFrame
-        if clientSocket in needClosing:
-          reactor.forgetQueuedBytes(encodedFrame)
-          continue
-        if clientSocket in reactor.selector:
-          let clientDataEntry =
-            reactor.selector.getData(clientSocket)
+        var matched = false
+        if clientSocket notin needClosing and clientSocket in reactor.selector:
+          let clientDataEntry = reactor.selector.getData(clientSocket)
           if clientId == clientDataEntry.clientId:
-            # Have we sent the upgrade response yet?
+            matched = true
             if clientDataEntry.upgradedToWebSocket:
               if clientDataEntry.closeFrameQueuedAt > 0:
                 server.log(DebugLevel, "Dropped message after WebSocket close")
@@ -743,14 +745,10 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
                 if reactor.writeQueuedNow(clientSocket, clientDataEntry):
                   needClosing.incl(clientSocket)
             else:
-              # If we haven't, queue this to wait for the upgrade response
               clientDataEntry.sendsWaitingForUpgrade.add(move encodedFrame)
-          else:
-            # Was this file descriptor reused for a different client?
+        if not matched:
+          if clientSocket notin needClosing:
             server.log(DebugLevel, "Dropped message to disconnected client")
-            reactor.forgetQueuedBytes(encodedFrame)
-        else:
-          server.log(DebugLevel, "Dropped message to disconnected client")
           reactor.forgetQueuedBytes(encodedFrame)
 
     if shutdownTriggered:
@@ -764,8 +762,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
     for i in 0 ..< readyCount:
       let readyKey = readyKeys[i]
 
-      if reactor.socket != osInvalidSocket and reactor.socket.int != 0 and
-        readyKey.fd == reactor.socket.int:
+      if reactor.socket != osInvalidSocket and readyKey.fd == reactor.socket.int:
         if reactor.listenerClosed or
           server.lifecycleState.load(moAcquire) != ssServing.uint8:
           # A drain that began in this same pass already closed and
@@ -937,7 +934,11 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
             dataEntry.bytesReceived += bytesReceived
             dataEntry.lastActivityAt = passNow
             receivedFrom.add(readyKey.fd.SocketHandle)
-          elif bytesReceived == 0 and not dataEntry.upgradedToWebSocket:
+          elif bytesReceived == 0:
+            if dataEntry.upgradedToWebSocket:
+              dataEntry.markClose(crRecvEof)
+              needClosing.incl(readyKey.fd.SocketHandle)
+              continue
             dataEntry.readClosed = true
             reactor.releaseRecvBuf(dataEntry)
             if dataEntry.requestCounter == 0 and
@@ -958,11 +959,20 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
               needClosing.incl(readyKey.fd.SocketHandle)
             continue
           else:
-            dataEntry.markClose(crRecvError)
-            when defined(posix):
-              inc reactor.recvErrorErrnos.mgetOrPut(osLastError().cint, 0)
-            needClosing.incl(readyKey.fd.SocketHandle)
-            continue
+            let err = osLastError()
+            let transient =
+              when defined(windows): err.cint == WSAEWOULDBLOCK
+              elif defined(posix):
+                err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR
+              else: false
+            if transient:
+              reactor.releaseRecvBuf(dataEntry)
+            else:
+              dataEntry.markClose(crRecvError)
+              when defined(posix):
+                inc reactor.recvErrorErrnos.mgetOrPut(err.cint, 0)
+              needClosing.incl(readyKey.fd.SocketHandle)
+              continue
 
         if Write in readyKey.events and dataEntry.outgoingBuffers.len > 0:
           case reactor.trySendHead(readyKey.fd.SocketHandle, dataEntry)
@@ -1102,6 +1112,14 @@ proc reactorProc*(reactor: Reactor) {.thread, raises: [].} =
       if r != nil and hasSelectEvent(r.shutdown):
         server.trigger(r.shutdown)
 
+proc registerWakeEvent(
+  selector: Selector[DataEntry],
+  ev: SelectEvent
+) {.raises: [IOSelectorsException].} =
+  let entry = DataEntry(kind: EventEntry)
+  entry.event = ev
+  selector.registerEvent(ev, entry)
+
 proc initReactor*(
   server: Server,
   id: uint16
@@ -1120,24 +1138,13 @@ proc initReactor*(
   result.shutdown = newSelectEvent()
 
   result.selector = newSelector[DataEntry]()
-
-  let responseQueuedData = DataEntry(kind: EventEntry)
-  responseQueuedData.event = result.responseQueued
-  result.selector.registerEvent(result.responseQueued, responseQueuedData)
-
-  let sendQueuedData = DataEntry(kind: EventEntry)
-  sendQueuedData.event = result.sendQueued
-  result.selector.registerEvent(result.sendQueued, sendQueuedData)
-
-  let shutdownData = DataEntry(kind: EventEntry)
-  shutdownData.event = result.shutdown
-  result.selector.registerEvent(result.shutdown, shutdownData)
+  result.selector.registerWakeEvent(result.responseQueued)
+  result.selector.registerWakeEvent(result.sendQueued)
+  result.selector.registerWakeEvent(result.shutdown)
 
   if id > 0:
     result.incomingEvent = newSelectEvent()
-    let incomingData = DataEntry(kind: EventEntry)
-    incomingData.event = result.incomingEvent
-    result.selector.registerEvent(result.incomingEvent, incomingData)
+    result.selector.registerWakeEvent(result.incomingEvent)
 
   initLock(result.responseQueueLock)
   initLock(result.sendQueueLock)
@@ -1180,7 +1187,7 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
         r.selector.close()
       except Exception:
         discard
-    if r.socket != osInvalidSocket and r.socket.int != 0 and not r.listenerClosed:
+    if r.socket != osInvalidSocket and not r.listenerClosed:
       r.socket.close()
       r.listenerClosed = true
     for clientSocket in r.clientSockets:

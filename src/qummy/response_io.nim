@@ -2,7 +2,7 @@
 
 import common, compression, http_parse, internal, server_types,
   crunchy, std/[atomics, base64, deques, locks, monotimes, nativesockets, os,
-  sets, tables, times], webby/httpheaders
+  sets, tables], webby/httpheaders
 
 from std/strutils import cmpIgnoreCase, split, strip
 
@@ -416,7 +416,7 @@ proc respondFileFd*(
   encodedResponse.fileRemaining = fileLength
   if fileLength > 0 and request.server.fileTransferTimeout > 0:
     encodedResponse.fileDeadlineAt =
-      epochTime() + request.server.fileTransferTimeout
+      getMonoTime().ticks + int64(request.server.fileTransferTimeout * 1e9)
 
   request.responseStatus = statusCode
   request.responseState = rsResponded

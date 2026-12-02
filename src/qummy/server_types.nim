@@ -476,7 +476,7 @@ type
     fileFd*: cint ## Open file body descriptor, valid only while `hasFile`.
     fileOffset*: int64 ## Next byte of the file to send.
     fileRemaining*: int64 ## Bytes of the file still to send.
-    fileDeadlineAt*: float64 ## epochTime() deadline, 0.0 disables it.
+    fileDeadlineAt*: int64 ## Monotonic ticks deadline, 0 disables it.
 
   WebSocketUpdate* = object
     event*: WebSocketEvent
