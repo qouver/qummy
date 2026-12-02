@@ -235,6 +235,7 @@ Method, workloads and how to read the rows: [docs/benchmarks.md](docs/benchmarks
 | [MIGRATING.md](MIGRATING.md) | moving a project from Mummy to Qummy |
 | [CHANGELOG.md](CHANGELOG.md) | release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, sending a change |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | expected behavior in the project |
 | [SECURITY.md](SECURITY.md) | reporting a vulnerability, privately |
 | [NOTICE](NOTICE) | fork point, attribution, license |
 
