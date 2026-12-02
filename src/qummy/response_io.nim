@@ -482,7 +482,7 @@ proc respond*(
   # Single pass over caller-supplied response headers instead of repeated scans.
   var
     respClose, hasDate, hasContentEncoding, hasContentLength, isWsUpgrade: bool
-    skipCompressionByType: bool
+    skipCompressionByType, hasStrongEtag: bool
   for (k, v) in headers:
     if cmpIgnoreCase(k, "Connection") == 0:
       if not respClose and valueContainsToken(v, "close"):
@@ -496,6 +496,11 @@ proc respond*(
     elif cmpIgnoreCase(k, "Content-Type") == 0:
       if not skipCompressionByType and isAlreadyCompressedContentType(v):
         skipCompressionByType = true
+    elif cmpIgnoreCase(k, "ETag") == 0:
+      var s = 0
+      while s < v.len and v[s] in whitespace: inc s
+      if s < v.len and not (s + 1 < v.len and v[s] == 'W' and v[s + 1] == '/'):
+        hasStrongEtag = true
     elif cmpIgnoreCase(k, "Upgrade") == 0:
       if not isWsUpgrade and valueContainsToken(v, "websocket"):
         isWsUpgrade = true
@@ -514,17 +519,17 @@ proc respond*(
   if not hasDate and statusCode >= 200 and statusCode < 500:
     headers["Date"] = httpDate()
 
-  # Compress only when eligible and caller did not pin Content-Length/Encoding.
+  # Compress only when eligible and caller did not pin Content-Length/Encoding/strong ETag.
   if not isBodylessStatus and body.len > responseCompressionThreshold and
     not hasContentEncoding and not hasContentLength and
-    not skipCompressionByType:
+    not skipCompressionByType and not hasStrongEtag:
+    headers.ensureVaryAcceptEncoding()
     let encoding = negotiateEncoding(request.headers)
     if encoding != ceNone:
       try:
         body = compressBody(body, encoding)
         headers["Content-Encoding"] =
           if encoding == ceGzip: "gzip" else: "deflate"
-        headers.ensureVaryAcceptEncoding()
       except CatchableError as e:
         request.server.log(
           DebugLevel,

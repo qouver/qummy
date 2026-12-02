@@ -264,6 +264,7 @@ proc parseRequests*(
 
     var
       foundContentLength, foundTransferEncoding: bool
+      foundExpect, unknownExpect: bool
       hostCount: int
       hostValue: string
     for (k, v) in dataEntry.requestState.headers:
@@ -318,6 +319,10 @@ proc parseRequests*(
           dataEntry.requestState.reqClose = true
         elif valueContainsToken(v, "keep-alive"):
           dataEntry.requestState.reqKeepAlive = true
+      elif cmpIgnoreCase(k, "Expect") == 0:
+        foundExpect = true
+        if cmpIgnoreCase(v, "100-continue") != 0:
+          unknownExpect = true
 
     if foundContentLength and foundTransferEncoding:
       # Found both Transfer-Encoding and Content-Length headers
@@ -342,6 +347,15 @@ proc parseRequests*(
     if dataEntry.requestState.contentLength < 0:
       return prClose # Invalid Content-Length, close the connection
 
+    if unknownExpect:
+      server.log(DebugLevel, "Rejected connection, unsupported Expect header")
+      discard reactor.rejectHttp(clientSocket, dataEntry, 417)
+      return prRejected
+
+    if dataEntry.requestState.contentLength > server.maxBodyLen:
+      server.log(DebugLevel, "Dropped connection, body too long")
+      return prClose
+
     # Remove the headers from the receive buffer
     # We do this so we can hopefully just move the receive buffer at the end
     # instead of always copying a potentially huge body
@@ -364,6 +378,20 @@ proc parseRequests*(
     # 1) We received a Content-Length header, so we know the content length
     # 2) We received a Transfer-Encoding: chunked header
     # 3) Neither, so we assume a content length of 0
+
+    # RFC 9110 10.1.1: send 100 Continue on HTTP/1.1 when body bytes are still
+    # awaited after header validation succeeds.
+    if foundExpect and dataEntry.requestState.httpVersion == Http11 and
+      ((dataEntry.requestState.chunked and dataEntry.bytesReceived == 0) or
+        (not dataEntry.requestState.chunked and
+          dataEntry.requestState.contentLength > 0 and
+          dataEntry.bytesReceived < dataEntry.requestState.contentLength)):
+      var cont = OutgoingBuffer()
+      cont.clientSocket = clientSocket
+      cont.clientId = dataEntry.clientId
+      cont.isStreamContinuation = true
+      cont.buffer1 = "HTTP/1.1 100 Continue\r\n\r\n"
+      reactor.enqueueResponse(move cont)
 
     # Mark that headers have been parsed, must end this block
     dataEntry.requestState.headersParsed = true
