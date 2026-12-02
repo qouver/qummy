@@ -50,12 +50,31 @@ No fastify or axum numbers have been recorded on the 4-vCPU Linux container
 setup used below yet. Run `./bench/run_linux_container.sh` there and quote the
 result file it writes; do not compare rows across machines.
 
+Per-row configuration, so the table can be read as a ranking only where the
+rows match. Every row serves plain HTTP/1.1 with keep-alive on and no TLS, and
+no row pins cores; `wrk` shares the machine with the server.
+
+| Server | Runtime | Concurrency model | Keep-alive | TLS | Logging | Cores pinned |
+| --- | --- | --- | :---: | :---: | --- | :---: |
+| qummy | Nim 2.4.2 (all committed files) | IO reactor threads + worker pool (`QUMMY_WORKERS`) | ✓ | — | — | — |
+| go | Go stdlib `net/http` (1.22.2 in the Linux table below; not recorded in result files) | goroutines, `GOMAXPROCS` = all cores (4 in the Linux table) | ✓ | — | — | — |
+| node | Node stdlib `http` (version not recorded) | single-threaded event loop | ✓ | — | — | — |
+| fastify | Node + Fastify (version not recorded) | single-threaded event loop | ✓ | — | off (`logger: false`) | — |
+| axum | Rust + tokio (version not recorded) | multi-thread tokio runtime | ✓ | — | — | — |
+
 ## Workloads & Reading Rules
 
 - **`plain`** serves a 26-byte body immediately; measures receive, dispatch, and
   write overhead.
-- **`sleep10`** sleeps 10 ms per request (ceiling `10,000 req/s` at `-c100`);
-  measures scheduling fairness rather than raw speed.
+- **`sleep10`** sleeps 10 ms per request (ceiling `10,000 req/s` at `-c100`).
+  It is a regression net for scheduling fairness, with no observed finding to
+  date. Do not read its rows as converging on the ceiling: recorded medians
+  span 5,757-8,705 req/s across the nine committed result files, and Go leads
+  qummy by 7.7-16.7% in every one of them (for example
+  `bench/results/455499c69dc38f99a6126625e230f3467572e15c.md`,
+  `bench/results/3f7247cfd3487845c95616ce5f6fa9c4eb9c5453.md`). That spread is
+  structured, not scheduling noise; the "converge near 10,000 req/s" text the
+  script still writes into each result file is stale.
 - **Compare on equal footing:** only compare rows from the same hardware, Nim
   version, and `wrk` flags. A min–max spread wider than the gap between two
   servers means the difference is noise.
@@ -70,8 +89,9 @@ result file it writes; do not compare rows across machines.
 ## Linux glibc, Alpine musl, and Allocator Findings
 
 Measured in 4-vCPU arm64 Linux containers (Linux 6.8, 4 GB RAM, `wrk -t4 -c100
--d5s --latency`, single 5 s run after 1 s warmup, 26-byte body, `VmHWM` peak
-RSS):
+-d5s --latency`, single 5 s run after 1 s warmup, 26-byte body, peak RSS from
+polling `ps -o rss=` every 200 ms and keeping the maximum, the method
+`bench/run.sh` implements):
 
 - **glibc:** Ubuntu 24.04 (glibc 2.39, GCC 13.3.0), Nim 2.4.2
 - **Alpine/musl:** `nimlang/nim:2.2.6-alpine-regular` (musl 1.2.5, Nim 2.2.6),
@@ -93,6 +113,11 @@ RSS):
 | Qummy musl+`mimalloc2` (`-d:useMalloc`) `io=4 w=0 inline` | 508,161 | 94 us | 4.68 ms | 4.4 MB |
 | Qummy musl (Nim TLSF) `io=4 w=0 inline` | 571,850 | 51 us | 5.71 ms | 2.3 MB |
 | Go `net/http` (`GOMAXPROCS=4`, Go 1.22.2) | 264,775 | 285 us | 7.05 ms | 14.3 MB |
+
+No result file for this table is committed under `bench/results/`; all nine
+committed files are Apple M2/macOS runs and carry Min/Max columns this table
+lacks. Until `./bench/run_linux_container.sh` output is committed, treat these
+numbers as unverified.
 
 **Alpine/musl production takeaway:** avoid shipping multithreaded Alpine/musl
 binaries with `-d:useMalloc` on stock `mallocng` (lock contention caps scaling

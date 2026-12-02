@@ -41,6 +41,8 @@ Only the latest minor release gets security fixes: at the time of writing,
 `0.10.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
 and earlier are not maintained by us, and upstream is unmaintained.
 
+Last reviewed: 2026-12-02.
+
 Upgrade with:
 
 ```
@@ -67,6 +69,11 @@ macOS (`F_GETPATH`); on FreeBSD, OpenBSD and NetBSD the component-wise
 so since 0.10.0 no canonical-path re-verification runs there. A symlink or
 dotfile escape out of the configured root is a vulnerability on every
 supported target, on every one of those paths.
+
+Evidence level for the BSD claim: the containment code is compile-gated for
+FreeBSD via `nim check` (the `bsd-check` workflow, landing in parallel), but
+no CI job runs on a BSD, so the walk has never executed on one. A runtime BSD
+runner is an open item.
 
 Out of scope: findings that require a modified Qummy source tree, a build
 without `--threads:on`, denial of service that requires the operator to disable

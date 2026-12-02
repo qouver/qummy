@@ -24,6 +24,13 @@ nimble install qummy@0.10.0
 import qummy
 ```
 
+The `qummy.nimble` dependency floors (`zippy >= 0.10.20`, `webby >= 0.2.1`,
+`crunchy >= 0.1.11`) are minimums, not pins: a consumer build resolves the
+newest compatible release. CI tests the exact pins listed in
+[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) (zippy 0.10.20, webby 0.2.1,
+crunchy 0.1.11, plus test-only whisky 0.1.3 and jsony 1.1.6), so those are the
+versions tag 0.10.x is known to build and pass with.
+
 Needs Nim 2.2.6 or newer, `--threads:on` and `--mm:orc` (or `--mm:arc`);
 `config.nims` sets the last two for compilers older than 2.0. Dependencies
 resolve through nimble. CI tests Nim 2.2.6 and 2.4.2 on glibc, and 2.2.6 on
@@ -89,6 +96,21 @@ suite).
   is strictly opt-in for fast, non-blocking HTTP handlers executed directly on
   the IO reactor thread — **any blocking I/O, sleep, or slow compute inside an
   inline handler stalls every connection on that reactor**.
+
+### Supported platforms
+
+The selector backend is Nim's `selectors` default per OS: epoll on Linux,
+kqueue on macOS and the BSDs, `select` on Windows (no IOCP).
+
+| Platform | Selector backend | Evidence | Known deltas | Status |
+| --- | --- | --- | --- | --- |
+| Linux glibc (amd64) | epoll | `ci.yml` `test`: full suite on Nim 2.2.6 and 2.4.2, fuzzers, examples, quality gate | none known | supported |
+| Linux musl (Alpine, amd64) | epoll | `ci.yml` `musl`: `tests/test_overlappingrecv.nim` only | production target with the thinnest gate; no parser, router, WebSocket or static-file coverage on musl | supported, partial gate |
+| macOS | kqueue | `macos.yml` (non-required): style, quality gate, `test_sendfile`, `test_unix_socket` | the kqueue event loop is not exercised by the test suite, only two syscall tests run | best-effort |
+| Windows | `select` | `windows.yml` (non-required): typecheck of all modules plus ten portable suites | closing a connection with unread data sends RST, which can discard a queued response (`517a8f5`) | best-effort |
+| FreeBSD, OpenBSD, NetBSD | kqueue | `bsd-check.yml`: compile gate via `nim check --os:freebsd`, no runtime runner yet (open item) | static-file containment is a compile-time-checked claim, never executed on a BSD | compile-gated |
+| Linux arm64 | epoll | benchmarks only, on a laptop-class container | no CI job | not gated |
+| 32-bit and big-endian | n/a | none | the pinned musl image digest covers `linux/armv7` but the job runs amd64 only | out of scope |
 
 ## Hello, world
 
@@ -213,6 +235,8 @@ Method, workloads and how to read the rows: [docs/benchmarks.md](docs/benchmarks
 | [MIGRATING.md](MIGRATING.md) | moving a project from Mummy to Qummy |
 | [CHANGELOG.md](CHANGELOG.md) | release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, sending a change |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | expected behavior in the project |
+| [docs/UPSTREAM.md](docs/UPSTREAM.md) | per-item decisions on the upstream Mummy backlog |
 | [SECURITY.md](SECURITY.md) | reporting a vulnerability, privately |
 | [NOTICE](NOTICE) | fork point, attribution, license |
 
@@ -227,4 +251,6 @@ reports go through [SECURITY.md](SECURITY.md), never a public issue.
 
 MIT. Qummy is a fork of [Mummy](https://github.com/guzba/mummy) by Ryan
 Oldenburg; [LICENSE](LICENSE) keeps his copyright byte-identical and
-[NOTICE](NOTICE) records the fork point and every change after it.
+[NOTICE](NOTICE) records the fork point and the first changes after it. The
+full post-fork change record is [CHANGELOG.md](CHANGELOG.md) and the git
+history.
