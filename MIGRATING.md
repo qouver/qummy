@@ -107,12 +107,12 @@ about:
   enabled, `staticDirHandler` serves `.br`/`.gz` sidecars through the same
   descriptor-validated containment path with `Vary: Accept-Encoding` and
   per-encoding `ETag`s; `Range` requests keep the uncompressed file.
-- **Router `mount` and automatic `HEAD`.** `router.mount(prefix, subRouter)`
-  copies a sub-router's routes with composed middleware.
-  `HEAD` requests to a `GET`-only route are answered by the `GET` handler
-  (the wire body is stripped, `Content-Length` is kept) unless an explicit
-  `HEAD` route matches; if you relied on `405` there, register an explicit
-  `HEAD` route.
+- **Router `mount` and opt-in `HEAD`.** `router.mount(prefix, subRouter)`
+  copies a sub-router's routes with composed middleware. Setting
+  `router.autoHead = true` (default `false`, so existing `405` behavior is
+  unchanged) answers `HEAD` requests to a `GET`-only route with the `GET`
+  handler; the wire body is stripped and `Content-Length` is kept. An
+  explicit `HEAD` route always wins over the fallback.
 - **Typed helpers.** `qummy/helpers` adds `param`/`paramInt`/`query`/
   `queryInt` (plus non-raising `tryParamInt`/`tryQueryInt`), `bearerToken`,
   `respondNoContent`, and RFC 9457 `respondProblem`.
@@ -190,7 +190,7 @@ additive capabilities and hardening:
   Zero breaking API changes.
 - **0.10.0**: `accessLogMiddleware` and `bodyLimitMiddleware`, drain-aware
   health/readiness probes with `server.isDraining()`, precompressed `.br`/`.gz`
-  `sendfile` sidecars, `Router.mount` with automatic `HEAD` on `GET` routes,
+  `sendfile` sidecars, `Router.mount` with opt-in `autoHead`,
   typed request helpers (`paramInt`, `queryInt`, `bearerToken`) with RFC 9457
   `respondProblem` and `respondNoContent`, BSD `openat` static-file
   containment, Windows runtime CI, and optional cross-language benchmark rows

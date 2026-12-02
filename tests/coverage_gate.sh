@@ -68,7 +68,7 @@ MODULES=(
   "src/qummy/middlewares.nim:test_middlewares.nim"
   "src/qummy/static_files.nim:test_sendfile.nim"
   "src/qummy/static_encoding.nim:test_static_files.nim"
-  "src/qummy/health.nim:test_close_drain.nim"
+  "src/qummy/health.nim:test_health.nim"
   "src/qummy/listener.nim:test_unix_socket.nim,test_ipv6.nim"
   "src/qummy/fileloggers.nim:test_fileloggers.nim,test_metrics.nim"
 )

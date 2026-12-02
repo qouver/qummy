@@ -47,8 +47,8 @@ suite).
 - **O(1) static router with middleware & route groups**: `qummy/routers`
   precompiles static routes into a hash table, supports global `router.use`
   and scoped `router.group` middleware chains, composes sub-routers with
-  `router.mount(prefix, subRouter)`, answers `HEAD` from the matching `GET`
-  route when no explicit `HEAD` route exists, emits RFC 9110 `Allow` on `405`,
+  `router.mount(prefix, subRouter)`, optionally answers `HEAD` from the
+  matching `GET` route via `router.autoHead`, emits RFC 9110 `Allow` on `405`,
   and matches dynamic segments without per-request allocations.
 - **Bounds, timeouts, and observability**: `newServer(..., config = serverConfig(...))`
   configures `maxConnections`, `maxConnectionsPerPeer`, `maxQueuedTasks`,
