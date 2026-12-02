@@ -225,7 +225,8 @@ jobs:
 
   musl:
     # Production runs on Alpine/musl, where the receive-buffer bug first showed
-    # up as a SIGILL. Build and run the same test against musl.
+    # up as a SIGILL. Run a portable subset against musl, not just the one
+    # test that motivated the job.
     name: musl (Alpine, Nim 2.2.6)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -241,8 +242,20 @@ jobs:
         # The digest is the 2.2.6-alpine-regular image index (linux/amd64,
         # arm64, armv7). A mutable tag would let the toolchain change under us
         # between runs; 2.4.x has no Alpine image, so musl stays on 2.2.6.
+        #
+        # A portable subset, not `nimble test`. Included: the test that
+        # motivated the job plus the suites whose imports carry no
+        # glibc-specific assumptions and no AF_UNIX dependence (verified by
+        # import inspection; no Alpine Docker was available when this subset
+        # was chosen, so grow it by inspection, not by assumption):
+        # test_http, test_routers, test_helpers, test_middlewares,
+        # test_cookies. Excluded: test_unix_socket (AF_UNIX), test_sendfile
+        # (sendfile), and every suite not yet audited for musl. jsony is
+        # installed for test_helpers. tests/config.nims supplies
+        # --define:useMalloc and the src path for every suite, so no extra
+        # flags are needed here.
         run: |
           docker run --rm \
             -v "$PWD:/src" -v "$PWD/.nimble-musl:/root/.nimble" -w /src \
             "nimlang/nim:2.2.6-alpine-regular@sha256:a08886c1076a40085c83fd682dcf8384facb73bd7fcba30c156272634e315806" \
-            sh -c 'git config --global --add safe.directory "*" && nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" && nim c -r -d:useMalloc tests/test_overlappingrecv.nim'
+            sh -c 'git config --global --add safe.directory "*" && nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" "jsony@1.1.6" && for t in test_overlappingrecv test_http test_routers test_helpers test_middlewares test_cookies; do nim c -r "tests/$t.nim"; done'
