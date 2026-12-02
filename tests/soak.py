@@ -173,11 +173,15 @@ def server_rss_mb(pid):
 
 
 def server_tcp_fds(pid):
-    out = subprocess.run(
-        ["bash", "-c", f"lsof -p {pid} 2>/dev/null | grep -c TCP"],
-        capture_output=True, text=True, check=True,
-    ).stdout.strip()
-    return int(out)
+    proc = subprocess.run(
+        ["lsof", "-nP", "-p", str(pid)],
+        capture_output=True, text=True,
+    )
+    if proc.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(
+            proc.returncode, proc.args, proc.stdout, proc.stderr,
+        )
+    return sum(1 for line in proc.stdout.splitlines()[1:] if "TCP" in line)
 
 
 def server_open_fds(pid):
@@ -325,19 +329,23 @@ def ws_upgrade(port, path="/ws", timeout=5.0):
     import base64
     key = base64.b64encode(os.urandom(16)).decode()
     sock = connect(port, timeout=timeout)
-    sock.sendall(
-        f"GET {path} HTTP/1.1\r\nHost: soak\r\nUpgrade: websocket\r\n"
-        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-        f"Sec-WebSocket-Version: 13\r\n\r\n".encode()
-    )
-    buf = b""
-    while b"\r\n\r\n" not in buf:
-        chunk = sock.recv(4096)
-        if not chunk:
-            raise RuntimeError(f"no upgrade response: {buf[:40]!r}")
-        buf += chunk
-    if not buf.startswith(b"HTTP/1.1 101"):
-        raise RuntimeError(f"upgrade rejected: {buf[:40]!r}")
+    try:
+        sock.sendall(
+            f"GET {path} HTTP/1.1\r\nHost: soak\r\nUpgrade: websocket\r\n"
+            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n\r\n".encode()
+        )
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise RuntimeError(f"no upgrade response: {buf[:40]!r}")
+            buf += chunk
+        if not buf.startswith(b"HTTP/1.1 101"):
+            raise RuntimeError(f"upgrade rejected: {buf[:40]!r}")
+    except Exception:
+        sock.close()
+        raise
     return sock
 
 
@@ -710,10 +718,15 @@ def phase_sweep_scale(binary, workdir):
             if baseline is None:
                 raise RuntimeError("wrk printed no Requests/sec line")
 
+            soft_nofile, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+            if soft_nofile == resource.RLIM_INFINITY:
+                hold_target = SWEEP_HOLD_TARGET
+            else:
+                hold_target = min(SWEEP_HOLD_TARGET, max(0, soft_nofile - 512))
             held = []
             consecutive_failures = 0
             try:
-                for _ in range(SWEEP_HOLD_TARGET):
+                for _ in range(hold_target):
                     try:
                         held.append(connect_for_hold(probe.port))
                         consecutive_failures = 0
@@ -762,13 +775,21 @@ def _burst_connect(port, count, batch=400):
     """
     socks, failed, pending, queue = [], 0, [], count
     deadline = time.time() + 120
-    while queue > 0 or pending:
+    while (queue > 0 or pending) and time.time() < deadline:
         while queue > 0 and len(pending) < batch and time.time() < deadline:
-            s = socket.socket()
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
-                         struct.pack("ii", 1, 0))
-            s.setblocking(False)
-            err = s.connect_ex(("127.0.0.1", port))
+            s = None
+            try:
+                s = socket.socket()
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                             struct.pack("ii", 1, 0))
+                s.setblocking(False)
+                err = s.connect_ex(("127.0.0.1", port))
+            except OSError:
+                if s is not None:
+                    s.close()
+                failed += 1
+                queue -= 1
+                continue
             if err not in (0, 36, 115):  # EINPROGRESS on macOS and Linux
                 s.close()
                 failed += 1
@@ -790,6 +811,10 @@ def _burst_connect(port, count, batch=400):
             else:
                 failed += 1
                 s.close()
+    if queue > 0 or pending:
+        failed += queue + len(pending)
+        for s in pending:
+            s.close()
     return socks, failed
 
 
@@ -1071,7 +1096,7 @@ def _chaos_worker(port, stop, counters, idx):
             try:
                 sock = ws_upgrade(port)
                 sock.close()
-            except OSError:
+            except (OSError, RuntimeError):
                 counters["error"] += 1
 
 

@@ -46,16 +46,16 @@ jobs:
         # phase reports "could not measure", and a skipped phase fails the run.
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends wrk
       - name: Run the soak
-        # Raised fd limit: the accept-cap and sweep phases deliberately exhaust
-        # descriptors and would hit the runner's default 1024 before the
-        # server's accept path is reached. `--duration` is the chaos phase only
-        # and defaults below the 60s a hand run uses, so the whole run fits the
-        # 15-minute job budget.
+        # Raised fd limit: the sweep phases hold up to 10,000 simultaneous
+        # connections (requiring ~20,000 client+server fds plus headroom) and
+        # would hit EMFILE under the runner's default 1024 or 8192 limit.
+        # `--duration` controls the chaos phase only (default 90s), keeping the
+        # full run inside the 15-minute job budget.
         env:
           SOAK_DURATION: ${{ github.event.inputs.duration || '90' }}
         run: |
           set -euo pipefail
-          ulimit -n 8192
+          ulimit -n 65536 2>/dev/null || ulimit -n 32768
           python3 tests/soak.py --strict --duration "$SOAK_DURATION"
       - name: Keep the soak log
         if: always()
