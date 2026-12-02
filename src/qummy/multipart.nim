@@ -92,41 +92,6 @@ proc normalizeContentType(contentType, userAgent: string): string =
       "multipart/form-data;"
     )
 
-proc extractBoundary(contentType: string): string {.raises: [QummyError].} =
-  let first = contentType.split(';', maxsplit = 1)
-
-  if cmpIgnoreCase(first[0], "multipart/form-data") != 0 or first.len != 2:
-    raiseInvalidContentType()
-
-  let second = first[1].split("boundary=", maxsplit = 1)
-
-  if second.len != 2:
-    raiseInvalidContentType()
-
-  result = second[1]
-  if result.len >= 2:
-    # Remove quotes from around boundary if present
-    # https://www.rfc-editor.org/rfc/rfc2046.html#section-5.1.1
-    if result[0] == '"' and result[^1] == '"':
-      result = result[1 ..< ^1]
-
-  if result.len == 0:
-    raiseInvalidContentType()
-
-  if result.len > maxBoundaryLen:
-    raise newException(
-      BadRequestError,
-      "Multipart boundary longer than " & $maxBoundaryLen & " characters"
-    )
-
-proc addPartHeader(headers: var HttpHeaders, header: string) {.inline.} =
-  let parts = header.split(':', maxsplit = 1)
-  if parts.len == 2:
-    headers.add((parts[0].strip(), parts[1].strip()))
-  else:
-    # Malformed header, include it for debugging purposes
-    headers.add((header, ""))
-
 proc eqIgnoreCase(s: string, start, stop: int, target: string): bool =
   if stop - start != target.len:
     return false
@@ -213,6 +178,50 @@ proc formDataValue(
         dec valEnd
       if isMatch and valEnd > valStart:
         result = some(contentDisposition[valStart ..< valEnd])
+
+proc extractBoundary(contentType: string): string {.raises: [QummyError].} =
+  ## RFC 2046 5.1.1 / RFC 7578: strip OWS around the media type and extract
+  ## the `boundary` parameter with proper `;` delimiting and quoted-string
+  ## parsing (case-insensitive parameter name, trailing params allowed).
+  let firstSemi = contentType.find(';')
+  if firstSemi == -1:
+    raiseInvalidContentType()
+
+  var
+    typeStart = 0
+    typeEnd = firstSemi
+  while typeStart < typeEnd and contentType[typeStart] in ows:
+    inc typeStart
+  while typeEnd > typeStart and contentType[typeEnd - 1] in ows:
+    dec typeEnd
+  if not eqIgnoreCase(contentType, typeStart, typeEnd, "multipart/form-data"):
+    raiseInvalidContentType()
+
+  var boundaryOpt: Option[string]
+  try:
+    boundaryOpt = formDataValue(contentType, "boundary")
+  except QummyError:
+    raiseInvalidContentType()
+  if boundaryOpt.isNone:
+    raiseInvalidContentType()
+
+  result = move boundaryOpt.get
+  if result.len == 0:
+    raiseInvalidContentType()
+
+  if result.len > maxBoundaryLen:
+    raise newException(
+      BadRequestError,
+      "Multipart boundary longer than " & $maxBoundaryLen & " characters"
+    )
+
+proc addPartHeader(headers: var HttpHeaders, header: string) {.inline.} =
+  let parts = header.split(':', maxsplit = 1)
+  if parts.len == 2:
+    headers.add((parts[0].strip(), parts[1].strip()))
+  else:
+    # Malformed header, include it for debugging purposes
+    headers.add((header, ""))
 
 proc parseContentDisposition(
   headers: HttpHeaders
