@@ -116,13 +116,14 @@ proc requesterProc() =
 
   block:
     # Guard: int.high (2^63-1) after a prior non-empty chunk must not overflow
-    # contentLength + chunkLen; the connection closes and the server stays up.
+    # contentLength + chunkLen; it exceeds maxBodyLen, so the server answers
+    # 413 and stays up.
     let response = post("1\r\na\r\n7FFFFFFFFFFFFFFF\r\n")
-    doAssert response.len == 0, repr(response)
+    doAssert response.startsWith("HTTP/1.1 413"), repr(response)
     let followUp = post("2\r\nok\r\n0\r\n\r\n")
     doAssert followUp.startsWith("HTTP/1.1 200"), repr(followUp)
     doAssert bodyOf(followUp) == "ok", repr(followUp)
-    echo "  int.high second chunk size: closed without overflow, server stays up"
+    echo "  int.high second chunk size: 413 without overflow, server stays up"
 
   block:
     # Guard: a space inside the chunk-size line is not a size.

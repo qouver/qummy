@@ -4,6 +4,20 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.9.2 - 2026-12-02
+
+Zero breaking API changes.
+
+### Fixed
+
+- **413 on oversized request bodies:** a request whose declared
+  `Content-Length` or accumulated chunked body exceeds `maxBodyLen` is now
+  answered with `413` and `Connection: close` instead of a silent connection
+  close, so clients can tell "body too large" apart from a network failure.
+  Protocol framing errors (Transfer-Encoding + Content-Length conflict,
+  invalid chunk termination, invalid Content-Length) still close without a
+  response, matching upstream.
+
 ## 0.9.1 - 2026-12-02
 
 Zero breaking API changes. Security, reliability, protocol, Windows, and CI
