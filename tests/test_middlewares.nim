@@ -4,7 +4,7 @@
 ## end-to-end over a real socket here. Every request closes its connection so a
 ## failing case reports the bytes it got instead of waiting out a read timeout.
 
-import qummy, qummy/routers, qummy/middlewares, ./raw_tcp
+import qummy, qummy/server_types, qummy/routers, qummy/middlewares, ./raw_tcp
 import std/[sets, strutils]
 
 const port = Port(8141)
@@ -236,10 +236,103 @@ proc clientProc() {.thread.} =
     doAssert headerValue(raw, "Allow").contains("POST")
     doAssert headerValue(raw, "X-Content-Type-Options") == "nosniff"
 
-  echo "test_middlewares: PASS"
   server.close()
 
 var clientThread: Thread[void]
 createThread(clientThread, clientProc)
 server.serve(port)
 joinThread(clientThread)
+
+# Additional CORS & recovery edge-case regression tests (P1-13, P2-10).
+const corsEdgePort = Port(8171)
+
+proc buildCorsEdgeRouter(): Router =
+  var router: Router
+  router.group("/wild", proc(g: var RouteGroup) =
+    var cfg = defaultCorsConfig()
+    cfg.allowOrigins = @["*"]
+    cfg.allowMethods = @[]
+    cfg.exposeHeaders = @["X-Exposed"]
+    cfg.maxAge = -1
+    g.use(corsMiddleware(cfg))
+    g.get("/item", proc(request: Request) {.gcsafe.} =
+      request.respond(200, body = "wild-ok")
+    )
+    g.options("/item", proc(request: Request) {.gcsafe.} =
+      request.respond(200, body = "wild-options")
+    )
+  )
+  router.group("/default", proc(g: var RouteGroup) =
+    g.use(corsMiddleware(defaultCorsConfig()))
+    g.options("/item", proc(request: Request) {.gcsafe.} =
+      request.respond(200, body = "default-options")
+    )
+  )
+  router
+
+let corsEdgeServer = newServer(buildCorsEdgeRouter())
+
+proc corsEdgeClientProc() {.thread.} =
+  corsEdgeServer.waitUntilReady()
+
+  proc askEdge(requestLine: string, extra = ""): string =
+    exchange(
+      corsEdgePort,
+      requestLine & "\r\nHost: localhost\r\nConnection: close\r\n" & extra & "\r\n"
+    )
+
+  # P1-13: Wildcard CORS without Origin still emits Access-Control-Allow-Origin: *
+  # and does not emit Vary: Origin (prevents CDN cache poisoning).
+  block wildcardWithoutOriginEmitsStar:
+    let raw = askEdge("GET /wild/item HTTP/1.1")
+    doAssert raw.contains("200"), raw
+    doAssert headerValue(raw, "Access-Control-Allow-Origin") == "*", raw
+    doAssert headerValue(raw, "Access-Control-Expose-Headers") == "X-Exposed", raw
+    doAssert headerValues(raw, "Vary").len == 0, raw
+
+  # P2-10: Empty allowMethods, negative maxAge, and exposeHeaders on 204 preflight.
+  block preflightOmitsEmptyMethodsNegativeMaxAgeAndExposeHeaders:
+    let raw = askEdge(
+      "OPTIONS /wild/item HTTP/1.1",
+      "Origin: https://any.test\r\nAccess-Control-Request-Method: POST\r\n"
+    )
+    doAssert raw.contains("204"), raw
+    doAssert headerValue(raw, "Access-Control-Allow-Origin") == "*", raw
+    doAssert headerValues(raw, "Access-Control-Allow-Methods").len == 0, raw
+    doAssert headerValues(raw, "Access-Control-Max-Age").len == 0, raw
+    doAssert headerValues(raw, "Access-Control-Expose-Headers").len == 0, raw
+
+  # P2-10: defaultCorsConfig() (empty allowOrigins) passes OPTIONS through.
+  block defaultCorsConfigPassesOptionsThrough:
+    let raw = askEdge(
+      "OPTIONS /default/item HTTP/1.1",
+      "Origin: https://any.test\r\nAccess-Control-Request-Method: POST\r\n"
+    )
+    doAssert raw.contains("200"), raw
+    doAssert bodyOf(raw) == "default-options", raw
+    doAssert headerValues(raw, "Access-Control-Allow-Origin").len == 0, raw
+    doAssert headerValues(raw, "Vary").len == 0, raw
+
+  corsEdgeServer.close()
+
+var corsEdgeThread: Thread[void]
+createThread(corsEdgeThread, corsEdgeClientProc)
+corsEdgeServer.serve(corsEdgePort)
+joinThread(corsEdgeThread)
+
+# P2-10: recoveryMiddleware with request.server == nil must not crash.
+block recoveryWithNilServerDoesNotCrash:
+  let mw = recoveryMiddleware()
+  let req = cast[Request](allocShared0(sizeof(RequestObj)))
+  defer: deallocShared(req)
+  req.server = nil
+  req.responseState = rsFresh
+  mw(req, proc(r: Request) {.gcsafe.} =
+    raise newException(ValueError, "boom before commit")
+  )
+  req.responseState = rsResponded
+  mw(req, proc(r: Request) {.gcsafe.} =
+    raise newException(ValueError, "boom after commit")
+  )
+
+echo "test_middlewares: PASS"

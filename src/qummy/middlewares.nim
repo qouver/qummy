@@ -67,6 +67,9 @@ proc corsMiddleware*(
       QummyError,
       "CORS: allowCredentials cannot be combined with a \"*\" origin"
     )
+  if config.allowOrigins.len == 0:
+    return proc(request: Request, next: RequestHandler) {.gcsafe.} =
+      next(request)
   let
     cfg = config
     wildcard = "*" in cfg.allowOrigins
@@ -75,33 +78,45 @@ proc corsMiddleware*(
     exposeHeaders = cfg.exposeHeaders.join(", ")
 
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
-    let origin = request.headers["Origin"]
-    let allowed =
-      origin.len > 0 and (wildcard or origin in cfg.allowOrigins)
-    if cfg.allowOrigins.len > 0 and not wildcard:
+    let
+      origin = request.headers["Origin"]
+      isPreflight =
+        request.httpMethod == "OPTIONS" and
+        origin.len > 0 and
+        request.headers["Access-Control-Request-Method"].len > 0
+      allowed =
+        origin.len > 0 and (wildcard or origin in cfg.allowOrigins)
+
+    if not wildcard:
       request.addVaryOrigin()
-    if allowed:
+
+    if isPreflight:
+      if not allowed:
+        request.respond(403)
+        return
       var headers: HttpHeaders
       headers["Access-Control-Allow-Origin"] =
-        if wildcard and not cfg.allowCredentials: "*" else: origin
+        if wildcard: "*" else: origin
+      if cfg.allowCredentials:
+        headers["Access-Control-Allow-Credentials"] = "true"
+      if methods.len > 0:
+        headers["Access-Control-Allow-Methods"] = methods
+      if allowHeaders.len > 0:
+        headers["Access-Control-Allow-Headers"] = allowHeaders
+      if cfg.maxAge >= 0:
+        headers["Access-Control-Max-Age"] = $cfg.maxAge
+      request.respond(204, headers)
+      return
+
+    if wildcard or allowed:
+      var headers: HttpHeaders
+      headers["Access-Control-Allow-Origin"] =
+        if wildcard: "*" else: origin
       if cfg.allowCredentials:
         headers["Access-Control-Allow-Credentials"] = "true"
       if exposeHeaders.len > 0:
         headers["Access-Control-Expose-Headers"] = exposeHeaders
       mergeResponseHeaders(request.responseHeaders, headers)
-
-    if request.httpMethod == "OPTIONS" and origin.len > 0 and
-      request.headers["Access-Control-Request-Method"].len > 0:
-      if not allowed:
-        request.respond(403)
-        return
-      var headers: HttpHeaders
-      headers["Access-Control-Allow-Methods"] = methods
-      if allowHeaders.len > 0:
-        headers["Access-Control-Allow-Headers"] = allowHeaders
-      headers["Access-Control-Max-Age"] = $cfg.maxAge
-      request.respond(204, headers)
-      return
 
     next(request)
 
@@ -179,10 +194,10 @@ proc recoveryMiddleware*(
       if request.responseState == rsFresh:
         if onError != nil:
           onError(request, e)
-        else:
+        elif request.server != nil:
           request.server.log(ErrorLevel, "Recovered handler error: " & e.msg)
           request.respond(500)
-      else:
+      elif request.server != nil:
         request.server.log(
           ErrorLevel,
           "Handler error after the response was committed: " & e.msg
