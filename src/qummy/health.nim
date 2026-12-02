@@ -15,10 +15,12 @@ type
     ## `CatchableError` all report not-ready.
 
 proc probeMethodAllowed(request: Request): bool {.raises: [], gcsafe.} =
-  ## Probes answer GET and HEAD only; anything else gets 405 with `Allow`.
+  ## Probes answer GET and HEAD only; anything else gets 405 with `Allow` and
+  ## `no-store`, like every other probe response.
   if request.httpMethod != "GET" and request.httpMethod != "HEAD":
     var headers: HttpHeaders
     headers["Allow"] = "GET, HEAD"
+    headers["Cache-Control"] = "no-store"
     request.respond(405, headers)
     return false
   true

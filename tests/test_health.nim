@@ -90,6 +90,7 @@ proc clientProc() {.thread.} =
     let raw = ask("POST /healthz HTTP/1.1", "Content-Length: 0\r\n")
     doAssert raw.contains("HTTP/1.1 405"), raw
     doAssert headerValue(raw, "Allow") == "GET, HEAD", raw
+    doAssert headerValue(raw, "Cache-Control") == "no-store", raw
 
   block readinessWhileServing:
     let raw = ask("GET /readyz HTTP/1.1")
@@ -110,6 +111,7 @@ proc clientProc() {.thread.} =
     let raw = ask("DELETE /readyz HTTP/1.1")
     doAssert raw.contains("HTTP/1.1 405"), raw
     doAssert headerValue(raw, "Allow") == "GET, HEAD", raw
+    doAssert headerValue(raw, "Cache-Control") == "no-store", raw
 
   block readinessFailingCheckIs503:
     let raw = ask("GET /readyz-fail HTTP/1.1")
