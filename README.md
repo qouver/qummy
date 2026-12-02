@@ -236,6 +236,7 @@ Method, workloads and how to read the rows: [docs/benchmarks.md](docs/benchmarks
 | [CHANGELOG.md](CHANGELOG.md) | release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, sending a change |
 | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | expected behavior in the project |
+| [docs/UPSTREAM.md](docs/UPSTREAM.md) | per-item decisions on the upstream Mummy backlog |
 | [SECURITY.md](SECURITY.md) | reporting a vulnerability, privately |
 | [NOTICE](NOTICE) | fork point, attribution, license |
 
