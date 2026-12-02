@@ -3,7 +3,7 @@
 ## the EventSource algorithm in the HTML standard (one `data:` line per line of
 ## the payload).
 
-import ./server_types, ./response_io, webby/httpheaders
+import ./common, ./server_types, ./response_io, webby/httpheaders
 
 proc respondText*(
   request: Request,
@@ -37,6 +37,15 @@ proc respondJson*(
   headers["Content-Type"] = "application/json; charset=utf-8"
   request.respond(statusCode, headers, jsonBody)
 
+proc validLocation(location: string): bool {.raises: [], gcsafe.} =
+  ## Rejects control bytes (`< 0x20`, including `\t`, `\r`, `\n`) and
+  ## non-ASCII bytes (`>= 0x7F`) in a `Location` header value.
+  for c in location:
+    let o = ord(c)
+    if o < 0x20 or o >= 0x7F:
+      return false
+  true
+
 proc redirect*(
   request: Request,
   location: string,
@@ -46,6 +55,14 @@ proc redirect*(
   ## Responds with `Location: location`. A handler behind a reverse proxy has
   ## to build an absolute `location` itself; this does not rewrite the scheme
   ## or host from `X-Forwarded-Proto`/`X-Forwarded-Host`.
+  if not validLocation(location):
+    if request.server != nil:
+      request.server.log(
+        ErrorLevel,
+        "Refusing redirect with invalid Location header value"
+      )
+    request.respond(500)
+    return
   headers["Location"] = location
   request.respond(statusCode, headers)
 
@@ -104,7 +121,8 @@ proc sendEvent*(
     # here keeps the frame parseable instead of injecting a second field.
     return stream.sendEvent(data, "", id, retryMs)
   var frame = newStringOfCap(data.len + 32)
-  if id.len > 0 and not id.contains('\n') and not id.contains('\r'):
+  if id.len > 0 and not id.contains('\n') and not id.contains('\r') and
+      not id.contains('\0'):
     frame.add "id: "
     frame.add id
     frame.add '\n'

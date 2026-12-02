@@ -129,12 +129,26 @@ proc clientProc() {.thread.} =
     -1
   doAssert metricValue("qummy_requests_total") >= 1, scrape
   doAssert metricValue("qummy_responses_2xx_total") == 1, scrape
+
+  # P2-13: HEAD /metrics returns 200 with empty body; POST/DELETE return 405 Allow: GET, HEAD.
+  let headResp = exchange(port,
+    "HEAD /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  doAssert headResp.startsWith("HTTP/1.1 200"), headResp
+  doAssert bodyOf(headResp).len == 0, headResp
+
+  for badMethod in ["POST", "DELETE"]:
+    let resp = exchange(port,
+      badMethod & " /metrics HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n" &
+      "Connection: close\r\n\r\n")
+    doAssert resp.startsWith("HTTP/1.1 405"), badMethod & ": " & resp
+    doAssert resp.contains("Allow: GET, HEAD\r\n"), badMethod & ": " & resp
+
   echo "test_metrics: PASS"
   server.close()
 
 server = newServer(proc(request: Request) =
   if request.uri == "/metrics":
-    request.respond(200, body = prometheusMetrics(server))
+    metricsHandler(server)(request)
   else:
     request.respond(200, body = "ok")
 )
