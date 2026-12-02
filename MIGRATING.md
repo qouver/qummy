@@ -32,7 +32,7 @@ grep -rn "import mummy\|requires \"mummy\"" .
 Qummy `0.8.0` ships a modular internal core, composable `Router` middleware and
 route groups, `Request.locals`, and **three focused breaking API changes**:
 
-### 1. `newServer` tuning kwargs moved to `ServerConfig` (`BK-01`)
+### 1. `newServer` tuning kwargs moved to `ServerConfig`
 
 Simple call sites (`newServer(handler)`, `newServer(handler, wsHandler)`,
 `newServer(handler, logHandler = logger)`) are **unchanged**. Call sites that
@@ -53,14 +53,14 @@ let server = newServer(
 or `+Inf` timeout (`0.0` explicitly disables a timeout), invalid bounds, or
 `workerThreads = 0` when `inlineHandler = false` or `websocketHandler != nil`.
 
-### 2. Duplicate `respond()` is now a no-op (`BK-02`)
+### 2. Duplicate `respond()` is now a no-op
 
 Calling `request.respond(...)` a second time after a non-1xx response (or after
 `startStream` / `upgradeToWebSocket`) now logs at `InfoLevel` and returns
 immediately instead of writing a second response on the wire. This protects
 keep-alive pipelining in middleware chains.
 
-### 3. `Router.routes` is now private and `405` emits `Allow` (`BK-03`)
+### 3. `Router.routes` is now private and `405` emits `Allow`
 
 `Router.routes` is no longer exported directly; use `router.routeCount()` to
 inspect how many routes are registered (for example, replace
@@ -132,10 +132,10 @@ additive capabilities and hardening:
   streaming/SSE, incremental multipart parsing/temp-file spilling, and atomic
   metrics getters. Zero breaking API changes.
 - **0.8.0**: modular internal architecture (`src/qummy.nim` reduced to a clean
-  public facade over focused internal modules), `ServerConfig` (`BK-01`),
-  strict HTTP response lifecycle and duplicate-`respond()` no-op (`BK-02`),
-  `Request.locals`, `Router` middleware/groups and RFC 9110 `405 Allow`
-  (`BK-03`), 8/8 ASan mutation coverage (including `multipart.nim`), and a
+  public facade over focused internal modules), `ServerConfig`,
+  strict HTTP response lifecycle and duplicate-`respond()` no-op,
+  `Request.locals`, `Router` middleware/groups and RFC 9110 `405 Allow`,
+  8/8 ASan mutation coverage (including `multipart.nim`), and a
   deterministic quality gate.
 - **0.9.0**: `sendfile` file responses and `staticDirHandler`, `serveUnix`,
   portable UTF-8 fast path, `request.responseHeaders` and the middleware suite,
