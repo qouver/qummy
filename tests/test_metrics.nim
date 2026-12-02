@@ -6,7 +6,7 @@
 ## control byte escaped, and invalid UTF-8 replaced rather than written through
 ## (one bad byte from a client must not turn every later line into invalid JSON).
 
-import qummy, qummy/fileloggers, ./raw_tcp
+import qummy, qummy/metrics, qummy/fileloggers, ./raw_tcp
 import std/[json, os, sequtils, strutils]
 
 block formatIsPrometheusText004:
@@ -58,6 +58,16 @@ block countersExportedSoFarAreSane:
   let text = prometheusMetrics(server)
   doAssert "qummy_requests_total 0" in text
   doAssert "qummy_active_connections 0" in text
+
+block buildInfoLabelComesFromQummyVersion:
+  # API-03: the live-server scrape must carry the exported constant, not a
+  # hand-edited literal, so a stale version fails here instead of shipping.
+  let server = newServer(proc(request: Request) =
+    request.respond(200, body = "ok")
+  )
+  defer: server.close()
+  let text = prometheusMetrics(server)
+  doAssert "qummy_build_info{version=\"" & qummyVersion & "\"} 1" in text, text
 
 block jsonLogLineIsOneValidObject:
   let path = getTempDir() / "qummy_jsonlog_" & $getCurrentProcessId() & ".log"
