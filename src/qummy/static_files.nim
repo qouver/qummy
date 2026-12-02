@@ -177,6 +177,10 @@ when defined(posix) and not defined(nimdoc):
       if seg == ".." or seg.len == 0 or
         fstatatFd(curFd, seg.cstring, statBuf, atSymlinkNofollow) < 0:
         return
+      if not config.allowDotfiles and seg[0] == '.':
+        # Per-segment check, so a symlink target that expands to a dotfile is
+        # rejected even on POSIX targets with no descriptor-path lookup.
+        return
       if S_ISLNK(statBuf.st_mode):
         if hopsLeft <= 0:
           return
@@ -249,18 +253,25 @@ when defined(posix) and not defined(nimdoc):
     else:
       result.relPath = parts[idx]
 
-    let canonical = canonicalFdPath(fd)
-    # canonicalRoot ends in a separator, so a sibling directory whose name
-    # merely starts with the root's name cannot pass.
-    if canonical.len == 0 or not canonical.startsWith(canonicalRoot):
-      closeFd(fd)
-      return
-    if not config.allowDotfiles:
-      for seg in canonical[canonicalRoot.len .. ^1].split(DirSep):
-        if seg.len > 0 and seg[0] == '.':
-          closeFd(fd)
-          return
-    result.canonical = canonical
+    when defined(linux) or defined(macosx):
+      let canonical = canonicalFdPath(fd)
+      # canonicalRoot ends in a separator, so a sibling directory whose name
+      # merely starts with the root's name cannot pass.
+      if canonical.len == 0 or not canonical.startsWith(canonicalRoot):
+        closeFd(fd)
+        return
+      if not config.allowDotfiles:
+        for seg in canonical[canonicalRoot.len .. ^1].split(DirSep):
+          if seg.len > 0 and seg[0] == '.':
+            closeFd(fd)
+            return
+      result.canonical = canonical
+    else:
+      # POSIX without /proc/self/fd or F_GETPATH (FreeBSD, OpenBSD, NetBSD):
+      # the component-wise openat(O_NOFOLLOW) walk from the pinned rootFd is
+      # already the kernel-enforced containment proof, with dotfiles rejected
+      # per segment above, so there is no descriptor path to re-verify.
+      result.canonical = ""
 
     result.fd = fd
     result.size = statBuf.st_size.int64
@@ -540,7 +551,9 @@ proc staticDirHandler*(
             )
             closeFd(resolved.fd)
             return
+      let mimePath =
+        if resolved.canonical.len > 0: resolved.canonical else: resolved.relPath
       request.serveOpenedFile(
-        resolved.fd, resolved.size, resolved.mtime, resolved.canonical,
+        resolved.fd, resolved.size, resolved.mtime, mimePath,
         headers, cfg.cacheControl, cfg.enableEtag, cfg.enableRange
       )
