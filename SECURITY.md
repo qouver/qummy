@@ -44,7 +44,7 @@ and earlier are not maintained by us, and upstream is unmaintained.
 Upgrade with:
 
 ```
-nimble install qummy@0.9.0
+nimble install qummy@0.9.1
 ```
 
 ## Scope
