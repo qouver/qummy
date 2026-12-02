@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Line coverage for the modules that landed in 0.9.0.
+# Line coverage for the modules that landed in 0.9.0 and 0.10.0.
 #
 #     bash tests/coverage_gate.sh                  # build, measure, pass/fail
 #     bash tests/coverage_gate.sh --min-pct 80     # the number REL-0.9 quotes
 #     bash tests/coverage_gate.sh --keep /tmp/cov  # keep binaries and .gcda
 #
-# Only the 0.9.0 modules are gated. `src/qummy.nim`, `reactor.nim`, and the rest
-# are measured by the existing suite and would drag the denominator toward code
+# Only the 0.9.0 and 0.10.0 modules are gated. `src/qummy.nim`, `reactor.nim`,
+# and the rest are measured by the existing suite and would drag the
+# denominator toward code
 # whose branches no test can reach on a laptop (a kqueue error path, an accept
 # failure). A gate that cannot pass is not a gate.
 #
@@ -66,6 +67,8 @@ MODULES=(
   "src/qummy/helpers.nim:test_helpers.nim"
   "src/qummy/middlewares.nim:test_middlewares.nim"
   "src/qummy/static_files.nim:test_sendfile.nim"
+  "src/qummy/static_encoding.nim:test_static_files.nim"
+  "src/qummy/health.nim:test_close_drain.nim"
   "src/qummy/listener.nim:test_unix_socket.nim,test_ipv6.nim"
   "src/qummy/fileloggers.nim:test_fileloggers.nim,test_metrics.nim"
 )
