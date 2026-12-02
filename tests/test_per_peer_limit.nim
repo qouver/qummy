@@ -112,6 +112,15 @@ block negativeCapIsRejected:
     raised = true
   doAssert raised
 
+proc assertRejected(r: string, label: string) =
+  when defined(windows):
+    # Closing a socket with unread request bytes sends RST on Windows, which
+    # can discard the queued 503; the perPeerConnectionsRejected counter
+    # assertions below remain the strict proof of rejection there.
+    doAssert r.contains("503") or r.len == 0, label & ": " & r
+  else:
+    doAssert r.contains("503"), label & ": " & r
+
 proc clientProc() {.thread.} =
   server.waitUntilReady()
   # Hold two connections open on the peer (all local requests share 127.0.0.1)
@@ -127,7 +136,7 @@ proc clientProc() {.thread.} =
   sendAll(third, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   let refused = recvUntilClose(third)
   third.close()
-  doAssert refused.contains("503"), "third connection: " & refused
+  assertRejected(refused, "third connection")
   doAssert server.perPeerConnectionsRejected() >= 1
 
   # Several more per-peer rejections must never leak global activeConnections.
@@ -136,7 +145,7 @@ proc clientProc() {.thread.} =
     sendAll(extra, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     let r = recvUntilClose(extra)
     extra.close()
-    doAssert r.contains("503"), "extra rejected connection: " & r
+    assertRejected(r, "extra rejected connection")
   doAssert server.perPeerConnectionsRejected() >= 6
 
   # Releasing one held connection frees the slot for a new one.

@@ -88,6 +88,48 @@ that compiles against 0.8.0 compiles unchanged. The things worth knowing about:
 nimble install qummy@0.9.1
 ```
 
+## Upgrading from 0.9.x to 0.10.0
+
+**No breaking changes.** Every 0.10.0 addition is opt-in or additive; a server
+that compiles against 0.9.1 compiles unchanged. The things worth knowing
+about:
+
+- **New middlewares.** `accessLogMiddleware` logs each request as text or
+  JSON (query strings are off by default so tokens do not land in logs), and
+  `bodyLimitMiddleware` enforces a per-route `413` ceiling under the global
+  `maxBodyLen`.
+- **Health and readiness probes.** `qummy/health` adds `healthHandler` and a
+  drain-aware `readinessHandler`; `server.isDraining()` flips as soon as
+  `close()` starts draining, so a readiness probe reports `503` during the
+  drain window.
+- **Precompressed static assets.** `StaticDirConfig` gained
+  `precompressedBrotli` and `precompressedGzip` (both default `false`). When
+  enabled, `staticDirHandler` serves `.br`/`.gz` sidecars through the same
+  descriptor-validated containment path with `Vary: Accept-Encoding` and
+  per-encoding `ETag`s; `Range` requests keep the uncompressed file.
+- **Router `mount` and opt-in `HEAD`.** `router.mount(prefix, subRouter)`
+  copies a sub-router's routes with composed middleware. Setting
+  `router.autoHead = true` (default `false`, so existing `405` behavior is
+  unchanged) answers `HEAD` requests to a `GET`-only route with the `GET`
+  handler; the wire body is stripped and `Content-Length` is kept. An
+  explicit `HEAD` route always wins over the fallback.
+- **Typed helpers.** `qummy/helpers` adds `param`/`paramInt`/`query`/
+  `queryInt` (plus non-raising `tryParamInt`/`tryQueryInt`), `bearerToken`,
+  `respondNoContent`, and RFC 9457 `respondProblem`.
+- **BSD static-file containment.** On FreeBSD, OpenBSD and NetBSD,
+  `staticDirHandler` no longer needs the canonical-path re-verification
+  (`/proc/self/fd`, `F_GETPATH`): the component-wise `openat` walk from a
+  pinned root descriptor that 0.9.2 introduced is now itself the containment
+  proof.
+- **Dot-segment hardening.** With `allowDotfiles = false`, intermediate path
+  segments with dot-names are now rejected before symlink expansion even when
+  the final target is a non-dot in-root file (`404`; previously served on
+  Linux and macOS).
+
+```sh
+nimble install qummy@0.10.0
+```
+
 ---
 
 ## One release at a time
@@ -152,6 +194,13 @@ additive capabilities and hardening:
   `Router` `**` backtracking, multi-`Cookie` parsing with `maxAge = -1` default,
   Windows `SOMAXCONN`/`accept` fixes, and isolated macOS + higher-FD soak CI).
   Zero breaking API changes.
+- **0.10.0**: `accessLogMiddleware` and `bodyLimitMiddleware`, drain-aware
+  health/readiness probes with `server.isDraining()`, precompressed `.br`/`.gz`
+  `sendfile` sidecars, `Router.mount` with opt-in `autoHead`,
+  typed request helpers (`paramInt`, `queryInt`, `bearerToken`) with RFC 9457
+  `respondProblem` and `respondNoContent`, BSD `openat` static-file
+  containment, Windows runtime CI, and optional cross-language benchmark rows
+  (`axum`, `fastify`). Zero breaking API changes.
 - CI also builds and tests on Alpine/musl, which is what production runs.
 
 Fork point, upstream commits and attribution: [NOTICE](NOTICE). Release notes:

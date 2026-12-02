@@ -71,8 +71,13 @@ block:
   let client = openTcpSocket(port)
   client.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
   sleep(300) # The handler is inside its 1 s sleep: the response is in flight.
+  doAssert not server.isDraining(), "draining before close() was called"
   let closedAt = getMonoTime().ticks
   server.close()
+  # The flag is stored before the drain wait: with /slow still in flight, the
+  # drain window is open and isDraining() must already be true.
+  doAssert server.isDraining(),
+    "isDraining() was false while the drain window was still open"
 
   # The listener is gone, so a connection attempt now is refused rather than
   # queued behind a server that is on its way out.

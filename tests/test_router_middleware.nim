@@ -552,4 +552,168 @@ block:
 
   echo "  multi-reactor live HTTP + RFC 9110 Allow + TSan stress: ok"
 
+# 4. QW-6: mount composes middlewares outer-to-inner as
+#    router.global -> group -> subRouter.global -> subRoute(group), in-process.
+proc testMountMiddlewareOrder() =
+  var
+    router: Router
+    trace: seq[string]
+
+  router.notFoundHandler = proc(request: Request) =
+    trace.add("404")
+  router.methodNotAllowedHandler = proc(request: Request) =
+    trace.add("405")
+  router.errorHandler = proc(request: Request, e: ref Exception) =
+    doAssert false, "unexpected error: " & e.msg
+
+  proc tag(name: string): Middleware =
+    let n = name
+    return proc(request: Request, next: RequestHandler) =
+      trace.add(n & "-pre")
+      next(request)
+      trace.add(n & "-post")
+
+  router.use(tag("g1"))
+
+  var sub: Router
+  sub.use(tag("subGlobal"))
+  sub.group("/inner", proc(ig: var RouteGroup) =
+    ig.use(tag("subGroup"))
+    ig.get("/thing", proc(request: Request) =
+      trace.add("handler")
+      request.responseStatus = 200
+    )
+  )
+
+  router.group("/api", proc(api: var RouteGroup) =
+    api.use(tag("group"))
+    api.mount("/v2", sub)
+  )
+
+  let h = router.toHandler()
+  let req = cast[Request](allocShared0(sizeof(RequestObj)))
+  defer:
+    `=destroy`(req[])
+    deallocShared(req)
+
+  req.httpMethod = "GET"
+  req.path = "/api/v2/inner/thing"
+  h(req)
+  doAssert req.responseStatus == 200
+  doAssert trace == @[
+    "g1-pre", "group-pre", "subGlobal-pre", "subGroup-pre",
+    "handler",
+    "subGroup-post", "subGlobal-post", "group-post", "g1-post"
+  ], $trace
+
+  echo "  mount middleware composition order: ok"
+
+testMountMiddlewareOrder()
+
+# 5. QW-6: mounted sub-router and autoHead over live multi-reactor HTTP:
+#    wire routing, 405 Allow on mounted paths, HEAD served by GET with the
+#    body stripped and Content-Length preserved.
+const mountPort = Port(8164)
+
+var
+  mountedServer: Server
+  mountedDriverThread: Thread[void]
+  mountedDriverFailed: Atomic[bool]
+
+proc buildMountedRouter(): RequestHandler =
+  var router: Router
+  router.autoHead = true
+
+  var users: Router
+  users.get("/", proc(request: Request) =
+    request.respond(200, body = "users-root")
+  )
+  users.get("/@id", proc(request: Request) =
+    request.respond(200, body = "user:" & request.pathParams["id"])
+  )
+  users.post("/@id", proc(request: Request) =
+    request.respond(201, body = "created")
+  )
+  router.mount("/users", users)
+
+  router.get("/plain", proc(request: Request) =
+    request.respond(200, body = "plain-body-for-head-test")
+  )
+  router.toHandler()
+
+proc mountedDriverProc() {.thread.} =
+  try:
+    mountedServer.waitUntilReady()
+
+    block mountedRoutesOnTheWire:
+      let root = exchange(mountPort,
+        "GET /users HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      doAssert root.startsWith("HTTP/1.1 200 "), root
+      doAssert bodyOf(root) == "users-root"
+
+      let one = exchange(mountPort,
+        "GET /users/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      doAssert one.startsWith("HTTP/1.1 200 "), one
+      doAssert bodyOf(one) == "user:7"
+
+      let created = exchange(mountPort,
+        "POST /users/7 HTTP/1.1\r\nHost: localhost\r\n" &
+        "Content-Length: 0\r\nConnection: close\r\n\r\n")
+      doAssert created.startsWith("HTTP/1.1 201 "), created
+
+      let notAllowed = exchange(mountPort,
+        "DELETE /users/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      doAssert notAllowed.startsWith("HTTP/1.1 405 "), notAllowed
+      doAssert headerValue(notAllowed, "Allow") == "GET, HEAD, POST",
+        "unexpected Allow: " & headerValue(notAllowed, "Allow")
+
+    block autoHeadOnTheWire:
+      let get = exchange(mountPort,
+        "GET /plain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      doAssert get.startsWith("HTTP/1.1 200 "), get
+      doAssert bodyOf(get) == "plain-body-for-head-test"
+      let contentLength = headerValue(get, "Content-Length")
+      doAssert contentLength == $len("plain-body-for-head-test"), get
+
+      # HEAD is routed to the GET handler: same headers, no body bytes.
+      let head = exchange(mountPort,
+        "HEAD /plain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      doAssert head.startsWith("HTTP/1.1 200 "), head
+      doAssert headerValue(head, "Content-Length") == contentLength, head
+      doAssert bodyOf(head) == "", repr(head)
+
+      let headParam = exchange(mountPort,
+        "HEAD /users/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      doAssert headParam.startsWith("HTTP/1.1 200 "), headParam
+      doAssert headerValue(headParam, "Content-Length") == $len("user:7"), headParam
+      doAssert bodyOf(headParam) == "", repr(headParam)
+
+      # 405 Allow lists HEAD wherever GET is allowed.
+      let notAllowed = exchange(mountPort,
+        "DELETE /plain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      doAssert notAllowed.startsWith("HTTP/1.1 405 "), notAllowed
+      doAssert headerValue(notAllowed, "Allow") == "GET, HEAD",
+        "unexpected Allow: " & headerValue(notAllowed, "Allow")
+
+      let missing = exchange(mountPort,
+        "HEAD /missing HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      doAssert missing.startsWith("HTTP/1.1 404 "), missing
+  except Exception as e:
+    stderr.writeLine("mountedDriverProc failed: ", e.msg)
+    mountedDriverFailed.store(true, moRelease)
+  finally:
+    mountedServer.close()
+
+block:
+  mountedServer = newServer(
+    buildMountedRouter(),
+    config = serverConfig(ioThreads = 2, workerThreads = 2)
+  )
+  createThread(mountedDriverThread, mountedDriverProc)
+  mountedServer.serve(mountPort)
+  joinThread(mountedDriverThread)
+  doAssert not mountedDriverFailed.load(moAcquire)
+
+  echo "  mounted sub-router + autoHead live HTTP: ok"
+
 echo "test_router_middleware: OK"

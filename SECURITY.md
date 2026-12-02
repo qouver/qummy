@@ -38,13 +38,13 @@ asked not to.
 ## Supported versions
 
 Only the latest minor release gets security fixes: at the time of writing,
-`0.9.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
+`0.10.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
 and earlier are not maintained by us, and upstream is unmaintained.
 
 Upgrade with:
 
 ```
-nimble install qummy@0.9.1
+nimble install qummy@0.10.0
 ```
 
 ## Scope
@@ -56,8 +56,17 @@ and response I/O (`reactor.nim`, `listener.nim`, `workers.nim`, `http_conn.nim`,
 `common.nim`), protocol parsers and codecs (`http_parse.nim`, `ws_frames.nim`,
 `compression.nim`, `multipart.nim`), and the routing, logging, and security/DX
 modules (`routers.nim`, `fileloggers.nim`, `static_files.nim`,
-`trusted_proxy.nim`, `ip_limits.nim`, `ratelimit.nim`, `middlewares.nim`,
-`cookies.nim`, `helpers.nim`, `metrics.nim`).
+`static_encoding.nim`, `trusted_proxy.nim`, `ip_limits.nim`, `ratelimit.nim`,
+`middlewares.nim`, `cookies.nim`, `helpers.nim`, `health.nim`,
+`metrics.nim`).
+
+`staticDirHandler`'s path containment is one of these security boundaries, not
+a convenience: it runs on the open descriptor on Linux (`/proc/self/fd`) and
+macOS (`F_GETPATH`); on FreeBSD, OpenBSD and NetBSD the component-wise
+`openat` walk from a pinned root descriptor is itself the containment proof,
+so since 0.10.0 no canonical-path re-verification runs there. A symlink or
+dotfile escape out of the configured root is a vulnerability on every
+supported target, on every one of those paths.
 
 Out of scope: findings that require a modified Qummy source tree, a build
 without `--threads:on`, denial of service that requires the operator to disable

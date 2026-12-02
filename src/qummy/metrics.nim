@@ -112,7 +112,7 @@ proc prometheusMetrics*(
   prefix = "qummy"
 ): string {.raises: [], gcsafe.} =
   ## `formatPrometheus` for a live server, reading one weak snapshot.
-  formatPrometheus(server.metrics(), prefix, "0.9.1")
+  formatPrometheus(server.metrics(), prefix, "0.10.0")
 
 proc metricsHandler*(
   server: Server,

@@ -495,6 +495,9 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
   ## `close()` was called and a drain window is configured: stop accepting and
   ## stop reading on this reactor, while still draining in-flight responses.
   let server = reactor.server
+  # A drain reached through the reactor loop (not only `close()`) still flips
+  # the readiness probe, so the flag is stored here too.
+  server.drainingFlag.store(true, moRelease)
   reactor.draining = true
   reactor.drainDeadlineAt = epochTime() + server.shutdownDrainTimeout
   # Snapshot pre-drain close reasons before idle keep-alive connections close

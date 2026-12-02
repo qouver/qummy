@@ -5,7 +5,7 @@
 ## failing case reports the bytes it got instead of waiting out a read timeout.
 
 import qummy, qummy/server_types, qummy/routers, qummy/middlewares, ./raw_tcp
-import std/[sets, strutils]
+import std/[atomics, json, locks, monotimes, os, sets, strutils, unicode]
 
 const port = Port(8141)
 
@@ -334,5 +334,326 @@ block recoveryWithNilServerDoesNotCrash:
   mw(req, proc(r: Request) {.gcsafe.} =
     raise newException(ValueError, "boom after commit")
   )
+
+# QW-1: accessLogMiddleware. Lines are captured through the server's
+# logHandler; the log runs in a `finally` after `next` returns, so a line can
+# land after the response bytes — assertions poll for the line they need
+# instead of assuming it is already there.
+
+var
+  capturedLock: Lock
+  capturedLines: seq[string]
+
+initLock(capturedLock)
+
+proc captureLog(level: LogLevel, args: varargs[string]) {.gcsafe.} =
+  # Appended from worker threads and read by the client thread; the lock keeps
+  # the seq consistent and the cast only satisfies the compiler, as in
+  # test_log_handler.nim.
+  {.cast(gcsafe).}:
+    withLock capturedLock:
+      capturedLines.add args.join("")
+
+proc capturedSnapshot(): seq[string] =
+  {.cast(gcsafe).}: # See captureLog: the lock, not the compiler, guards this.
+    withLock capturedLock:
+      result = capturedLines
+
+proc waitForLine(needle: string): string =
+  ## The first captured line containing `needle`, or "" after 2 s.
+  let deadline = getMonoTime().ticks + 2_000_000_000'i64
+  while true:
+    for line in capturedSnapshot():
+      if line.contains(needle):
+        return line
+    if getMonoTime().ticks >= deadline:
+      return ""
+    sleep(5)
+
+const accessLogPort = Port(8183)
+
+proc askAccessLog(requestLine: string, extra = ""): string =
+  exchange(
+    accessLogPort,
+    requestLine & "\r\nHost: localhost\r\nConnection: close\r\n" & extra & "\r\n"
+  )
+
+proc buildAccessLogRouter(): Router =
+  var router: Router
+  var cfg = defaultAccessLogConfig()
+  cfg.skipPaths = @["/healthz"]
+  cfg.includeUserAgent = true
+  router.use(accessLogMiddleware(cfg))
+  router.use(recoveryMiddleware())
+  router.get("/", proc(request: Request) {.gcsafe.} =
+    request.respond(200, body = "ok")
+  )
+  router.get("/healthz", proc(request: Request) {.gcsafe.} =
+    request.respond(200, body = "ok")
+  )
+  router.get("/raise", proc(request: Request) {.gcsafe.} =
+    raise newException(ValueError, "access log test boom")
+  )
+  router
+
+let accessLogServer = newServer(buildAccessLogRouter(), logHandler = captureLog)
+
+proc accessLogClientWorker() {.thread.} =
+  for i in 0 ..< 10:
+    let raw = askAccessLog("GET / HTTP/1.1")
+    doAssert raw.contains("200"), raw
+
+proc accessLogClientProc() {.thread.} =
+  accessLogServer.waitUntilReady()
+
+  block textLineHasEveryField:
+    let raw = askAccessLog(
+      "GET / HTTP/1.1", "X-Request-Id: trace-1\r\nUser-Agent: test-agent\r\n"
+    )
+    doAssert raw.contains("200"), raw
+    let line = waitForLine("method=GET")
+    doAssert line.contains("path=/ status=200"), line
+    doAssert line.contains("latency_ms="), line
+    let latency = line.split("latency_ms=")[1].split(' ')[0]
+    doAssert latency.contains('.') and latency.parseFloat >= 0.0, line
+    doAssert line.contains("client_ip="), line
+    doAssert line.contains("request_id=trace-1"), line
+    doAssert line.contains("user_agent=test-agent"), line
+
+  block skipPathsBypass:
+    let raw = askAccessLog("GET /healthz HTTP/1.1")
+    doAssert raw.contains("200"), raw
+    sleep(200) # The line would have landed by now if one were written.
+    for line in capturedSnapshot():
+      doAssert not line.contains("path=/healthz"), line
+
+  block exceptionPathIsLogged:
+    let raw = askAccessLog("GET /raise HTTP/1.1")
+    doAssert raw.contains("500"), raw
+    let line = waitForLine("path=/raise")
+    doAssert line.contains("status=500"), line
+
+  block queryStringIsOffByDefault:
+    let raw = askAccessLog("GET /?token=secret123 HTTP/1.1")
+    doAssert raw.contains("200"), raw
+    sleep(200)
+    for line in capturedSnapshot():
+      doAssert not line.contains("token"), line
+      doAssert not line.contains("secret123"), line
+
+  block logInjectionIsEscaped:
+    let raw = askAccessLog("GET /inj%0d%0aX-Forged:%20yes HTTP/1.1")
+    doAssert raw.contains("404"), raw
+    let line = waitForLine("X-Forged")
+    doAssert line.len > 0, "no log line for the injection attempt"
+    doAssert line.contains("\\x0d\\x0a"), line
+    for captured in capturedSnapshot():
+      doAssert '\r' notin captured and '\n' notin captured, repr(captured)
+
+  block c1EscapesAndInvalidUtf8AreEscaped:
+    # Percent-decoded C1 terminal escapes (CSI/OSC/ST) and overlong UTF-8
+    # must not reach the text log raw; a valid UTF-8 path stays readable.
+    for (payload, escaped) in [
+      ("%c2%9b", "\\xc2\\x9b"),
+      ("%c2%9d", "\\xc2\\x9d"),
+      ("%c2%9c", "\\xc2\\x9c"),
+      ("%c0%8a", "\\xc0\\x8a"),
+    ]:
+      let raw = askAccessLog("GET /inj" & payload & " HTTP/1.1")
+      doAssert raw.contains("404"), raw
+      let line = waitForLine(escaped)
+      doAssert line.len > 0, "no escaped log line for " & payload
+    let raw = askAccessLog("GET /caf%C3%A9 HTTP/1.1")
+    doAssert raw.contains("404"), raw
+    let cafe = waitForLine("path=/café")
+    doAssert cafe.len > 0, "a valid UTF-8 path was not logged readably"
+    for line in capturedSnapshot():
+      doAssert validateUtf8(line) == -1, repr(line)
+      for b in line:
+        doAssert b.uint8 < 0x80 or b.uint8 > 0x9F, repr(line)
+
+  block concurrentWorkersAllLog:
+    const numClients = 4
+    let before = capturedSnapshot().len
+    var clients: array[numClients, Thread[void]]
+    for i in 0 ..< numClients:
+      createThread(clients[i], accessLogClientWorker)
+    for i in 0 ..< numClients:
+      joinThread(clients[i])
+    let deadline = getMonoTime().ticks + 2_000_000_000'i64
+    while capturedSnapshot().len < before + numClients * 10 and
+      getMonoTime().ticks < deadline:
+      sleep(5)
+    doAssert capturedSnapshot().len >= before + numClients * 10,
+      "missing access log lines: " & $capturedSnapshot().len
+
+  accessLogServer.close()
+
+var accessLogThread: Thread[void]
+createThread(accessLogThread, accessLogClientProc)
+accessLogServer.serve(accessLogPort)
+joinThread(accessLogThread)
+
+# QW-1: request.server == nil must be a safe no-op, and an exception from
+# `next` must propagate after the (skipped) log attempt.
+block accessLogWithNilServerDoesNotCrash:
+  let mw = accessLogMiddleware()
+  let req = cast[Request](allocShared0(sizeof(RequestObj)))
+  defer: deallocShared(req)
+  req.server = nil
+  mw(req, proc(r: Request) {.gcsafe.} = discard)
+  doAssertRaises ValueError:
+    mw(req, proc(r: Request) {.gcsafe.} =
+      raise newException(ValueError, "boom through the log")
+    )
+
+# QW-1: alfJson. One RFC 8259 object per line, query string included because
+# this config opts in, control chars and invalid UTF-8 escaped.
+const accessLogJsonPort = Port(8184)
+
+proc askAccessLogJson(requestLine: string, extra = ""): string =
+  exchange(
+    accessLogJsonPort,
+    requestLine & "\r\nHost: localhost\r\nConnection: close\r\n" & extra & "\r\n"
+  )
+
+proc buildAccessLogJsonRouter(): Router =
+  var router: Router
+  var cfg = defaultAccessLogConfig()
+  cfg.format = alfJson
+  cfg.includeQuery = true
+  router.use(accessLogMiddleware(cfg))
+  # No recovery on purpose: the exception must propagate through the access
+  # log's finally and still be logged before the worker answers 500.
+  router.get("/", proc(request: Request) {.gcsafe.} =
+    request.respond(200, body = "ok")
+  )
+  router.get("/raise", proc(request: Request) {.gcsafe.} =
+    raise newException(ValueError, "unrecovered boom")
+  )
+  router
+
+let accessLogJsonServer =
+  newServer(buildAccessLogJsonRouter(), logHandler = captureLog)
+
+proc accessLogJsonClientProc() {.thread.} =
+  accessLogJsonServer.waitUntilReady()
+  {.cast(gcsafe).}: # See captureLog.
+    withLock capturedLock:
+      capturedLines.setLen(0)
+
+  block jsonLineIsValidAndIncludesQuery:
+    let raw = askAccessLogJson(
+      "GET /?token=abc&x=1 HTTP/1.1", "X-Request-Id: req-9\r\n"
+    )
+    doAssert raw.contains("200"), raw
+    let line = waitForLine("\"method\":\"GET\"")
+    doAssert '\r' notin line and '\n' notin line, repr(line)
+    let doc = parseJson(line) # Raises if the line is not valid JSON.
+    doAssert doc["path"].getStr == "/?token=abc&x=1", line
+    doAssert doc["status"].getInt == 200, line
+    doAssert doc["latency_ms"].getFloat >= 0.0, line
+    doAssert doc["client_ip"].getStr.len > 0, line
+    doAssert doc["request_id"].getStr == "req-9", line
+
+  block jsonEscapesControlCharsAndInvalidUtf8:
+    let raw = askAccessLogJson("GET /inj%0d%0atab%09end HTTP/1.1")
+    doAssert raw.contains("404"), raw
+    let line = waitForLine("\\u000d")
+    doAssert '\r' notin line, repr(line)
+    let doc = parseJson(line)
+    doAssert doc["path"].getStr == "/inj\r\ntab\tend", repr(doc["path"].getStr)
+    doAssert doc["status"].getInt == 404, line
+
+    let raw2 = askAccessLogJson("GET /u%ffx HTTP/1.1")
+    doAssert raw2.contains("404"), raw2
+    let line2 = waitForLine("\\ufffd")
+    let doc2 = parseJson(line2)
+    doAssert doc2["path"].getStr == "/u\u{FFFD}x", repr(doc2["path"].getStr)
+
+  block jsonExceptionStillLogged:
+    let raw = askAccessLogJson("GET /raise HTTP/1.1")
+    doAssert raw.contains("500"), raw
+    let line = waitForLine("\"path\":\"/raise\"")
+    doAssert line.len > 0, "the raised exception was not logged"
+    doAssert parseJson(line)["status"].getInt == 500, line
+
+  accessLogJsonServer.close()
+
+var accessLogJsonThread: Thread[void]
+createThread(accessLogJsonThread, accessLogJsonClientProc)
+accessLogJsonServer.serve(accessLogJsonPort)
+joinThread(accessLogJsonThread)
+
+# QW-3: bodyLimitMiddleware. The parser-level maxBodyLen still bounds socket
+# buffering; this is the tighter per-route ceiling on top of it.
+const bodyLimitPort = Port(8185)
+
+var bodyLimitHandlerCalls: Atomic[int]
+
+proc askBodyLimit(requestLine: string, extra: string, body = ""): string =
+  exchange(
+    bodyLimitPort,
+    requestLine & "\r\nHost: localhost\r\nConnection: close\r\n" & extra &
+      "\r\n" & body
+  )
+
+proc buildBodyLimitRouter(): Router =
+  var router: Router
+  router.group("/api", proc(g: var RouteGroup) =
+    g.use(bodyLimitMiddleware(8))
+    g.post("/small", proc(request: Request) {.gcsafe.} =
+      discard bodyLimitHandlerCalls.fetchAdd(1, moRelaxed) # handler-ran marker
+      request.respond(200, body = "got:" & request.body)
+    )
+  )
+  router.group("/zero", proc(g: var RouteGroup) =
+    g.use(bodyLimitMiddleware(0))
+    g.post("/z", proc(request: Request) {.gcsafe.} =
+      request.respond(200, body = "zero-ok")
+    )
+  )
+  router
+
+let bodyLimitServer = newServer(buildBodyLimitRouter())
+
+proc bodyLimitClientProc() {.thread.} =
+  bodyLimitServer.waitUntilReady()
+
+  block exactBoundaryIsAllowed:
+    let raw = askBodyLimit(
+      "POST /api/small HTTP/1.1", "Content-Length: 8\r\n", "12345678"
+    )
+    doAssert raw.contains("200"), raw
+    doAssert bodyOf(raw) == "got:12345678", raw
+
+  block oneByteOverIs413AndHandlerNeverRuns:
+    let callsBefore = bodyLimitHandlerCalls.load(moRelaxed)
+    let raw = askBodyLimit(
+      "POST /api/small HTTP/1.1", "Content-Length: 9\r\n", "123456789"
+    )
+    doAssert raw.contains("HTTP/1.1 413"), raw
+    # Empty body, matching the parser-level maxBodyLen 413.
+    doAssert bodyOf(raw) == "", raw
+    doAssert bodyLimitHandlerCalls.load(moRelaxed) == callsBefore,
+      "the handler ran for a body over the limit"
+
+  block zeroLimitBlocksAnyNonEmptyBody:
+    let raw = askBodyLimit("POST /zero/z HTTP/1.1", "Content-Length: 1\r\n", "x")
+    doAssert raw.contains("HTTP/1.1 413"), raw
+    let empty = askBodyLimit("POST /zero/z HTTP/1.1", "Content-Length: 0\r\n")
+    doAssert empty.contains("200"), empty
+    doAssert bodyOf(empty) == "zero-ok", empty
+
+  bodyLimitServer.close()
+
+var bodyLimitThread: Thread[void]
+createThread(bodyLimitThread, bodyLimitClientProc)
+bodyLimitServer.serve(bodyLimitPort)
+joinThread(bodyLimitThread)
+
+block negativeMaxBytesIsRejectedAtConstruction:
+  doAssertRaises ValueError:
+    discard bodyLimitMiddleware(-1)
 
 echo "test_middlewares: PASS"

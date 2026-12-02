@@ -4,6 +4,61 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.10.0 - 2026-12-02
+
+Zero breaking API changes and zero new runtime dependencies. Cross-language
+quick wins: production middleware and probes, precompressed static assets,
+typed request helpers, composable sub-routers, and broader platform proof.
+
+### Added
+
+- **`accessLogMiddleware` (`qummy/middlewares`):** text or JSON access logs
+  with monotonic latency, status, client IP, and request ID. Query strings
+  and User-Agent are off by default; paths, IDs, and User-Agent are escaped
+  against CR/LF log forging and C1 terminal escapes; exceptions raised before
+  the response commits are still logged.
+- **`bodyLimitMiddleware` (`qummy/middlewares`):** per-route 413 ceiling on
+  top of the global `serverConfig(maxBodyLen)` socket-level bound; negative
+  limits raise `ValueError` at construction.
+- **Health and readiness probes (`qummy/health`):** `healthHandler` and
+  `readinessHandler` (liveness/readiness are path-agnostic; mount at
+  `/healthz` and `/readyz`), plus `server.isDraining()` backed by a lock-free
+  atomic set before the shutdown drain wait. Readiness answers 503 with
+  `Retry-After` while draining and runs caller-supplied checks that fail
+  closed on exceptions.
+- **Precompressed static assets (`qummy/static_files`):**
+  `precompressedBrotli` / `precompressedGzip` (both default `false`) serve
+  `.br`/`.gz` sidecars via `sendfile` with RFC 9110 `Accept-Encoding`
+  q-value negotiation, `Vary: Accept-Encoding`, per-encoding weak `ETag`s,
+  and transparent fallback to the identity file. Sidecars resolve through
+  the same descriptor-validated containment path, never use `indexFile`,
+  and `Range` requests keep the uncompressed file.
+- **Typed request helpers (`qummy/helpers`):** `param`/`paramInt`/`query`/
+  `queryInt` plus non-raising `tryParamInt`/`tryQueryInt` (strict base-10
+  `int64`, overflow-safe), `bearerToken` (case-insensitive scheme, strict
+  RFC 6750 token), `respondNoContent`, and RFC 9457 `respondProblem` with
+  `application/problem+json`.
+- **`Router.mount` (`qummy/routers`):** compose sub-routers into a router or
+  route group with snapshot semantics and middleware order
+  `router.global -> group -> subRouter.global -> subRoute`. Opt-in
+  `router.autoHead` (default `false`) answers `HEAD` from the matching `GET`
+  handler; an explicit `HEAD` route always wins.
+- **Windows runtime CI:** `.github/workflows/windows.yml` (non-required,
+  isolated like `macos.yml`) runs `nim check` plus ten portable test suites
+  on `windows-latest`.
+- **Cross-language benchmark rows:** optional `fastify` and `axum` servers
+  in `bench/run.sh` (clean `Skipped` rows when the toolchain is absent) and
+  `bench/run_linux_container.sh` for a reproducible Linux run.
+
+### Changed
+
+- **BSD static-file containment:** on FreeBSD/OpenBSD/NetBSD the
+  component-wise `openat` walk from the pinned root descriptor is now the
+  containment proof; the `/proc/self/fd` / `F_GETPATH` canonical-path
+  re-verification is no longer required there. With `allowDotfiles = false`,
+  intermediate path segments with dot-names are rejected before symlink
+  expansion on every platform (`404`; previously served on Linux and macOS).
+
 ## 0.9.2 - 2026-12-02
 
 Zero breaking API changes.

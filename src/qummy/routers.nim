@@ -18,6 +18,12 @@ type
       ## Called when the HTTP method is not registered for the route
     errorHandler*: RequestErrorHandler
       ## Called when the route request handler raises an Exception
+    autoHead*: bool
+      ## When true, a `HEAD` request that matches no explicit `HEAD` route is
+      ## answered by the matching `GET` handler (RFC 9110 9.3.2: same headers
+      ## as `GET`, no body), and `405 Allow` lists `HEAD` wherever `GET` is
+      ## allowed. Off by default, so 0.9.x routers keep answering `405` to
+      ## `HEAD` on `GET`-only routes.
     routes: seq[Route]
     middlewares: seq[Middleware]
 
@@ -198,6 +204,61 @@ proc group*(
   )
   if body != nil:
     body(child)
+
+proc mountRoutes(
+  router: var Router,
+  fullPrefix: string,
+  groupMiddlewares: seq[Middleware],
+  subRouter: Router
+) =
+  for route in subRouter.routes:
+    let subPath = "/" & route.parts.join("/")
+    router.addRouteInternal(
+      route.httpMethod,
+      joinRoutePath(fullPrefix, subPath),
+      route.handler,
+      groupMiddlewares & subRouter.middlewares & route.middlewares
+    )
+
+proc mount*(
+  router: var Router,
+  prefix: string,
+  subRouter: Router
+) {.raises: [ValueError].} =
+  ## Copies every route of `subRouter` into `router` under `prefix`, like Chi
+  ## `r.Mount` or Axum `Router::nest`. The copy is a snapshot: routes added to
+  ## `subRouter` afterwards do not appear in `router`. Middlewares compose
+  ## outer-to-inner: `router`'s global middlewares (which wrap dispatch as
+  ## usual), then `subRouter`'s global middlewares, then each mounted route's
+  ## own middlewares.
+  if prefix.len == 0 or prefix[0] != '/':
+    raise newException(ValueError, "Mount prefix must begin with /")
+  try:
+    router.mountRoutes(normalizePrefix(prefix), @[], subRouter)
+  except QummyError as e:
+    raise newException(ValueError, e.msg)
+
+proc mount*(
+  group: var RouteGroup,
+  prefix: string,
+  subRouter: Router
+) {.raises: [ValueError].} =
+  ## Copies every route of `subRouter` into the owning router under `prefix`
+  ## joined to `group`'s prefix. Same snapshot and middleware composition
+  ## rules as `router.mount`, with the group's middlewares wrapping the
+  ## sub-router's.
+  if group.router == nil:
+    raise newException(ValueError, "RouteGroup is not attached to a Router")
+  if prefix.len == 0 or prefix[0] != '/':
+    raise newException(ValueError, "Mount prefix must begin with /")
+  try:
+    group.router[].mountRoutes(
+      joinRoutePath(group.prefix, normalizePrefix(prefix)),
+      group.middlewares,
+      subRouter
+    )
+  except QummyError as e:
+    raise newException(ValueError, e.msg)
 
 template defineHttpVerb(procName: untyped, httpMethodName: static string) =
   proc procName*(
@@ -548,12 +609,18 @@ proc compileRoutes(
           entry.hasLaterFallback = true
 
   for _, entry in staticRoutes.mpairs:
-    if entry.handlers.len == 1:
+    if entry.handlers.len == 1 and
+      not (router.autoHead and entry.handlers[0][0] == "GET"):
       entry.allowHeader = entry.handlers[0][0]
     else:
-      var methods = newSeqOfCap[string](entry.handlers.len)
+      var methods = newSeqOfCap[string](entry.handlers.len + 1)
       for pair in entry.handlers:
         methods.add(pair[0])
+      if router.autoHead and "HEAD" notin methods:
+        # autoHead serves HEAD from the GET handler, so Allow lists it.
+        let getIdx = methods.find("GET")
+        if getIdx >= 0:
+          methods.insert("HEAD", getIdx + 1)
       entry.allowHeader = methods.join(", ")
 
 proc toHandler*(router: Router): RequestHandler =
@@ -565,6 +632,7 @@ proc toHandler*(router: Router): RequestHandler =
   let
     compiledStatic = move staticRoutes
     compiledFallback = move fallbackRoutes
+    autoHead = router.autoHead
     notFoundHandler = router.notFoundHandler
     methodNotAllowedHandler = router.methodNotAllowedHandler
     errorHandler = router.errorHandler
@@ -598,6 +666,7 @@ proc toHandler*(router: Router): RequestHandler =
       var
         matchedSomeRoute = false
         allowed: seq[string]
+        autoHeadGet: RequestHandler
 
       if compiledStatic.len > 0:
         compiledStatic.withValue(request.path, entry):
@@ -607,6 +676,21 @@ proc toHandler*(router: Router): RequestHandler =
                 request.pathParams.setLen(0)
               pair[1](request)
               return
+          if autoHead and request.httpMethod == "HEAD":
+            # No explicit HEAD handler: answer from the GET handler; the
+            # response writer strips the body and keeps Content-Length.
+            # A later fallback route may still match HEAD explicitly and
+            # must win, so defer the GET answer until fallbacks ran.
+            for pair in entry.handlers:
+              if pair[0] == "GET":
+                if entry.hasLaterFallback:
+                  autoHeadGet = pair[1]
+                else:
+                  if request.pathParams.len > 0:
+                    request.pathParams.setLen(0)
+                  pair[1](request)
+                  return
+                break
           matchedSomeRoute = true
           if not entry.hasLaterFallback:
             request.allowMethods = entry.allowHeader
@@ -614,42 +698,71 @@ proc toHandler*(router: Router): RequestHandler =
             return
           for pair in entry.handlers:
             addUniqueMethod(allowed, pair[0])
+            if autoHead and pair[0] == "GET":
+              addUniqueMethod(allowed, "HEAD")
 
       if compiledFallback.len > 0:
         var
           stackSegs: array[maxStackSegments, PathSegment]
           heapSegs: seq[PathSegment]
         let segCount = collectPathSegments(request.path, stackSegs, heapSegs)
+
+        template matchSegs(route: CompiledRoute, capture: static bool): bool =
+          if heapSegs.len > 0:
+            when capture:
+              matchCompiledRoute(
+                route, request.path, heapSegs, captureParams = true, request
+              )
+            else:
+              matchCompiledRoute(
+                route, request.path, heapSegs, captureParams = false
+              )
+          else:
+            when capture:
+              matchCompiledRoute(
+                route,
+                request.path,
+                stackSegs.toOpenArray(0, segCount - 1),
+                captureParams = true,
+                request
+              )
+            else:
+              matchCompiledRoute(
+                route,
+                request.path,
+                stackSegs.toOpenArray(0, segCount - 1),
+                captureParams = false
+              )
+
         for route in compiledFallback:
           let sameMethod = request.httpMethod == route.httpMethod
           let matched =
-            if sameMethod:
-              if heapSegs.len > 0:
-                matchCompiledRoute(route, request.path, heapSegs, captureParams = true, request)
-              else:
-                matchCompiledRoute(
-                  route,
-                  request.path,
-                  stackSegs.toOpenArray(0, segCount - 1),
-                  captureParams = true,
-                  request
-                )
-            else:
-              if heapSegs.len > 0:
-                matchCompiledRoute(route, request.path, heapSegs, captureParams = false)
-              else:
-                matchCompiledRoute(
-                  route,
-                  request.path,
-                  stackSegs.toOpenArray(0, segCount - 1),
-                  captureParams = false
-                )
+            if sameMethod: matchSegs(route, true)
+            else: matchSegs(route, false)
           if matched:
             matchedSomeRoute = true
             if sameMethod:
               route.handler(request)
               return
             addUniqueMethod(allowed, route.httpMethod)
+            if autoHead and route.httpMethod == "GET":
+              addUniqueMethod(allowed, "HEAD")
+
+        if autoHeadGet != nil:
+          # No explicit HEAD route matched in the fallbacks; the static
+          # entry's GET now answers, ahead of any fallback GET retry to
+          # match the static-before-fallback precedence of GET dispatch.
+          if request.pathParams.len > 0:
+            request.pathParams.setLen(0)
+          autoHeadGet(request)
+          return
+
+        if autoHead and request.httpMethod == "HEAD":
+          # No explicit HEAD route matched; retry the path as GET.
+          for route in compiledFallback:
+            if route.httpMethod == "GET" and matchSegs(route, true):
+              route.handler(request)
+              return
 
       if matchedSomeRoute: # We matched a route but not the HTTP method
         request.allowMethods = allowed.join(", ")
