@@ -9,6 +9,12 @@ import ./server_types, ./response_io, webby/httpheaders
 
 const metricsVersion* = "0.0.4"
 
+const qummyVersion* = "0.10.0"
+  ## The library version, kept in one place. `prometheusMetrics` labels its
+  ## build-info gauge from it, `test_metrics` asserts that label, and the
+  ## release pre-flight compares it against the tag, so a stale copy fails a
+  ## test or the workflow instead of shipping.
+
 type
   MetricLine = tuple[name, help, kind, value: string]
 
@@ -111,8 +117,9 @@ proc prometheusMetrics*(
   server: Server,
   prefix = "qummy"
 ): string {.raises: [], gcsafe.} =
-  ## `formatPrometheus` for a live server, reading one weak snapshot.
-  formatPrometheus(server.metrics(), prefix, "0.10.0")
+  ## `formatPrometheus` for a live server, reading one weak snapshot. The
+  ## build-info label is `qummyVersion`, the single source of truth.
+  formatPrometheus(server.metrics(), prefix, qummyVersion)
 
 proc metricsHandler*(
   server: Server,

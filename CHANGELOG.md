@@ -4,6 +4,16 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## Unreleased
+
+### Added
+
+- **`qummyVersion` (`qummy/metrics`):** the library version as a single
+  exported constant. `prometheusMetrics` now labels its build-info gauge from
+  it instead of a hand-edited literal, and the release workflow compares it
+  against the tag, so a stale version string fails a test or the pre-flight
+  instead of shipping.
+
 ## 0.10.0 - 2026-12-02
 
 Zero breaking API changes and zero new runtime dependencies. Cross-language

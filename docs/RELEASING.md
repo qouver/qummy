@@ -16,6 +16,9 @@ All true before the tag exists:
 - `CHANGELOG.md` has a heading for the version being tagged.
 - `version` in `qummy.nimble` equals the tag, without the `0.` prefix stripped
   or added: tag `0.9.1` needs `version = "0.9.1"`.
+- The tag is annotated and signed; `git verify-tag` passes. Signing lapsed at
+  0.9.2 (see Tag incidents); the 0.7.1 through 0.9.1 practice is restored, and
+  the unsigned 0.9.2 and 0.10.0 tags are historical, not re-cut.
 - The `nimble install` line in `README.md` names the version being tagged.
 - The API reference on `gh-pages` has been rebuilt from the commit being
   tagged, one commit for the rebuild, pushed before the tag.
@@ -65,11 +68,20 @@ writes then still load the `dochack.js` already on the branch. The only line
 that differs between two builds of the same commit is the `Generated:`
 timestamp; if the diff is only that, do not commit it.
 
+The branch also carries a reference build for 0.7.0, though no 0.7.0 tag
+exists: that work shipped as 0.7.1 (see `CHANGELOG.md`). The page is a
+historical record; leave it in place.
+
 ## Batch rule
 
-A tag ships a fix, not a pull request. Several merged pull requests may ride
-one tag; we do not tag per merge. Hold the tag until the next version is worth
-installing, then cut it once.
+A release batches whatever is on `main` when the accumulated changes are worth
+installing; we do not tag per merge. A fix that cannot wait may ship the same
+day as its own patch tag (0.9.1 followed 0.9.0 by five hours on 2026-12-02),
+but a same-day patch still goes through the full pre-flight.
+
+`CHANGELOG.md` carries an `## Unreleased` heading below the intro lines.
+Merged work that has no tag yet accumulates there; cutting a release renames
+that heading to the version and date.
 
 ## A tag is permanent
 
@@ -79,6 +91,19 @@ still do both. Treat a cut tag as permanent anyway, because the admin path is
 not something the release process should rely on. A badly cut tag ships the
 wrong version forever, so the pre-flight above is not optional. If a release is
 wrong, cut the next patch version; never reuse one.
+
+## Tag incidents
+
+A force-moved tag must be recorded in the release notes for the version it
+ships. One incident so far:
+
+- **2026-12-02, 0.9.2.** The first push pointed at `1b2305d`, not an ancestor
+  of `main`, and the ancestry gate refused the release in 9 seconds (run
+  46836355465). The tag was then force-moved onto `main` through the
+  ruleset's OrganizationAdmin bypass and re-cut unsigned; the release shipped
+  with the README still pinning 0.9.1 and no gh-pages rebuild. This is why
+  the ancestry gate exists and why the pre-flight items it defeated are now
+  machine-checked in `release.yml`.
 
 ## What release.yml does
 
