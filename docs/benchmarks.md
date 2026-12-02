@@ -10,7 +10,10 @@ ls -t bench/results | head -1
 
 ## Running `bench/run.sh`
 
-Requires `nim` and `wrk` (`go` and `node` rows are skipped if absent):
+Requires `nim` and `wrk`. The `go`, `node`, `fastify` and `axum` rows are
+optional: each one reports a `Skipped` row when its toolchain (`go`, `node`, a
+`fastify` module resolvable from `bench/servers/`, `cargo`) is absent, and a
+missing optional toolchain never fails the script:
 
 ```sh
 ./bench/run.sh
@@ -22,6 +25,30 @@ WRK_ARGS="-t10 -c100 -d30s --latency" WRK_RUNS=5 PORT=9090 QUMMY_WORKERS=16 ./be
 Each server in `bench/servers/` is built once per workload (`plain` and
 `-d:sleep10`), driven for `WRK_RUNS` passes (default 3), and reported as median
 req/s (with min–max range), median `p50`/`p99` latency, and peak RSS.
+
+For a Linux table from a machine that does not run Linux, or that lacks the
+optional toolchains:
+
+```sh
+./bench/run_linux_container.sh
+```
+
+The container runner needs docker. It mounts the checkout read-only, copies it
+into the container so npm/cargo artifacts stay out of the working tree, and
+installs go, node with fastify, and a stable Rust toolchain inside, so every
+optional row runs. `BENCH_IMAGE` overrides the base image.
+
+## Cross-Language Rows
+
+`go` (stdlib `net/http`), `node` (stdlib `http`), `fastify`, and `axum`
+(`tokio`) serve the same 26-byte body on `GET /` under the same
+`BENCH_SLEEP_MS` contract as the Nim servers, so their rows are comparable
+within one result file. Zig's `http.zig` is not wired: it is pre-1.0 and its
+build API changes per Zig release, so the row would rot between runs.
+
+No fastify or axum numbers have been recorded on the 4-vCPU Linux container
+setup used below yet. Run `./bench/run_linux_container.sh` there and quote the
+result file it writes; do not compare rows across machines.
 
 ## Workloads & Reading Rules
 
