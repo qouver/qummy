@@ -53,6 +53,9 @@ proc negotiateEncodings*(
   ## with `""`. RFC 9110 12.5.3: explicit q-values win over `*`, a coding
   ## with q=0 (or a malformed q) is excluded, and `br` beats `gzip` on a
   ## tie. An absent or identity-only header yields no codings.
+  ## `identity;q=0` is deliberately ignored: identity is still served when
+  ## no precompressed coding is acceptable, matching nginx `gzip_static`
+  ## practice — answering 406 is out of scope.
   var
     qBr, qGzip, qStar = -1
     hasBr, hasGzip, hasStar = false
