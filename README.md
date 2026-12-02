@@ -17,7 +17,7 @@ nimble install qummy
 Or pin a specific release:
 
 ```sh
-nimble install qummy@0.9.1
+nimble install qummy@0.10.0
 ```
 
 ```nim
