@@ -63,6 +63,28 @@ jobs:
             echo "qummy.nimble says '$version', tag is '$GITHUB_REF_NAME'" >&2
             exit 1
           fi
+      - name: README install pin must match the tag
+        run: |
+          pin=$(sed -nE 's/^nimble install qummy@([^[:space:]]+)$/\1/p' README.md)
+          if [ "$pin" != "$GITHUB_REF_NAME" ]; then
+            echo "README.md pins 'nimble install qummy@$pin', tag is '$GITHUB_REF_NAME'" >&2
+            exit 1
+          fi
+      - name: CHANGELOG must have a heading for the tag
+        run: |
+          if ! grep -q "^## $GITHUB_REF_NAME - " CHANGELOG.md; then
+            echo "CHANGELOG.md has no '## $GITHUB_REF_NAME -' heading" >&2
+            exit 1
+          fi
+      - name: Metrics version constant must match the tag
+        # `prometheusMetrics` labels build_info from this constant; a stale one
+        # ships telemetry that misreports the release (API-03).
+        run: |
+          version=$(sed -nE 's/^const qummyVersion\* = "([^"]+)".*/\1/p' src/qummy/metrics.nim)
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "metrics.nim says '$version', tag is '$GITHUB_REF_NAME'" >&2
+            exit 1
+          fi
       - name: Install dependencies at the pinned versions
         # Exact versions so a released dependency cannot change a release build.
         run: >
