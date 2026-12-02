@@ -983,3 +983,81 @@ proc testMultiWildcardAndParamReset() =
   deallocShared(request)
 
 testMultiWildcardAndParamReset()
+
+proc testMultiWildcardBacktracking() =
+  # P1-12: ** backtracking on repeated segments, partial-wildcard suffixes,
+  # param rollback, static shadowing, and 405 fallback detection.
+  var
+    router: Router
+    hit = 0
+    capturedId = ""
+    seenAllow = ""
+
+  router.notFoundHandler = proc(request: Request) =
+    hit = 404
+  router.methodNotAllowedHandler = proc(request: Request) =
+    hit = 405
+    seenAllow = request.allowedMethods()
+  router.errorHandler = proc(request: Request, e: ref Exception) =
+    doAssert false
+
+  router.get("/**/thing", proc(request: Request) = hit = 1)
+  router.get("/**/a/b", proc(request: Request) = hit = 2)
+  # Shadowed static route after /**/a/b must respect registration order
+  router.get("/x/a/a/b", proc(request: Request) = hit = 99)
+  router.get("/files/**/*.tar.gz", proc(request: Request) = hit = 3)
+  router.get("/p/**/k/@id/end", proc(request: Request) =
+    hit = 4
+    capturedId = request.pathParams["id"]
+  )
+
+  # Static GET before dynamic POST /**/m/n must fall through instead of 405
+  router.get("/x/m/m/n", proc(request: Request) = hit = 5)
+  router.post("/**/m/n", proc(request: Request) = hit = 6)
+
+  let routerHandler = router.toHandler()
+  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+
+  request.httpMethod = "GET"
+  request.path = "/a/thing/thing"
+  routerHandler(request)
+  doAssert hit == 1, "/**/thing must match /a/thing/thing, got " & $hit
+
+  request.path = "/a/thing/b/thing"
+  routerHandler(request)
+  doAssert hit == 1
+
+  request.path = "/x/a/a/b"
+  routerHandler(request)
+  doAssert hit == 2, "/**/a/b must shadow later static /x/a/a/b, got " & $hit
+
+  request.path = "/files/a/v1.tar.gz/v2.tar.gz"
+  routerHandler(request)
+  doAssert hit == 3, "/files/**/*.tar.gz must backtrack across v1.tar.gz, got " & $hit
+
+  # Parameter capture rollback on backtrack
+  request.path = "/p/x/k/first/k/second/end"
+  routerHandler(request)
+  doAssert hit == 4 and capturedId == "second" and request.pathParams.len == 1,
+    "expected id=second, got hit=" & $hit & " id=" & capturedId & " len=" & $request.pathParams.len
+
+  # Static GET + later POST /**/m/n
+  request.httpMethod = "GET"
+  request.path = "/x/m/m/n"
+  routerHandler(request)
+  doAssert hit == 5
+
+  request.httpMethod = "POST"
+  request.path = "/x/m/m/n"
+  routerHandler(request)
+  doAssert hit == 6, "POST /x/m/m/n must hit later POST /**/m/n instead of 405, got " & $hit
+
+  request.httpMethod = "DELETE"
+  request.path = "/x/m/m/n"
+  routerHandler(request)
+  doAssert hit == 405 and seenAllow == "GET, POST",
+    "expected 405 Allow: GET, POST, got hit=" & $hit & " allow=" & seenAllow
+
+  deallocShared(request)
+
+testMultiWildcardBacktracking()

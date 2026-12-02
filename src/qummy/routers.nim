@@ -445,40 +445,49 @@ proc matchCompiledRoute(
 
   var
     i = 0
-    atLeastOneMultiWildcardMatch = false
-  for j in 0 ..< segs.len:
-    if i >= route.parts.len:
+    j = 0
+    starPartIdx = -1
+    starMatchSegIdx = 0
+  when captureParams:
+    var savedParamsLen = 0
+
+  while j < segs.len:
+    if i < route.parts.len and route.parts[i].kind == pkMultiWildcard:
+      if i == route.parts.high:
+        return true
+      inc j
+      starPartIdx = i
+      starMatchSegIdx = j
+      when captureParams:
+        savedParamsLen = request.pathParams.len
+      inc i
+    elif i < route.parts.len and partMatchesSegment(route.parts[i], path, segs[j]):
+      if route.parts[i].kind == pkParam:
+        when captureParams:
+          let seg = segs[j]
+          request.pathParams.add((
+            route.parts[i].literal,
+            path[seg.start ..< seg.start + seg.len]
+          ))
+      inc i
+      inc j
+    elif starPartIdx != -1:
+      inc starMatchSegIdx
+      j = starMatchSegIdx
+      i = starPartIdx + 1
+      when captureParams:
+        request.pathParams.setLen(savedParamsLen)
+    else:
+      when captureParams:
+        if request.pathParams.len > 0:
+          request.pathParams.setLen(0)
       return false
 
-    let seg = segs[j]
-    case route.parts[i].kind
-    of pkWildcard:
-      inc i
-    of pkParam:
-      when captureParams:
-        request.pathParams.add((
-          route.parts[i].literal,
-          path[seg.start ..< seg.start + seg.len]
-        ))
-      inc i
-    of pkMultiWildcard:
-      if i + 1 < route.parts.len and atLeastOneMultiWildcardMatch:
-        if partMatchesSegment(route.parts[i + 1], path, seg):
-          i += 2
-          atLeastOneMultiWildcardMatch = false
-        elif j == segs.high:
-          return false
-      else:
-        atLeastOneMultiWildcardMatch = true
-    of pkLiteral, pkWildPrefix, pkWildSuffix, pkWildBoth:
-      if not partMatchesSegment(route.parts[i], path, seg):
-        return false
-      inc i
-
-  i == route.parts.len or
-    (i == route.parts.len - 1 and
-     route.parts[i].kind == pkMultiWildcard and
-     atLeastOneMultiWildcardMatch)
+  let matched = i == route.parts.len
+  when captureParams:
+    if not matched and request.pathParams.len > 0:
+      request.pathParams.setLen(0)
+  matched
 
 proc routeMatchesStaticPath(route: CompiledRoute, path: string): bool =
   var
