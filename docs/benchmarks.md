@@ -189,7 +189,7 @@ import zippy
 import std/[monotimes, strutils, times]
 
 var source: string
-for line in readFile("/Users/sachiel/Projects/qummy/README.md").splitLines():
+for line in readFile("README.md").splitLines():
   source.add line & "\n"
 
 proc makeBody(size: int): string =
@@ -218,9 +218,7 @@ for size in [512, 860, 1024, 1536, 2048, 3072, 4096, 8192]:
     "%) deflate ", formatFloat(dt, ffDecimal, 3), " us ", dl,
     " B (", formatFloat(dl.float64 / size.float64 * 100, ffDecimal, 1), "%)"
 NIM
-nim c -r --hints:off -d:release \
-  --path:$HOME/.nimble/pkgs2/zippy-0.10.20-fae5430d597432ea2916a6d45dee53542784d51e \
-  /tmp/gzip_cost.nim
+nim c -r --hints:off -d:release /tmp/gzip_cost.nim
 ```
 
 Medians of the three rounds, body is README text (real prose, not a repeated
@@ -329,7 +327,7 @@ host.
 
 ### `validUtf8` ASCII fast path
 
-The 64-bit ASCII fast path (`PERF-8`) is a differential correctness change
+The 64-bit ASCII fast path is a differential correctness change
 first: `tests/test_utf8_fastpath.nim` compares it against a byte-by-byte oracle
 over every alignment, every length from 0 to 64, every byte value, and the
 surrogate/overlong/U+110000 cases. The performance claim is narrower than it

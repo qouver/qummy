@@ -16,8 +16,8 @@ pins:
 
 ```
 git clone https://github.com/qouver/qummy && cd qummy
-nimble install -d "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" \
-                   "whisky@0.1.3" "jsony@1.1.6"
+nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" \
+                  "whisky@0.1.3" "jsony@1.1.6"
 ```
 
 There is no committed `nimble.lock`: Nim's lock pins the compiler version and
@@ -38,38 +38,43 @@ packages `whisky` and `jsony` from the `taskRequires "test"` lines in
 never pulls them in. Check that with `nimble dump`: `requires` must list only
 Nim, `zippy`, `webby` and `crunchy`.
 
-`nimble test` skips `tests/fuzz_recv.nim` and `tests/fuzz_multipart.nim`, which
-are not pass/fail tests. CI runs both separately:
+`nimble test` skips `tests/fuzz_recv.nim`, `tests/fuzz_multipart.nim`, and
+`tests/smoke_parsers.nim`, which are not `test_*.nim` suites. CI runs all three
+separately:
 
 ```
 nim c -r -d:qummyNoWorkers tests/fuzz_recv.nim
 nim c -r -d:qummyNoWorkers tests/fuzz_multipart.nim
+nim c -r -d:qummyNoWorkers tests/smoke_parsers.nim
 ```
 
 Compile flags shared by every test live in `tests/config.nims`, which is why
 `nimble test` and the sanitizer builds below agree on the allocator.
 
-The receive-buffer regression needs AddressSanitizer, and the mutation gate
-discovers the four `# overlap-shift-guard` anchors in `src/qummy.nim`, reverts
-each `moveMem` shift to `copyMem` in turn, and requires AddressSanitizer to
-abort at every site. The `asan` CI job also runs multithreaded ThreadSanitizer
-tests inside the same job so the five required CI check contexts stay unchanged:
+The receive-buffer and streaming-multipart regressions need AddressSanitizer,
+and the mutation gate discovers all eight `# overlap-shift-guard` anchors across
+`src/qummy/http_conn.nim`, `src/qummy/ws_conn.nim`, and `src/qummy/multipart.nim`,
+reverts each `moveMem` shift to `copyMem` in turn, and requires AddressSanitizer
+to abort at every site. The `asan` CI job also runs the multithreaded
+ThreadSanitizer suites inside the same job so the five required CI check
+contexts stay unchanged:
 
 ```
 ASAN_OPTIONS=detect_leaks=0 nim c -r -d:useMalloc \
   --passC:-fsanitize=address --passL:-fsanitize=address \
   tests/test_overlappingrecv.nim
+ASAN_OPTIONS=detect_leaks=0 nim c -r -d:useMalloc \
+  --passC:-fsanitize=address --passL:-fsanitize=address \
+  tests/test_multipart_stream.nim
 ASAN_OPTIONS=detect_leaks=0 bash tests/mutation_overlappingrecv.sh
 
-nim c -r -d:useMalloc \
-  --passC:-fsanitize=thread --passL:-fsanitize=thread \
-  tests/test_http.nim
-nim c -r -d:useMalloc \
-  --passC:-fsanitize=thread --passL:-fsanitize=thread \
-  tests/test_websocket_never_reads.nim
-nim c -r -d:useMalloc \
-  --passC:-fsanitize=thread --passL:-fsanitize=thread \
-  tests/test_max_connections.nim
+for t in test_http test_websocket_never_reads test_max_connections \
+         test_router_middleware test_per_peer_limit test_rate_limit \
+         test_metrics; do
+  nim c -r -d:useMalloc \
+    --passC:-fsanitize=thread --passL:-fsanitize=thread \
+    "tests/$t.nim"
+done
 ```
 
 Run these on Linux or in Docker. For the mutation gate, a crash counts only

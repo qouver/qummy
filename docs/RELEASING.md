@@ -48,7 +48,8 @@ for m in src/qummy.nim src/qummy/routers.nim src/qummy/multipart.nim \
          src/qummy/http_parse.nim src/qummy/compression.nim \
          src/qummy/ws_frames.nim src/qummy/static_files.nim \
          src/qummy/middlewares.nim src/qummy/cookies.nim src/qummy/helpers.nim \
-         src/qummy/trusted_proxy.nim src/qummy/ratelimit.nim \
+         src/qummy/trusted_proxy.nim src/qummy/ip_limits.nim \
+         src/qummy/listener.nim src/qummy/ratelimit.nim \
          src/qummy/metrics.nim; do
   nim doc --outdir:<gh-pages worktree> --path:src --hints:off --warnings:off "$m"
 done
