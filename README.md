@@ -24,6 +24,13 @@ nimble install qummy@0.10.0
 import qummy
 ```
 
+The `qummy.nimble` dependency floors (`zippy >= 0.10.20`, `webby >= 0.2.1`,
+`crunchy >= 0.1.11`) are minimums, not pins: a consumer build resolves the
+newest compatible release. CI tests the exact pins listed in
+[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) (zippy 0.10.20, webby 0.2.1,
+crunchy 0.1.11, plus test-only whisky 0.1.3 and jsony 1.1.6), so those are the
+versions tag 0.10.x is known to build and pass with.
+
 Needs Nim 2.2.6 or newer, `--threads:on` and `--mm:orc` (or `--mm:arc`);
 `config.nims` sets the last two for compilers older than 2.0. Dependencies
 resolve through nimble. CI tests Nim 2.2.6 and 2.4.2 on glibc, and 2.2.6 on
