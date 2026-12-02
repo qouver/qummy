@@ -161,9 +161,10 @@ toolchain first.
 
 Qummy follows SemVer 2.0.0, read for a 0.x line as follows:
 
-- **Minor releases are additive.** New procs, new modules, new config fields
-  with behaviour-preserving defaults. A server that compiles against the
-  previous minor compiles unchanged.
+- **Minor releases are additive by default.** New procs, new modules, new
+  config fields with behaviour-preserving defaults. A server that compiles
+  against the previous minor compiles unchanged, unless that minor's
+  migration note says otherwise.
 - **Breaking changes ship only in a minor release and only with a migration
   note in this file.** 0.8.0 is the model: three breaking changes, each with
   an exact upgrade recipe above.

@@ -105,7 +105,7 @@ kqueue on macOS and the BSDs, `select` on Windows (no IOCP).
 | Platform | Selector backend | Evidence | Known deltas | Status |
 | --- | --- | --- | --- | --- |
 | Linux glibc (amd64) | epoll | `ci.yml` `test`: full suite on Nim 2.2.6 and 2.4.2, fuzzers, examples, quality gate | none known | supported |
-| Linux musl (Alpine, amd64) | epoll | `ci.yml` `musl`: `tests/test_overlappingrecv.nim` only | production target with the thinnest gate; no parser, router, WebSocket or static-file coverage on musl | supported, partial gate |
+| Linux musl (Alpine, amd64) | epoll | `ci.yml` `musl`: overlapping-recv, HTTP, router, helpers, middlewares, cookies suites | production target; WebSocket and static-file paths still untested on musl | supported |
 | macOS | kqueue | `macos.yml` (non-required): style, quality gate, `test_sendfile`, `test_unix_socket` | the kqueue event loop is not exercised by the test suite, only two syscall tests run | best-effort |
 | Windows | `select` | `windows.yml` (non-required): typecheck of all modules plus ten portable suites | closing a connection with unread data sends RST, which can discard a queued response (`517a8f5`) | best-effort |
 | FreeBSD, OpenBSD, NetBSD | kqueue | `bsd-check.yml`: compile gate via `nim check --os:freebsd`, no runtime runner yet (open item) | static-file containment is a compile-time-checked claim, never executed on a BSD | compile-gated |

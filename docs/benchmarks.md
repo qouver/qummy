@@ -73,8 +73,9 @@ no row pins cores; `wrk` shares the machine with the server.
   qummy by 7.7-16.7% in every one of them (for example
   `bench/results/455499c69dc38f99a6126625e230f3467572e15c.md`,
   `bench/results/3f7247cfd3487845c95616ce5f6fa9c4eb9c5453.md`). That spread is
-  structured, not scheduling noise; the "converge near 10,000 req/s" text the
-  script still writes into each result file is stale.
+  structured, not scheduling noise; the "converge near 10,000 req/s" text
+  older result files carry from the script's boilerplate is stale (the script
+  has since been corrected).
 - **Compare on equal footing:** only compare rows from the same hardware, Nim
   version, and `wrk` flags. A min–max spread wider than the gap between two
   servers means the difference is noise.

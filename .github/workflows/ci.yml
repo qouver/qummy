@@ -258,4 +258,4 @@ jobs:
           docker run --rm \
             -v "$PWD:/src" -v "$PWD/.nimble-musl:/root/.nimble" -w /src \
             "nimlang/nim:2.2.6-alpine-regular@sha256:a08886c1076a40085c83fd682dcf8384facb73bd7fcba30c156272634e315806" \
-            sh -c 'git config --global --add safe.directory "*" && nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" "jsony@1.1.6" && for t in test_overlappingrecv test_http test_routers test_helpers test_middlewares test_cookies; do nim c -r "tests/$t.nim"; done'
+            sh -c 'git config --global --add safe.directory "*" && nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" "jsony@1.1.6" && for t in test_overlappingrecv test_http test_routers test_helpers test_middlewares test_cookies; do nim c -r "tests/$t.nim" || exit 1; done'

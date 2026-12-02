@@ -10,9 +10,12 @@ except `OrganizationAdmin`, and a pull request never carries a tag.
 All true before the tag exists:
 
 - `main` is green on all five checks.
-- The isolated `macos.yml` and `windows.yml` workflows are green on the commit
-  being tagged. They are not required checks, so a red one does not block the
-  merge; look at them deliberately.
+- The isolated `macos.yml`, `windows.yml` and `bsd-check.yml` workflows are
+  green on the commit being tagged. They are not required checks, so a red one
+  does not block the merge; look at them deliberately.
+- Upstream `guzba/mummy` is re-checked (`gh api repos/guzba/mummy/commits` —
+  HEAD still the fork point, or the delta triaged); record the check date in
+  `docs/UPSTREAM.md`.
 - `CHANGELOG.md` has a heading for the version being tagged.
 - `version` in `qummy.nimble` equals the tag, without the `0.` prefix stripped
   or added: tag `0.9.1` needs `version = "0.9.1"`.
@@ -21,7 +24,9 @@ All true before the tag exists:
   the unsigned 0.9.2 and 0.10.0 tags are historical, not re-cut.
 - The `nimble install` line in `README.md` names the version being tagged.
 - The API reference on `gh-pages` has been rebuilt from the commit being
-  tagged, one commit for the rebuild, pushed before the tag.
+  tagged, one commit for the rebuild, pushed before the tag. The commit
+  message is `docs: rebuild API reference for <version>`; `release.yml`
+  greps for exactly that string and refuses the tag without it.
 
 ## Dependencies and advisories
 
