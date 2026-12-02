@@ -16,6 +16,9 @@ All true before the tag exists:
 - `CHANGELOG.md` has a heading for the version being tagged.
 - `version` in `qummy.nimble` equals the tag, without the `0.` prefix stripped
   or added: tag `0.9.1` needs `version = "0.9.1"`.
+- The tag is annotated and signed; `git verify-tag` passes. Signing lapsed at
+  0.9.2 (see Tag incidents); the 0.7.1 through 0.9.1 practice is restored, and
+  the unsigned 0.9.2 and 0.10.0 tags are historical, not re-cut.
 - The `nimble install` line in `README.md` names the version being tagged.
 - The API reference on `gh-pages` has been rebuilt from the commit being
   tagged, one commit for the rebuild, pushed before the tag.
