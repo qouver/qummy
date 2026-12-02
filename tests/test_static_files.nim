@@ -31,6 +31,10 @@ proc setupFixture() =
   writeFile(testDir / "dotlink.txt", "dotlink identity")
   writeFile(testDir / "sub" / "index.html", "<h1>identity index</h1>")
   writeFile(testDir / "sub" / "index.html.br", "BR-INDEX")
+  # A directory named like a sidecar must never be served as the coding.
+  writeFile(testDir / "dirside.js", "dirside identity")
+  createDir(testDir / "dirside.js.br")
+  writeFile(testDir / "dirside.js.br" / "index.html", "NOT-BROTLI-INDEX")
   when defined(posix):
     discard symlink(".env".cstring, (testDir / "public.txt").cstring)
     discard symlink(
@@ -209,6 +213,16 @@ proc clientPrecompressedProc() {.thread.} =
     doAssert raw.startsWith("HTTP/1.1 200"), raw
     doAssert headerValue(raw, "Content-Encoding") == "br", raw
     doAssert bodyOf(raw) == "BR-INDEX", raw
+
+  block sidecarDirectoryNeverServedAsCoding:
+    # dirside.js.br/ is a directory with an index file; it must not be
+    # resolved as the br sidecar of dirside.js.
+    let raw = exchange(portPrecompressed,
+      "GET /static/dirside.js HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
+    doAssert raw.startsWith("HTTP/1.1 200"), raw
+    doAssert headerValue(raw, "Content-Encoding") == "", raw
+    doAssert bodyOf(raw) == "dirside identity", raw
 
   block sidecarSymlinksNeverEscapeContainment:
     for path in ["/static/escape.txt", "/static/dotlink.txt"]:

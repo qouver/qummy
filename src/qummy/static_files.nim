@@ -529,13 +529,17 @@ proc staticDirHandler*(
             cfg.precompressedBrotli,
             cfg.precompressedGzip
           )
+          # Sidecars are files, never directories: resolving with the
+          # route's indexFile would serve e.g. app.js.br/index.html as br.
+          var sidecarCfg = cfg
+          sidecarCfg.indexFile = ""
           for coding in codings:
             if coding.len == 0:
               break
             let sidecar = resolveStaticFile(
               root,
               resolved.relPath & (if coding == "br": ".br" else: ".gz"),
-              cfg
+              sidecarCfg
             )
             if sidecar.fd < 0:
               if sidecar.fdExhausted:
