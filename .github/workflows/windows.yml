@@ -38,6 +38,7 @@ jobs:
       - run: >
           nimble install -y
           "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
+          "jsony@1.1.6"
       - name: Typecheck src/
         # Compile-time proof for every module. Runtime proof is the test step
         # below; CI's `nim check --os:windows` stays the required gate.
