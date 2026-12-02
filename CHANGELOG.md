@@ -4,6 +4,42 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.10.1 - 2026-12-02
+
+Zero breaking API changes. Audit remediation: version truth, release gates,
+platform evidence, and documentation corrections from the 2026-12-02
+full-package audit.
+
+### Added
+
+- **`qummyVersion` (`qummy/metrics`):** the library version as a single
+  exported constant. `prometheusMetrics` now labels its build-info gauge from
+  it instead of a hand-edited literal, and the release workflow compares it
+  against the tag, so a stale version string fails a test or the pre-flight
+  instead of shipping.
+- **Release gates:** `release.yml` now refuses a tag whose README install
+  pin, CHANGELOG heading, metrics version constant, or gh-pages reference
+  rebuild does not match it.
+- **CI:** the musl job runs six suites instead of one (overlapping-recv,
+  HTTP, router, helpers, middlewares, cookies); new non-required workflows
+  `bsd-check.yml` (FreeBSD cross-compile gate), `api-surface.yml`
+  (export-surface diff plus requirements lint on PRs), and `dep-drift.yml`
+  (weekly dependency drift watcher).
+- **Docs:** compatibility policy in `MIGRATING.md`, requirements registry in
+  `docs/REQUIREMENTS.md`, upstream triage in `docs/UPSTREAM.md`, dependency
+  inventory in `docs/DEPENDENCIES.md`, supported-platform table in the
+  README, DCO sign-off in `CONTRIBUTING.md`, and `CODE_OF_CONDUCT.md`.
+
+### Fixed
+
+- **Documentation accuracy:** the README no longer claims NOTICE records
+  every post-fork change; `MIGRATING.md` attributes the `openat` containment
+  walk to 0.9.1 (not 0.9.2) and names the 0.9.2 `413` change as the reason
+  to move; `docs/benchmarks.md` replaces the VmHWM claim with the RSS
+  measurement the tooling actually performs and labels `sleep10` a
+  regression net; `SECURITY.md` dates its review and states the BSD
+  evidence level.
+
 ## 0.10.0 - 2026-12-02
 
 Zero breaking API changes and zero new runtime dependencies. Cross-language

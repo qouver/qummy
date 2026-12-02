@@ -39,10 +39,10 @@ jobs:
           key: ${{ runner.os }}-nimble-release-2.4.2-${{ hashFiles('qummy.nimble', '.github/workflows/release.yml') }}
           restore-keys: ${{ runner.os }}-nimble-release-2.4.2-
       - name: Tagged commit must be on main
-        # The tag ruleset blocks deletion and force-moves but not creation, so
-        # anyone with write access can tag an old commit whose qummy.nimble
-        # already carries this version. Fail closed unless the tagged commit is
-        # reachable from main.
+        # The tag ruleset (id 28286082) restricts creation as well as deletion
+        # and force-moves, so a tag on a stale commit is already refused at
+        # push time. This gate is defence-in-depth behind that restriction:
+        # fail closed unless the tagged commit is reachable from main.
         env:
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
@@ -61,6 +61,38 @@ jobs:
           version=$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' qummy.nimble)
           if [ "$version" != "$GITHUB_REF_NAME" ]; then
             echo "qummy.nimble says '$version', tag is '$GITHUB_REF_NAME'" >&2
+            exit 1
+          fi
+      - name: README install pin must match the tag
+        run: |
+          pin=$(sed -nE 's/^nimble install qummy@([^[:space:]]+)$/\1/p' README.md)
+          if [ "$pin" != "$GITHUB_REF_NAME" ]; then
+            echo "README.md pins 'nimble install qummy@$pin', tag is '$GITHUB_REF_NAME'" >&2
+            exit 1
+          fi
+      - name: CHANGELOG must have a heading for the tag
+        run: |
+          if ! grep -q "^## $GITHUB_REF_NAME - " CHANGELOG.md; then
+            echo "CHANGELOG.md has no '## $GITHUB_REF_NAME -' heading" >&2
+            exit 1
+          fi
+      - name: Metrics version constant must match the tag
+        # `prometheusMetrics` labels build_info from this constant; a stale one
+        # ships telemetry that misreports the release (API-03).
+        run: |
+          version=$(sed -nE 's/^const qummyVersion\* = "([^"]+)".*/\1/p' src/qummy/metrics.nim)
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "metrics.nim says '$version', tag is '$GITHUB_REF_NAME'" >&2
+            exit 1
+          fi
+      - name: API reference must be rebuilt for the tag
+        # README promises the gh-pages reference is rebuilt with each release
+        # (DOC-01). The rebuild commit message names the version.
+        run: |
+          git fetch --depth 50 origin gh-pages
+          if ! git log FETCH_HEAD --format=%s | head -20 \
+            | grep -q "rebuild API reference for $GITHUB_REF_NAME"; then
+            echo "gh-pages has no 'rebuild API reference for $GITHUB_REF_NAME' commit" >&2
             exit 1
           fi
       - name: Install dependencies at the pinned versions

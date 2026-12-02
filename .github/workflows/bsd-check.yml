@@ -1,0 +1,60 @@
+name: BSD check
+
+# Isolated from CI so BSD coverage work cannot mark the main Linux CI
+# workflow red, mirroring the macOS and Windows workflows. Not a required
+# check.
+#
+# What this proves: the BSD static-file containment path
+# (src/qummy/static_files.nim, the openat walk) and the public facade
+# typecheck against a FreeBSD target. What it does not prove: a
+# cross-compile typecheck is not a runtime test. No BSD runner executes the
+# suite; a real BSD runtime runner remains the open item.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/qummy/static_files.nim'
+      - 'src/qummy.nim'
+      - '.github/workflows/bsd-check.yml'
+  pull_request:
+    paths:
+      - 'src/qummy/static_files.nim'
+      - 'src/qummy.nim'
+      - '.github/workflows/bsd-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bsd-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bsd:
+    name: bsd (freebsd cross-compile typecheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
+        with:
+          nim-version: '2.4.2'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Nimble packages
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: ~/.nimble
+          key: ${{ runner.os }}-nimble-2.4.2-${{ hashFiles('qummy.nimble', '.github/workflows/bsd-check.yml') }}
+          restore-keys: ${{ runner.os }}-nimble-2.4.2-
+      - run: >
+          nimble install -y
+          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
+      - name: Typecheck against FreeBSD
+        # static_files.nim carries the openat containment walk that
+        # SECURITY.md scopes as a vulnerability boundary on the BSDs;
+        # qummy.nim is the facade a consumer imports.
+        run: |
+          set -euo pipefail
+          nim check --hints:off --os:freebsd --cpu:amd64 src/qummy/static_files.nim
+          nim check --hints:off --os:freebsd --cpu:amd64 src/qummy.nim

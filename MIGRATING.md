@@ -90,6 +90,10 @@ nimble install qummy@0.9.1
 
 ## Upgrading from 0.9.x to 0.10.0
 
+Move past 0.9.1 to get `413` on oversized bodies instead of a dropped
+connection: 0.9.2 changed the parser to answer `413 Payload Too Large` where
+0.9.1 silently closed the socket.
+
 **No breaking changes.** Every 0.10.0 addition is opt-in or additive; a server
 that compiles against 0.9.1 compiles unchanged. The things worth knowing
 about:
@@ -119,7 +123,7 @@ about:
 - **BSD static-file containment.** On FreeBSD, OpenBSD and NetBSD,
   `staticDirHandler` no longer needs the canonical-path re-verification
   (`/proc/self/fd`, `F_GETPATH`): the component-wise `openat` walk from a
-  pinned root descriptor that 0.9.2 introduced is now itself the containment
+  pinned root descriptor that 0.9.1 introduced is now itself the containment
   proof.
 - **Dot-segment hardening.** With `allowDotfiles = false`, intermediate path
   segments with dot-names are now rejected before symlink expansion even when
@@ -141,7 +145,7 @@ vendored 0.4.8 with the `copyMem` -> `moveMem` patches copied in by hand, delete
 the vendor directory and install the package through Nimble:
 
 ```sh
-nimble install qummy@0.9.1
+nimble install qummy
 ```
 
 Qummy carries those patches with regression and mutation gates that upstream's
@@ -152,6 +156,32 @@ tree does not have.
 Since 0.6.0 Qummy requires Nim 2.2.6 or newer, `--threads:on` and `--mm:orc`
 (or `--mm:arc`). A project still on Nim 1.6.x cannot install it; raise the
 toolchain first.
+
+## Compatibility policy
+
+Qummy follows SemVer 2.0.0, read for a 0.x line as follows:
+
+- **Minor releases are additive by default.** New procs, new modules, new
+  config fields with behaviour-preserving defaults. A server that compiles
+  against the previous minor compiles unchanged, unless that minor's
+  migration note says otherwise.
+- **Breaking changes ship only in a minor release and only with a migration
+  note in this file.** 0.8.0 is the model: three breaking changes, each with
+  an exact upgrade recipe above.
+- **Patch releases are fixes only.** No API additions and no behaviour change
+  beyond the defect being fixed.
+
+Deprecations use Nim's `deprecated` pragma on the symbol, so the compiler
+warns at every call site. A deprecation is announced in the changelog one
+minor release before the symbol is removed, and the removal itself carries a
+migration note here.
+
+`ServerObj` stays public under this policy (the decision is recorded in
+`src/qummy/server_types.nim`): its exported fields are public surface, so
+renaming one is a breaking change like any other.
+
+This policy governs API shape. The support window is the adjacent promise in
+[SECURITY.md](SECURITY.md): only the latest minor release gets security fixes.
 
 ## What Qummy changes after the fork point
 

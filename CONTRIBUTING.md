@@ -94,6 +94,14 @@ the squash subject on `main`:
 - `!` before the colon marks a breaking change and needs a `BREAKING CHANGE:`
   footer.
 
+## Sign-off (DCO)
+
+Every commit must carry a `Signed-off-by: Name <email>` trailer, added with
+`git commit -s`. The sign-off certifies the
+[Developer Certificate of Origin v1.1](https://developercertificate.org/):
+that you wrote the change or otherwise have the right to submit it under the
+project's MIT license. Commits without it are not merged.
+
 ## Pull requests
 
 - One topic per pull request, from a branch into `main`.

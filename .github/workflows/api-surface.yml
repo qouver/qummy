@@ -1,0 +1,57 @@
+name: API surface
+
+# Diffs the exported declaration surface of src/ (params, defaults, return
+# types, pragma/effect tags, const values, object fields, enum members)
+# against the most recent release tag reachable from the merge base, and
+# fails on any removal or signature change. Additions are reported, not
+# failed. This is the enforcement half of the compatibility policy in
+# MIGRATING.md.
+#
+# NOT a required check. Promotion rule: promote to required after this
+# workflow has run green for one full release cycle (one minor release).
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'docs/REQUIREMENTS.md'
+      - '.github/workflows/api-surface.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-surface-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api-surface:
+    name: api-surface (vs previous tag)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # Full history so the previous tag is reachable for the diff.
+          fetch-depth: 0
+      - name: Diff exported API surface against the previous tag
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BASE_REF" ]; then
+            base=$(git merge-base "origin/$BASE_REF" HEAD)
+          else
+            base=HEAD
+          fi
+          if ! tag=$(git describe --tags --abbrev=0 "$base" 2>/dev/null); then
+            echo "no release tag reachable from $base; nothing to compare"
+            exit 0
+          fi
+          echo "comparing $tag .. HEAD"
+          python3 tests/api_surface_gate.py "$tag" HEAD
+      - name: Lint test-header requirement IDs against the registry
+        # One direction only: a header ID must resolve to a row in
+        # docs/REQUIREMENTS.md; ID-less regression tests stay intentional.
+        run: python3 tests/requirements_lint.py

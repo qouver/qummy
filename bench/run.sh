@@ -455,8 +455,8 @@ tree=clean
   echo
   echo "- \`sleep10\`: the server sleeps 10 ms per request, as in the original"
   echo "  benchmark this project inherited. It measures how many requests 100"
-  echo "  connections keep in flight; the servers converge near 100 / 0.010 s ="
-  echo "  10,000 req/s and the differences are scheduling noise."
+  echo "  connections keep in flight. Regression net: recorded medians span"
+  echo "  roughly 5,700-8,700 req/s across servers; no finding to date."
   echo "- \`plain\`: no sleep. This is the number that separates the servers."
   echo
   echo "| Server | Median req/s | Min | Max | p50 | p99 | Peak RSS |"

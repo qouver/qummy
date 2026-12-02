@@ -25,5 +25,7 @@ Changes after the fork point are recorded in the git history. The first ones:
   Nothing from the upstream API changed except the import path and the
   MummyError -> QummyError name.
 
+0.6.0 onward: see CHANGELOG.md for the full record of post-fork changes.
+
 docs/qummy.jpg is Mummy's documentation image from the fork point, used under
 the same MIT license.
