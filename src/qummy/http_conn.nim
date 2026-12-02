@@ -291,6 +291,14 @@ proc parseRequests*(
           # must surface rather than be answered with a closed connection.
           return prClose # Parsing Content-Length failed, close the connection
       elif cmpIgnoreCase(k, "Transfer-Encoding") == 0:
+        if dataEntry.requestState.httpVersion == Http10:
+          # RFC 9112 6.1: HTTP/1.0 does not define Transfer-Encoding.
+          server.log(
+            DebugLevel,
+            "Dropped connection, Transfer-Encoding on HTTP/1.0"
+          )
+          discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+          return prRejected
         if foundTransferEncoding:
           # This is a second Transfer-Encoding header, not valid
           return prClose # Close the connection
@@ -315,8 +323,10 @@ proc parseRequests*(
       # Found both Transfer-Encoding and Content-Length headers
       return prClose # Close the connection
 
-    if dataEntry.requestState.httpVersion == Http11 and hostCount != 1:
-      # RFC 9112 3.2: an HTTP/1.1 request has exactly one Host
+    if hostCount > 1 or
+      (dataEntry.requestState.httpVersion == Http11 and hostCount == 0):
+      # RFC 9112 3.2: HTTP/1.1 requires exactly one Host; duplicate Host is
+      # rejected on HTTP/1.0 as well.
       server.log(DebugLevel, "Dropped connection, Host count is ", $hostCount)
       discard reactor.rejectHttp(clientSocket, dataEntry, 400)
       return prRejected
@@ -387,14 +397,23 @@ proc parseRequests*(
             return prClose # Trailer-section too long, close the connection
           return prWaitForData # Try again after receiving more bytes
 
-        for i in 0 ..< trailerLineEnd:
-          let c = dataEntry.recvBuf[i]
-          if (c < ' ' and c != '\t') or c == '\x7F':
-            server.log(
-              DebugLevel,
-              "Dropped connection, control character in trailer"
-            )
-            return prClose # Control character or bare CR/LF in trailer line
+        if trailerLineEnd > 0:
+          let colon = dataEntry.recvBuf.find(':', 0, trailerLineEnd - 1)
+          if colon <= 0:
+            server.log(DebugLevel, "Dropped connection, invalid trailer field line")
+            return prClose
+          for i in 0 ..< colon:
+            if dataEntry.recvBuf[i] notin tchar:
+              server.log(DebugLevel, "Dropped connection, invalid trailer field name")
+              return prClose
+          for i in colon + 1 ..< trailerLineEnd:
+            let c = dataEntry.recvBuf[i]
+            if (c < ' ' and c != '\t') or c == '\x7F':
+              server.log(
+                DebugLevel,
+                "Dropped connection, control character in trailer"
+              )
+              return prClose # Control character or bare CR/LF in trailer line
 
         let
           consumed = trailerLineEnd + 2
@@ -430,8 +449,18 @@ proc parseRequests*(
         return prWaitForData # Try again after receiving more bytes
 
       # After we know we've seen the end of the chunk length, parse it
-      var sizeEnd = dataEntry.recvBuf.find(';', 0, chunkLenEnd - 1)
-      if sizeEnd >= 0:
+      let semiIdx = dataEntry.recvBuf.find(';', 0, chunkLenEnd - 1)
+      var sizeEnd: int
+      if semiIdx >= 0:
+        for i in semiIdx ..< chunkLenEnd:
+          let c = dataEntry.recvBuf[i]
+          if (c < ' ' and c != '\t') or c == '\x7F':
+            server.log(
+              DebugLevel,
+              "Dropped connection, control character in chunk extension"
+            )
+            return prClose
+        sizeEnd = semiIdx
         # RFC 9112 7.1.1: chunk-ext allows BWS (SP / HTAB) strictly before `;`.
         while sizeEnd > 0 and dataEntry.recvBuf[sizeEnd - 1] in whitespace:
           dec sizeEnd

@@ -455,10 +455,12 @@ proc respond*(
       discard
     return
 
-  let isInformationalNonUpgrade =
-    statusCode >= 100 and statusCode < 200 and statusCode != 101
+  let
+    isInformational = statusCode >= 100 and statusCode < 200
+    isInformationalNonUpgrade = isInformational and statusCode != 101
+    isBodylessStatus = isInformational or statusCode == 204 or statusCode == 304
 
-  if (statusCode < 100 or statusCode >= 200) and request.responseHeaders.len > 0:
+  if not isInformational and request.responseHeaders.len > 0:
     mergeResponseHeaders(headers, request.responseHeaders)
 
   var encodedResponse = OutgoingBuffer()
@@ -467,12 +469,11 @@ proc respond*(
   if isInformationalNonUpgrade:
     encodedResponse.isStreamContinuation = true
     encodedResponse.closeConnection = false
+  elif statusCode == 101:
+    encodedResponse.closeConnection = false
   else:
     encodedResponse.closeConnection =
       request.httpVersion == Http10 # Default behavior
-
-    # Override default behavior based on request Connection header (parsed once
-    # in parseRequests alongside Host/Content-Length/Transfer-Encoding).
     if request.reqClose:
       encodedResponse.closeConnection = true
     elif request.reqKeepAlive:
@@ -499,12 +500,9 @@ proc respond*(
       if not isWsUpgrade and valueContainsToken(v, "websocket"):
         isWsUpgrade = true
 
-  # If we are not already going to close the connection based on the request
-  # headers, check if we should based on the response headers
-  if not isInformationalNonUpgrade:
+  if not isInformational:
     if not encodedResponse.closeConnection and respClose:
       encodedResponse.closeConnection = true
-
     if encodedResponse.closeConnection:
       headers["Connection"] = "close"
     elif request.httpVersion == Http10:
@@ -516,13 +514,8 @@ proc respond*(
   if not hasDate and statusCode >= 200 and statusCode < 500:
     headers["Date"] = httpDate()
 
-  # If the body is big enough to justify compressing and not already compressed.
-  # A caller who set Content-Length has said how many bytes follow that header:
-  # compressing here would send a shorter body under the stated length, which
-  # desynchronises the connection. The caller's header wins and nothing is
-  # compressed; when the caller left it out, the length below is the compressed
-  # one.
-  if body.len > responseCompressionThreshold and
+  # Compress only when eligible and caller did not pin Content-Length/Encoding.
+  if not isBodylessStatus and body.len > responseCompressionThreshold and
     not hasContentEncoding and not hasContentLength and
     not skipCompressionByType:
     let encoding = negotiateEncoding(request.headers)
@@ -538,24 +531,14 @@ proc respond*(
           "Unexpected compression error: " & e.msg
         )
 
-  # This is usually not set by the caller, however it needs to be for HEAD
-  # responses where there is a Content-Length but no body
-  if not hasContentLength:
-    let shouldAddContentLengthHeader =
-      statusCode != 204 and (statusCode < 100 or statusCode >= 200)
-    # Do not add a Content-Length header for a 204 or 1xx response
-    # See RFC 7230 3.3.2
-    if shouldAddContentLengthHeader or body.len > 0:
-      headers["Content-Length"] = $body.len
+  # Do not auto-add Content-Length on 1xx, 204, or 304 (RFC 9110 8.6 / 15.4.5).
+  if not hasContentLength and not isBodylessStatus:
+    headers["Content-Length"] = $body.len
 
-  let isHeadRequest = request.httpMethod == "HEAD"
-
-  if isHeadRequest:
-    # RFC 9110 9.3.2: the headers are the ones the GET would get, the body is
-    # not sent.
+  if request.httpMethod == "HEAD" or isBodylessStatus:
+    # RFC 9110 9.3.2 / 6.4.1: HEAD, 1xx, 204, and 304 carry no message body.
     encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
   elif body.len < 32 * 1024:
-    # Assemble headers and small body in one buffer allocation.
     encodedResponse.buffer1 = encodeResponse(statusCode, headers, body)
   else:
     encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
