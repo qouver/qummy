@@ -7,9 +7,6 @@ import common, std/[
 ], webby/[httpheaders, queryparams]
 
 const
-  listenBacklogLen* =
-    when defined(posix): 4096'i32
-    else: min(SOMAXCONN.int32, 4096'i32)
   maxEventsPerSelectLoop* = 256
   maxAcceptsPerPass* = 64
   initialRecvBufLen* = (4 * 1024) - 9 # 8 byte cap field + null terminator
@@ -55,6 +52,9 @@ const
     ## Upper bound on pipelined requests parsed in one pass from buffered bytes.
 
 let
+  listenBacklogLen* =
+    when defined(posix): 4096'i32
+    else: min(SOMAXCONN.int32, 4096'i32)
   http10* = "HTTP/1.0"
   http11* = "HTTP/1.1"
 

@@ -8,15 +8,13 @@ import common, http_conn, ip_limits, listener, response_io, server_types,
 
 when defined(linux):
   when defined(nimdoc):
-    from std/posix import write, TPollfd, POLLIN, poll, close, EAGAIN, O_CLOEXEC, O_NONBLOCK
+    from std/posix import EAGAIN, EWOULDBLOCK, EINTR
   else:
-    import std/posix
-  let SOCK_NONBLOCK
-    {.importc: "SOCK_NONBLOCK", header: "<sys/socket.h>".}: cint
+    from std/posix import EAGAIN, EWOULDBLOCK, EINTR
 elif defined(windows):
   from std/winlean import WSAEWOULDBLOCK
 elif defined(posix):
-  from std/posix import EAGAIN, EWOULDBLOCK, EINTR, accept
+  from std/posix import EAGAIN, EWOULDBLOCK, EINTR
 
 proc printCloseReasons*(server: Server) {.raises: [].} =
   ## Plan-performance row 4: one line per close reason, at exit, when
@@ -774,38 +772,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
             if server.lifecycleState.load(moAcquire) != ssServing.uint8:
               break
             let (clientSocket, remoteAddress) =
-              when defined(posix) and not defined(nimdoc):
-                var
-                  sockAddr: Sockaddr_storage
-                  addrLen = sizeof(sockAddr).SockLen
-                let socket =
-                  when defined(linux):
-                    accept4(
-                      reactor.socket,
-                      cast[ptr SockAddr](sockAddr.addr),
-                      addrLen.addr,
-                      SOCK_CLOEXEC or SOCK_NONBLOCK
-                    )
-                  else:
-                    # Call posix.accept directly so errno (EAGAIN/EWOULDBLOCK)
-                    # is never clobbered by nativesockets.accept's setInheritable
-                    # on osInvalidSocket.
-                    posix.accept(
-                      reactor.socket,
-                      cast[ptr SockAddr](sockAddr.addr),
-                      addrLen.addr
-                    )
-                let sockAddrStr =
-                  if socket == osInvalidSocket: ""
-                  elif server.unixListener: "unix"
-                  else:
-                    try:
-                      getAddrString(cast[ptr SockAddr](sockAddr.addr))
-                    except Exception:
-                      ""
-                (socket, sockAddrStr)
-              else:
-                reactor.socket.accept()
+              acceptClient(server, reactor.socket)
 
             if clientSocket == osInvalidSocket:
               let err = osLastError()
