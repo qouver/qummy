@@ -5,9 +5,9 @@ when not defined(nimdoc):
 when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
-import qummy/common, qummy/internal, qummy/ip_limits, qummy/listener,
-    qummy/metrics, qummy/reactor, qummy/response_io, qummy/server_types,
-    qummy/trusted_proxy, qummy/workers,
+import qummy/common, qummy/health, qummy/internal, qummy/ip_limits,
+    qummy/listener, qummy/metrics, qummy/reactor, qummy/response_io,
+    qummy/server_types, qummy/trusted_proxy, qummy/workers,
     std/[atomics, cpuinfo, deques, locks, monotimes, nativesockets, os,
     selectors, times], webby/[httpheaders, queryparams]
 
@@ -31,6 +31,7 @@ export response_io.send, response_io.close, response_io.respond,
   response_io.upgradeToWebSocket, response_io.mergeResponseHeaders
 export metrics.prometheusMetrics, metrics.formatPrometheus,
   metrics.metricsHandler
+export health.ReadinessCheck, health.healthHandler, health.readinessHandler
 
 proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
   server.lifecycleState.store(ssClosed.uint8, moRelease)
@@ -110,11 +111,21 @@ proc waitCloseSignaling(server: Server) {.raises: [].} =
       while not server.closeSignalingDone.load(moAcquire):
         sleep(1)
 
+proc isDraining*(server: Server): bool {.raises: [], gcsafe.} =
+  ## True once `close()` has begun shutting the server down: the flag is
+  ## stored before the drain wait starts, so a readiness probe flips to 503
+  ## while in-flight requests are still being answered. A nil server reports
+  ## true (fail closed). Lock-free: one atomic load.
+  server == nil or server.drainingFlag.load(moAcquire)
+
 proc close*(server: Server) {.raises: [], gcsafe.} =
   ## Cleanly stops and deallocates the server.
   ## In-flight request handler calls will be allowed to finish.
   ## No additional handler calls will be dispatched even if they are queued.
   ## Safe to call concurrently from multiple threads while the server is running.
+  # Before any state transition: a readiness probe must see the drain the
+  # moment shutdown begins, not after the reactors wind down.
+  server.drainingFlag.store(true, moRelease)
   var state = server.lifecycleState.load(moAcquire)
   while true:
     if state == ssInit.uint8:

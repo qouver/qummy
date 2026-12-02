@@ -1,8 +1,10 @@
-## Opt-in middlewares: CORS, security headers, request IDs, and a thin
-## recovery wrapper. Nothing here runs unless a `Router` registers it, and
-## routes without middlewares keep their zero-wrapper dispatch.
+## Opt-in middlewares: CORS, security headers, request IDs, access logging,
+## per-route body limits, and a thin recovery wrapper. Nothing here runs
+## unless a `Router` registers it, and routes without middlewares keep their
+## zero-wrapper dispatch.
 
-import ./common, ./server_types, ./routers, ./response_io, ./ratelimit, std/[
+import ./common, ./server_types, ./routers, ./response_io, ./ratelimit,
+  ./trusted_proxy, std/[
   atomics, monotimes, strutils
 ], webby/httpheaders
 
@@ -25,6 +27,31 @@ type
     referrerPolicy*: string
     contentSecurityPolicy*: string
     strictTransportSecurity*: string
+
+  AccessLogFormat* = enum
+    alfText
+    alfJson
+
+  AccessLogConfig* = object
+    ## Query strings stay out of the log unless `includeQuery` is set: URLs
+    ## carry tokens and PII often enough that logging them is opt-in.
+    format*: AccessLogFormat = alfText
+    level*: LogLevel = InfoLevel
+    skipPaths*: seq[string]
+      ## Paths that produce no line, e.g. @["/healthz", "/readyz", "/metrics"].
+    includeQuery*: bool = false
+    includeUserAgent*: bool = false
+
+proc defaultAccessLogConfig*(): AccessLogConfig {.raises: [], gcsafe.} =
+  ## Returns the default access log config: text lines at `InfoLevel`, query
+  ## strings and User-Agent off, no paths skipped.
+  AccessLogConfig(
+    format: alfText,
+    level: InfoLevel,
+    skipPaths: @[],
+    includeQuery: false,
+    includeUserAgent: false
+  )
 
 proc defaultCorsConfig*(): CorsConfig {.raises: [], gcsafe.} =
   ## Returns a CORS config with no allowed origin, so nothing is sent until a
@@ -202,3 +229,148 @@ proc recoveryMiddleware*(
           ErrorLevel,
           "Handler error after the response was committed: " & e.msg
         )
+
+
+proc escapeControlChars(text: string): string {.raises: [], gcsafe.} =
+  ## Renders C0 controls and DEL as `\xNN` so a crafted path, User-Agent, or
+  ## request ID cannot forge extra log lines or smuggle terminal escapes.
+  const hex = "0123456789abcdef"
+  result = newStringOfCap(text.len)
+  for c in text:
+    let b = c.uint8
+    if b < 0x20 or b == 0x7F:
+      result.add "\\x"
+      result.add hex[b shr 4]
+      result.add hex[b and 0x0F]
+    else:
+      result.add c
+
+proc utf8SeqLen(text: string, i: int): int {.raises: [], gcsafe.} =
+  ## Length of the valid UTF-8 sequence starting at `i`, or 0 when the lead or
+  ## continuation bytes break RFC 3629 (overlong forms, surrogates, > U+10FFFF).
+  let b0 = text[i].uint8
+  template cont(j: int, lo = 0x80'u8, hi = 0xBF'u8): bool =
+    i + j < text.len and text[i + j].uint8 >= lo and text[i + j].uint8 <= hi
+  if b0 >= 0xC2 and b0 <= 0xDF:
+    if cont(1): 2 else: 0
+  elif b0 == 0xE0:
+    if cont(1, 0xA0) and cont(2): 3 else: 0
+  elif b0 == 0xED:
+    if cont(1, 0x80, 0x9F) and cont(2): 3 else: 0
+  elif b0 >= 0xE1 and b0 <= 0xEF:
+    if cont(1) and cont(2): 3 else: 0
+  elif b0 == 0xF0:
+    if cont(1, 0x90) and cont(2) and cont(3): 4 else: 0
+  elif b0 == 0xF4:
+    if cont(1, 0x80, 0x8F) and cont(2) and cont(3): 4 else: 0
+  elif b0 >= 0xF1 and b0 <= 0xF3:
+    if cont(1) and cont(2) and cont(3): 4 else: 0
+  else:
+    0
+
+proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
+  ## Escapes one string for an RFC 8259 object, matching `fileloggers.nim`: a
+  ## byte that is not valid UTF-8 becomes U+FFFD, so one bad byte from a
+  ## client cannot turn the log line into invalid JSON.
+  const hex = "0123456789abcdef"
+  result = newStringOfCap(text.len + 8)
+  var i = 0
+  while i < text.len:
+    let b = text[i].uint8
+    if b == 0x22:
+      result.add "\\\""
+      inc i
+    elif b == 0x5C:
+      result.add "\\\\"
+      inc i
+    elif b < 0x20:
+      result.add "\\u00"
+      result.add hex[b shr 4]
+      result.add hex[b and 0x0F]
+      inc i
+    elif b < 0x80:
+      result.add char(b)
+      inc i
+    else:
+      let n = utf8SeqLen(text, i)
+      if n == 0:
+        result.add "\\ufffd"
+        inc i
+      else:
+        result.add text[i ..< i + n]
+        i += n
+
+proc accessLogMiddleware*(
+  config: AccessLogConfig = defaultAccessLogConfig()
+): Middleware {.raises: [], gcsafe.} =
+  ## Logs one line per request through `request.server.log` (a no-op when the
+  ## request has no server), timed with the monotonic clock. The log runs in a
+  ## `finally`, so a raised exception is still recorded with the status the
+  ## client will see: `request.responseStatus`, or 500 when nothing was
+  ## committed. The query string is logged only when `includeQuery` is set;
+  ## path, User-Agent, and request ID are control-char escaped so a client
+  ## cannot forge log lines.
+  let cfg = config
+  result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
+    if request.path in cfg.skipPaths:
+      next(request)
+      return
+    let start = getMonoTime()
+    try:
+      next(request)
+    finally:
+      if request.server != nil:
+        let
+          status =
+            if request.responseStatus == 0: 500 else: request.responseStatus
+          latencyMs = float64(getMonoTime().ticks - start.ticks) / 1e6
+        var target = request.path
+        if cfg.includeQuery:
+          let q = request.uri.find('?')
+          if q >= 0:
+            target = request.path & request.uri[q .. ^1]
+        var requestId = request.responseHeaders["X-Request-Id"]
+        if requestId.len == 0:
+          requestId = request.headers["X-Request-Id"]
+        case cfg.format
+        of alfText:
+          var line = "method=" & escapeControlChars(request.httpMethod) &
+            " path=" & escapeControlChars(target) &
+            " status=" & $status &
+            " latency_ms=" & formatFloat(latencyMs, ffDecimal, 2) &
+            " client_ip=" & request.clientIp()
+          if requestId.len > 0:
+            line.add " request_id=" & escapeControlChars(requestId)
+          if cfg.includeUserAgent:
+            line.add " user_agent=" &
+              escapeControlChars(request.headers["User-Agent"])
+          request.server.log(cfg.level, line)
+        of alfJson:
+          var line = "{\"method\":\"" & jsonEscape(request.httpMethod) &
+            "\",\"path\":\"" & jsonEscape(target) &
+            "\",\"status\":" & $status &
+            ",\"latency_ms\":" & formatFloat(latencyMs, ffDecimal, 2) &
+            ",\"client_ip\":\"" & jsonEscape(request.clientIp()) & "\""
+          if requestId.len > 0:
+            line.add ",\"request_id\":\"" & jsonEscape(requestId) & "\""
+          if cfg.includeUserAgent:
+            line.add ",\"user_agent\":\"" &
+              jsonEscape(request.headers["User-Agent"]) & "\""
+          line.add "}"
+          request.server.log(cfg.level, line)
+
+proc bodyLimitMiddleware*(
+  maxBytes: int
+): Middleware {.raises: [ValueError], gcsafe.} =
+  ## Rejects a request whose body exceeds `maxBytes` with a 413 (empty body,
+  ## matching the parser's own `maxBodyLen` rejection) before `next` runs.
+  ## The parser-level `serverConfig(maxBodyLen = ...)` still bounds
+  ## socket-level buffering before dispatch; this enforces tighter per-route
+  ## ceilings on top (a 10 MiB global for `/upload`, 64 KiB on `/api/*`).
+  if maxBytes < 0:
+    raise newException(ValueError, "bodyLimitMiddleware: maxBytes must be >= 0")
+  result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
+    if request.body.len > maxBytes:
+      request.respond(413)
+      return
+    next(request)
