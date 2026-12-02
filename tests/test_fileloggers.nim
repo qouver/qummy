@@ -39,6 +39,32 @@ when defined(posix):
       if n <= 0:
         break
 
+  type
+    DrainCaptureArg = object
+      readFd: cint
+      sawDuringClose: ptr bool
+
+  proc drainPipeCheckProc(arg: DrainCaptureArg) {.thread.} =
+    var
+      buf: array[4096, char]
+      tail = ""
+    while true:
+      let n = posix.read(arg.readFd, addr buf[0], buf.len)
+      if n <= 0:
+        break
+      var chunk = newString(n)
+      copyMem(addr chunk[0], addr buf[0], n)
+      let combined = tail & chunk
+      if "during-close" in combined:
+        arg.sawDuringClose[] = true
+      if combined.len > 32:
+        tail = combined[^32 .. ^1]
+      else:
+        tail = combined
+
+  proc closeLoggerProc(logger: FileLogger) {.thread.} =
+    logger.close()
+
 type
   WorkerArg = object
     logger: FileLogger
@@ -51,6 +77,14 @@ proc logWorkerProc(arg: WorkerArg) {.thread.} =
     of 0: arg.logger.debug("w", arg.workerId, "-d-", i)
     of 1: arg.logger.info("w", arg.workerId, "-i-", i)
     else: arg.logger.error("w", arg.workerId, "-e-", i)
+
+when defined(posix):
+  proc queuedOnlyWorkerProc(arg: WorkerArg) {.thread.} =
+    for i in 0 ..< arg.linesPerWorker:
+      if (i and 1) == 0:
+        arg.logger.info("during-close-w", arg.workerId, "-", i)
+      else:
+        arg.logger.debug("during-close-w", arg.workerId, "-", i)
 
 # 1. Normal logging and clean close (default maxQueuedLines, filePath overload).
 block:
@@ -235,5 +269,110 @@ block:
     doAssert code == 0, "strict python json.loads failed: " & output
   removeFile(path)
   echo "  JSON RFC 3629 UTF-8 validation (overlong, surrogates, > U+10FFFF)"
+
+# 8. nil FileLogger close/log/droppedLines safety and var FileLogger double-close.
+block:
+  FileLogger(nil).close()
+  FileLogger(nil).info("noop-info")
+  FileLogger(nil).error("noop-error")
+  doAssert FileLogger(nil).droppedLines() == 0
+
+  let path = tempPath("double-close")
+  removeFile(path)
+  var logger = newFileLogger(path)
+  logger.info("before-close")
+  logger.close()
+  doAssert logger == nil
+  logger.close()
+  logger.info("after-close")
+  doAssert readFile(path) == "before-close\n"
+  removeFile(path)
+  echo "  nil FileLogger safety + var FileLogger double-close"
+
+# 9. newFileLogger(File(nil)) raises IOError instead of crashing.
+block:
+  var raised = false
+  try:
+    discard newFileLogger(File(nil))
+  except IOError:
+    raised = true
+  doAssert raised, "newFileLogger(File(nil)) must raise IOError"
+  echo "  newFileLogger(File(nil)) raises IOError"
+
+# 10. Concurrent error() + info() + close() shutdown stress under TSan.
+block:
+  for round in 0 ..< 15:
+    let path = tempPath("shutdown-stress-" & $round)
+    removeFile(path)
+    var logger = newFileLogger(path)
+    var workers: array[4, Thread[WorkerArg]]
+    for i in 0 ..< workers.len:
+      createThread(
+        workers[i],
+        logWorkerProc,
+        WorkerArg(logger: logger, workerId: i, linesPerWorker: 60)
+      )
+    for i in 0 ..< workers.len:
+      joinThread(workers[i])
+    logger.close()
+    let lines = readFile(path).splitLines().filterIt(it.len > 0)
+    removeFile(path)
+    doAssert lines.len == 240, "round " & $round & ": got " & $lines.len
+  echo "  concurrent error() + info() + close() stress (15 rounds)"
+
+# 11. Queued log() calls arriving while close() is draining are dropped cleanly.
+when defined(posix):
+  block:
+    var fds: array[2, cint]
+    doAssert pipe(fds) == 0, "pipe() failed"
+
+    let origFlags = fcntl(fds[1], F_GETFL, 0)
+    doAssert origFlags >= 0
+    doAssert fcntl(fds[1], F_SETFL, origFlags or O_NONBLOCK) == 0
+    var fillBuf: array[4096, char]
+    for i in 0 ..< fillBuf.len:
+      fillBuf[i] = 'x'
+    while true:
+      let n = posix.write(fds[1], addr fillBuf[0], fillBuf.len)
+      if n <= 0:
+        break
+    doAssert fcntl(fds[1], F_SETFL, origFlags) == 0
+
+    var writeFile: File
+    doAssert open(writeFile, FileHandle(fds[1]), fmWrite)
+
+    let logger = newFileLogger(writeFile, maxQueuedLines = 64)
+    # Trigger writerThread to block on the full pipe write.
+    logger.info("initial-blocked")
+    sleep(20)
+
+    var closeThread: Thread[FileLogger]
+    createThread(closeThread, closeLoggerProc, logger)
+    sleep(20)
+
+    # While close() is waiting in joinThread(writerThread) with destroyCalled = true,
+    # concurrent info()/debug() calls must return cleanly without enqueueing.
+    var workers: array[4, Thread[WorkerArg]]
+    for i in 0 ..< workers.len:
+      createThread(
+        workers[i],
+        queuedOnlyWorkerProc,
+        WorkerArg(logger: logger, workerId: i, linesPerWorker: 40)
+      )
+    for i in 0 ..< workers.len:
+      joinThread(workers[i])
+
+    var sawDuringClose = false
+    var drainThread: Thread[DrainCaptureArg]
+    createThread(
+      drainThread,
+      drainPipeCheckProc,
+      DrainCaptureArg(readFd: fds[0], sawDuringClose: addr sawDuringClose)
+    )
+    joinThread(closeThread)
+    joinThread(drainThread)
+    discard close(fds[0])
+    doAssert not sawDuringClose, "info()/debug() after destroyCalled must not enqueue"
+    echo "  queued log() ignored cleanly during close() drain"
 
 echo "Done"
