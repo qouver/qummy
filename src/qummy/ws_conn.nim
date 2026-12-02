@@ -30,7 +30,14 @@ proc sendCloseFrame*(
   outgoingBuffer.closeConnection = closeConnection
   dataEntry.outgoingBuffers.addLast(move outgoingBuffer)
   reactor.noteCloseQueued(dataEntry)
-  reactor.setSocketEvents(clientSocket, dataEntry, readableEvents(reactor, dataEntry) + {Write})
+  if closeConnection:
+    # RFC 6455 5.5.1 / 8.1: stop reading and discard buffered bytes once a
+    # terminating Close frame is queued so no post-close frames reach handlers.
+    dataEntry.wsClosingRead = true
+    dataEntry.bytesReceived = 0
+    reactor.setSocketEvents(clientSocket, dataEntry, {Write})
+  else:
+    reactor.setSocketEvents(clientSocket, dataEntry, readableEvents(reactor, dataEntry) + {Write})
 
 proc afterRecvWebSocket*(
   reactor: Reactor,
@@ -38,6 +45,9 @@ proc afterRecvWebSocket*(
   dataEntry: DataEntry
 ): bool {.raises: [IOSelectorsException], gcsafe.} =
   let server = reactor.server
+  if dataEntry.wsClosingRead:
+    dataEntry.bytesReceived = 0
+    return false
   if dataEntry.closeFrameSentAt > 0 and
     epochTime() - dataEntry.closeFrameSentAt > webSocketCloseDeadline:
     # The Close frame dance didn't work out, just close the connection.
@@ -92,6 +102,10 @@ proc afterRecvWebSocket*(
       copyMem(l.addr, dataEntry.recvBuf[pos].addr, 2)
       payloadLen = nativesockets.htons(l).int
       pos += 2
+      if payloadLen < 126:
+        # RFC 6455 5.2: minimal number of bytes MUST be used to encode length.
+        server.log(DebugLevel, "Dropped WebSocket, non-minimal 16-bit length")
+        return true
     else:
       if dataEntry.bytesReceived < 10:
         return false # Need to receive more bytes
@@ -103,6 +117,9 @@ proc afterRecvWebSocket*(
       for i in 0 ..< 8:
         l = (l shl 8) or dataEntry.recvBuf[pos + i].uint8.uint64
       pos += 8
+      if l < 65536'u64:
+        server.log(DebugLevel, "Dropped WebSocket, non-minimal 64-bit length")
+        return true
       if (l and 0x8000_0000_0000_0000'u64) != 0 or
         l > server.maxMessageLen.uint64:
         server.log(DebugLevel, "Dropped WebSocket, message too long")
@@ -193,7 +210,7 @@ proc afterRecvWebSocket*(
       websocket.postWebSocketUpdate(WebSocketUpdate(
         event: MessageEvent,
         message: move message,
-        countedBytes: payloadLen
+        countedBytes: payloadLen + sizeof(WebSocketUpdate)
       ))
       continue
 
@@ -270,7 +287,7 @@ proc afterRecvWebSocket*(
         update = WebSocketUpdate(
           event: MessageEvent,
           message: move message,
-          countedBytes: messageBytes
+          countedBytes: messageBytes + sizeof(WebSocketUpdate)
         )
       websocket.postWebSocketUpdate(update)
 

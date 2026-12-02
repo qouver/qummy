@@ -412,6 +412,7 @@ type
       outgoingBuffers*: Deque[OutgoingBuffer]
       closeFrameQueuedAt*: float64
       upgradedToWebSocket*, closeFrameSent*, closeDanceCounted*: bool
+      wsClosingRead*: bool # Close reply queued with closeConnection; halt further WS reads
       closeFrameSentAt*: float64
       closeReason*: CloseReason
       httpRejected*: bool # A 400 is queued, discard further input
@@ -668,7 +669,7 @@ proc readableEvents*(
   reactor: Reactor,
   dataEntry: DataEntry
 ): set[Event] {.inline, gcsafe.} =
-  if reactor.draining or dataEntry.readClosed or
+  if reactor.draining or dataEntry.readClosed or dataEntry.wsClosingRead or
     (not dataEntry.upgradedToWebSocket and dataEntry.requestCounter > 0 and
       dataEntry.bytesReceived >= reactor.server.maxHeadersLen):
     {}
