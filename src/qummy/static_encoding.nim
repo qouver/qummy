@@ -92,7 +92,7 @@ proc negotiateEncodings*(
   if qBr > 0 and qBr >= qGzip:
     result = ["br", if qGzip > 0: "gzip" else: ""]
   elif qGzip > 0:
-    result = ["gzip", ""]
+    result = ["gzip", if qBr > 0: "br" else: ""]
 
 
 proc httpDateOf*(epochSeconds: int64): string {.raises: [], gcsafe.} =
