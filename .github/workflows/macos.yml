@@ -22,7 +22,10 @@ jobs:
   macos:
     name: macos (sendfile, AF_UNIX)
     runs-on: macos-latest
-    timeout-minutes: 15
+    # 2026-12-02: runs were cancelled at exactly 15m with zero steps executed
+    # (runner starvation, not slow tests), so the budget must cover queue time
+    # as well as the test run.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
