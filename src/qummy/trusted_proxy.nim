@@ -10,10 +10,11 @@ import ./server_types, std/strutils, webby/httpheaders
 export server_types.CidrBlock
 
 proc parseV4(text: string, value: var uint32): bool {.raises: [].} =
-  ## Parses a dotted quad into host-order bits.
+  ## Parses a dotted quad into host-order bits, rejecting leading zeros.
   var octets: array[4, int]
   var index = 0
   var current = -1
+  var digits = 0
   for c in text:
     if c == '.':
       if current < 0 or index >= 3:
@@ -21,8 +22,12 @@ proc parseV4(text: string, value: var uint32): bool {.raises: [].} =
       octets[index] = current
       inc index
       current = -1
+      digits = 0
     elif c in {'0'..'9'}:
+      if digits > 0 and current == 0:
+        return false
       current = (if current < 0: 0 else: current * 10) + (ord(c) - ord('0'))
+      inc digits
       if current > 255:
         return false
     else:
@@ -30,6 +35,7 @@ proc parseV4(text: string, value: var uint32): bool {.raises: [].} =
   if index != 3 or current < 0:
     return false
   octets[3] = current
+  value = 0'u32
   for i in 0 ..< 4:
     value = (value shl 8) or octets[i].uint32
   true
@@ -41,13 +47,17 @@ proc parseV6(text: string, value: var array[16, uint8]): bool {.raises: [].} =
   if text.len == 0 or '%' in text:
     return false
 
-  proc parseGroups(parts: openArray[string], groups: var seq[uint16]): bool =
+  proc parseGroups(
+    parts: openArray[string],
+    groups: var seq[uint16],
+    allowV4: bool
+  ): bool =
     for index, part in parts:
       if part.len == 0:
         return false
       if '.' in part:
-        # A dotted quad is only legal as the final group.
-        if index != parts.len - 1:
+        # A dotted quad is only legal as the final group of the full address.
+        if not allowV4 or index != parts.len - 1:
           return false
         var v4: uint32
         if not parseV4(part, v4):
@@ -79,10 +89,10 @@ proc parseV6(text: string, value: var array[16, uint8]): bool {.raises: [].} =
     var
       left, right: seq[uint16]
     if leftText.len > 0:
-      if not parseGroups(leftText.split(':'), left):
+      if not parseGroups(leftText.split(':'), left, allowV4 = false):
         return false
     if rightText.len > 0:
-      if not parseGroups(rightText.split(':'), right):
+      if not parseGroups(rightText.split(':'), right, allowV4 = true):
         return false
     if left.len + right.len > 7:
       # `::` stands for at least one zero group.
@@ -92,7 +102,7 @@ proc parseV6(text: string, value: var array[16, uint8]): bool {.raises: [].} =
       all.add 0'u16
     all.add right
   else:
-    if not parseGroups(text.split(':'), all):
+    if not parseGroups(text.split(':'), all, allowV4 = true):
       return false
     if all.len != 8:
       return false
@@ -165,7 +175,10 @@ proc parseCidr*(cidr: string): CidrBlock {.raises: [ValueError], gcsafe.} =
     v6: array[16, uint8]
   if not parseIp(address, isV6, v4, v6):
     raise newException(ValueError, "Invalid CIDR address: " & cidr)
-  if isV6:
+  let literalIsV6 = ':' in address
+  if isV6 or (literalIsV6 and hasSlash and prefix in 0..95):
+    if not isV6 and not parseV6(address, v6):
+      raise newException(ValueError, "Invalid CIDR address: " & cidr)
     let bits = if hasSlash: prefix else: 128
     if bits < 0 or bits > 128:
       raise newException(ValueError, "Invalid IPv6 prefix length: " & cidr)
@@ -173,6 +186,13 @@ proc parseCidr*(cidr: string): CidrBlock {.raises: [ValueError], gcsafe.} =
     result.v6Mask = maskBits(bits)
     for k in 0 ..< 16:
       result.v6Net[k] = v6[k] and result.v6Mask[k]
+  elif literalIsV6:
+    let bits =
+      if not hasSlash: 32
+      elif prefix in 96..128: prefix - 96
+      else: raise newException(ValueError, "Invalid IPv6 prefix length: " & cidr)
+    result.v4Mask = if bits == 0: 0'u32 else: high(uint32) shl (32 - bits)
+    result.v4Net = v4 and result.v4Mask
   else:
     let bits = if hasSlash: prefix else: 32
     if bits < 0 or bits > 32:
@@ -270,11 +290,19 @@ proc validateOrigin*(
   request: Request,
   allowedOrigins: openArray[string]
 ): bool {.raises: [], gcsafe.} =
-  ## True when the WebSocket `Origin` header is exactly one of
-  ## `allowedOrigins` (case-insensitive). Exact match, never a prefix: a
-  ## prefix check accepts `https://app.example.com.evil.test`.
-  let origin = request.headers["Origin"]
-  if origin.len == 0:
+  ## True when the request carries exactly one WebSocket `Origin` header and it
+  ## matches one of `allowedOrigins` (case-insensitive). Exact match, never a
+  ## prefix: a prefix check accepts `https://app.example.com.evil.test`.
+  var
+    origin = ""
+    count = 0
+  for (k, v) in request.headers:
+    if cmpIgnoreCase(k, "Origin") == 0:
+      inc count
+      if count > 1:
+        return false
+      origin = v
+  if count != 1 or origin.len == 0:
     return false
   for allowed in allowedOrigins:
     if cmpIgnoreCase(origin, allowed) == 0:

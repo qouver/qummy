@@ -135,6 +135,23 @@ proc clientProc() {.thread.} =
     let missing = exchange(port,
       "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     doAssert missing.contains("403"), missing
+    # Duplicate Origin headers must fail closed even when the first matches.
+    let dupEvil = exchange(port,
+      "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "Origin: https://app.test\r\n" &
+      "Origin: https://evil.example\r\n" &
+      "Connection: Upgrade\r\nUpgrade: websocket\r\n" &
+      "Sec-WebSocket-Version: 13\r\n" &
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    doAssert dupEvil.contains("403"), dupEvil
+    let dupSame = exchange(port,
+      "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "Origin: https://app.test\r\n" &
+      "origin: https://app.test\r\n" &
+      "Connection: Upgrade\r\nUpgrade: websocket\r\n" &
+      "Sec-WebSocket-Version: 13\r\n" &
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    doAssert dupSame.contains("403"), dupSame
 
   echo "test_trusted_proxy: PASS"
   server.close()
@@ -172,3 +189,53 @@ block multipleXffHeadersAreJoinedInWireOrder:
   emptyTail.add(("X-Forwarded-For", "1.2.3.4"))
   emptyTail.add(("X-Forwarded-For", ""))
   doAssert resolveClientIp("10.0.0.5", emptyTail, trusted) == "10.0.0.5"
+
+block leadingZeroIpv4IsRejected:
+  let trusted = @[parseCidr("10.0.0.0/8")]
+  # Single-digit zero octets remain valid.
+  doAssert matchesCidr("0.0.0.0", @[parseCidr("0.0.0.0/0")])
+  doAssert matchesCidr("10.0.0.10", trusted)
+  for bad in ["010.0.0.1", "00.0.0.1", "10.0.0.01", "01.2.3.4", "::ffff:010.0.0.1"]:
+    doAssert not matchesCidr(bad, @[parseCidr("0.0.0.0/0")]),
+      "leading-zero IP must not match: " & bad
+    var headers: HttpHeaders
+    headers["X-Forwarded-For"] = bad
+    doAssert resolveClientIp("10.0.0.5", headers, trusted) == "10.0.0.5",
+      "leading-zero IP in XFF must fail closed: " & bad
+
+block ipv4MappedIpv6CidrHandling:
+  let mappedSlash104 = @[parseCidr("::ffff:10.0.0.0/104")]
+  doAssert matchesCidr("10.1.2.3", mappedSlash104)
+  doAssert matchesCidr("::ffff:10.1.2.3", mappedSlash104)
+  doAssert not matchesCidr("11.0.0.1", mappedSlash104)
+
+  let mappedHost = @[parseCidr("::ffff:10.0.0.1")]
+  doAssert matchesCidr("10.0.0.1", mappedHost)
+  doAssert not matchesCidr("10.0.0.2", mappedHost)
+
+  let mappedAllV4 = @[parseCidr("::ffff:0.0.0.0/96")]
+  doAssert matchesCidr("8.8.8.8", mappedAllV4)
+
+  # Prefix < 96 stays an IPv6 CIDR and must NOT collapse to IPv4 0.0.0.0/0.
+  let mappedSlash0 = @[parseCidr("::ffff:10.0.0.1/0")]
+  doAssert not matchesCidr("8.8.8.8", mappedSlash0)
+  doAssert not matchesCidr("10.0.0.1", mappedSlash0)
+  doAssert matchesCidr("2001:db8::1", mappedSlash0)
+
+  var raised = false
+  try:
+    discard parseCidr("::ffff:10.0.0.1/129")
+  except ValueError:
+    raised = true
+  doAssert raised, "::ffff:10.0.0.1/129 must raise ValueError"
+
+block ipv6DottedQuadBeforeCompressionRejected:
+  let allV6 = @[parseCidr("::/0")]
+  for bad in ["1.2.3.4::1", "1.2.3.4::", "2001:db8:1.2.3.4::1"]:
+    doAssert not matchesCidr(bad, allV6), "invalid IPv6 accepted: " & bad
+    var raised = false
+    try:
+      discard parseCidr(bad)
+    except ValueError:
+      raised = true
+    doAssert raised, "expected ValueError for " & bad
