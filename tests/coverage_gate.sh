@@ -66,7 +66,7 @@ MODULES=(
   "src/qummy/cookies.nim:test_cookies.nim"
   "src/qummy/helpers.nim:test_helpers.nim"
   "src/qummy/middlewares.nim:test_middlewares.nim"
-  "src/qummy/static_files.nim:test_sendfile.nim"
+  "src/qummy/static_files.nim:test_sendfile.nim,test_static_files.nim"
   "src/qummy/static_encoding.nim:test_static_files.nim"
   "src/qummy/health.nim:test_health.nim"
   "src/qummy/listener.nim:test_unix_socket.nim,test_ipv6.nim"
