@@ -312,6 +312,10 @@ type
 
   Reactor* = ptr ReactorObj
 
+  # Decision (2026-12-02, API-04): ServerObj stays public. The zero-breaking
+  # constraint forbids hiding the 83 exported fields in a patch or minor, and
+  # consumers already compile against them. Revisit at 1.0 with a deprecation
+  # window per the compatibility policy in MIGRATING.md.
   ServerObj* = object
     handler*: RequestHandler
     websocketHandler*: WebSocketHandler
