@@ -580,6 +580,18 @@ proc owningReactor*(
 ): Reactor {.inline, raises: [], gcsafe.} =
   server.reactors[idx.int]
 
+proc wsHandle*(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  clientId: uint64
+): WebSocket {.inline, raises: [], gcsafe.} =
+  WebSocket(
+    server: reactor.server,
+    clientSocket: clientSocket,
+    clientId: clientId,
+    reactorIdx: reactor.id
+  )
+
 proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsafe.} =
   ## Atomically reserves one slot against `maxConnections` across all reactors.
   if server.maxConnections <= 0:

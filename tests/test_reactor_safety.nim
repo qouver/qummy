@@ -1,0 +1,126 @@
+## Regression tests for P0-06, P0-07, P0-08, P0-09:
+## - `afterSend` empty-queue guard & `{Read, Write}` co-occurrence under `inlineHandler = true`
+## - `reactorFailed` aborts secondary reactor drain immediately instead of waiting for `shutdownDrainTimeout`
+## - `encodedResponses` skips `needClosing` sockets without leaking queued responses
+
+import qummy {.all.}, qummy/[reactor, server_types], ./raw_tcp
+import std/[atomics, monotimes, nativesockets, os, strutils]
+
+const
+  inlinePort = Port(8171)
+  abortPort = Port(8172)
+
+# 1. Direct unit test: `afterSend` on an empty outgoingBuffers returns false (no IndexDefect).
+block:
+  proc noop(request: Request) {.gcsafe.} =
+    request.respond(200)
+  let s = newServer(noop, config = serverConfig(workerThreads = 1))
+  let entry = DataEntry(kind: ClientSocketEntry)
+  doAssert not s.reactors[0].afterSend(SocketHandle(1), entry)
+  s.close()
+  echo "  afterSend empty outgoingBuffers guard: ok"
+
+# 2. Live `{Read, Write}` co-occurrence stress under `inlineHandler = true`.
+block:
+  const bigSize = 512 * 1024
+  let bigBody = repeat('X', bigSize)
+  var srv: Server
+  var th: Thread[void]
+
+  proc inlineH(request: Request) {.gcsafe.} =
+    case request.path
+    of "/big":
+      {.gcsafe.}:
+        request.respond(200, body = bigBody)
+    of "/small":
+      request.respond(200, body = "[SMALL-OK]")
+    else:
+      request.respond(404)
+
+  proc runSrv() {.thread.} =
+    {.gcsafe.}:
+      srv.serve(inlinePort)
+
+  srv = newServer(
+    inlineH,
+    config = serverConfig(
+      workerThreads = 0,
+      inlineHandler = true,
+      shutdownDrainTimeout = 1.5
+    )
+  )
+  createThread(th, runSrv)
+  srv.waitUntilReady()
+
+  try:
+    for iter in 0 ..< 15:
+      let sock = openTcpSocket(inlinePort, receiveBufferBytes = 4096)
+      defer: sock.close()
+      # Trigger srWouldBlock on a large response so Write is armed alongside Read.
+      sock.sendAll("GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n")
+      sleep(10)
+      # Send Request 2 while Response 1 is still pending in kernel/outgoingBuffers,
+      # then drain both responses so Write and Read fire together on the reactor.
+      sock.sendAll("GET /small HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      let raw = sock.recvUntilClose()
+      doAssert responseCount(raw) == 2, "iter " & $iter & " count=" & $responseCount(raw)
+      doAssert raw.endsWith("[SMALL-OK]"), "iter " & $iter & " missing tail"
+      doAssert raw.len > bigSize + 20, "iter " & $iter & " truncated len=" & $raw.len
+    echo "  inline {Read, Write} co-occurrence x15: ok"
+  finally:
+    srv.close()
+    joinThread(th)
+
+# 3. `reactorFailed` aborts secondary reactor drain immediately even when
+#    `shutdownDrainTimeout` is long (10s) and a client holds a socket open.
+block:
+  var srv: Server
+  var th: Thread[void]
+  var failedMsg = ""
+
+  proc slowH(request: Request) {.gcsafe.} =
+    sleep(300)
+    request.respond(200, body = "ok")
+
+  proc runSrv() {.thread.} =
+    try:
+      {.gcsafe.}:
+        srv.serve(abortPort)
+    except QummyError as e:
+      {.gcsafe.}:
+        failedMsg = e.msg
+
+  srv = newServer(
+    slowH,
+    config = serverConfig(
+      workerThreads = 2,
+      ioThreads = 2,
+      shutdownDrainTimeout = 10.0
+    )
+  )
+  createThread(th, runSrv)
+  srv.waitUntilReady()
+
+  let sock1 = openTcpSocket(abortPort)
+  let sock2 = openTcpSocket(abortPort)
+  try:
+    sock1.sendAll("GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    sock2.sendAll("GET /b HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    sleep(30)
+    let t0 = getMonoTime().ticks
+    # Simulate another reactor failing: secondary reactors must exit immediately
+    # instead of entering a 10s shutdown drain.
+    srv.reactorFailed.store(true, moRelease)
+    for r in srv.reactors:
+      if r != nil and hasSelectEvent(r.shutdown):
+        srv.trigger(r.shutdown)
+    joinThread(th)
+    let elapsedMs = (getMonoTime().ticks - t0) div 1_000_000
+    doAssert elapsedMs < 2000, "reactorFailed stalled in drain: " & $elapsedMs & "ms"
+    doAssert "Reactor loop failed" in failedMsg, repr(failedMsg)
+    echo "  reactorFailed immediate shutdown abort (" & $elapsedMs & "ms): ok"
+  finally:
+    sock1.close()
+    sock2.close()
+
+echo "Done"
