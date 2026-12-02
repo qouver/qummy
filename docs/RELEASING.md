@@ -10,6 +10,9 @@ except `OrganizationAdmin`, and a pull request never carries a tag.
 All true before the tag exists:
 
 - `main` is green on all five checks.
+- The isolated `macos.yml` and `windows.yml` workflows are green on the commit
+  being tagged. They are not required checks, so a red one does not block the
+  merge; look at them deliberately.
 - `CHANGELOG.md` has a heading for the version being tagged.
 - `version` in `qummy.nimble` equals the tag, without the `0.` prefix stripped
   or added: tag `0.9.1` needs `version = "0.9.1"`.
@@ -50,7 +53,8 @@ for m in src/qummy.nim src/qummy/routers.nim src/qummy/multipart.nim \
          src/qummy/middlewares.nim src/qummy/cookies.nim src/qummy/helpers.nim \
          src/qummy/trusted_proxy.nim src/qummy/ip_limits.nim \
          src/qummy/listener.nim src/qummy/ratelimit.nim \
-         src/qummy/metrics.nim; do
+         src/qummy/metrics.nim src/qummy/static_encoding.nim \
+         src/qummy/health.nim; do
   nim doc --outdir:<gh-pages worktree> --path:src --hints:off --warnings:off "$m"
 done
 ```
