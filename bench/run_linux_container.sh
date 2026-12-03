@@ -18,9 +18,10 @@
 # base image.
 set -eu
 
-# nimlang/nim publishes 2.4.0 as the newest 2.4.x image (there is no 2.4.2
-# tag); the exact compiler version lands in the result file header.
-IMAGE=${BENCH_IMAGE:-nimlang/nim:2.4}
+# nimlang/nim publishes no arm64 image for 2.4.x (2.4.0/2.4 are amd64-only),
+# so the default is the newest 2.2.x, which qummy.nimble's `nim >= 2.2.6`
+# floor allows; the exact compiler version lands in the result file header.
+IMAGE=${BENCH_IMAGE:-nimlang/nim:2.2.14}
 SUITE=${BENCH_SUITE:-hello}
 # shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
