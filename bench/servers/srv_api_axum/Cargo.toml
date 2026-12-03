@@ -1,0 +1,9 @@
+[package]
+name = "srv_api_axum"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }

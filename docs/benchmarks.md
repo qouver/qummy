@@ -1,6 +1,7 @@
 # Benchmarks
 
-Every table produced by `bench/run.sh` is saved under `bench/results/<commit>.md`
+Every table produced by `bench/run.sh` and `bench/run_api.sh` is saved under
+`bench/results/` (`<commit>.md` and `api-<commit>-<date>.md` respectively)
 alongside the commit, machine, toolchain, `wrk` command, CPU usage, socket
 errors, and raw output. Quote numbers with the file they came from:
 
@@ -43,8 +44,12 @@ optional row runs. `BENCH_IMAGE` overrides the base image.
 `go` (stdlib `net/http`), `node` (stdlib `http`), `fastify`, and `axum`
 (`tokio`) serve the same 26-byte body on `GET /` under the same
 `BENCH_SLEEP_MS` contract as the Nim servers, so their rows are comparable
-within one result file. Zig's `http.zig` is not wired: it is pre-1.0 and its
-build API changes per Zig release, so the row would rot between runs.
+within one result file. Zig's `http.zig` is not wired into `bench/run.sh`: it
+is pre-1.0 and its build API changes per Zig release, so a hello-world row
+would rot between runs. The API-mix suite below does carry a zig row:
+`bench/servers/srv_api_zig/` pins an http.zig commit that matches the
+installed Zig in its `build.zig.zon`, so the pin is updated deliberately, one
+suite at a time.
 
 No fastify or axum numbers have been recorded on the 4-vCPU Linux container
 setup used below yet. Run `./bench/run_linux_container.sh` there and quote the
@@ -61,6 +66,7 @@ no row pins cores; `wrk` shares the machine with the server.
 | node | Node stdlib `http` (version not recorded) | single-threaded event loop | ✓ | — | — | — |
 | fastify | Node + Fastify (version not recorded) | single-threaded event loop | ✓ | — | off (`logger: false`) | — |
 | axum | Rust + tokio (version not recorded) | multi-thread tokio runtime | ✓ | — | — | — |
+| zig | http.zig pinned per Zig release (0.17.1 in the API-mix table below) | non-blocking workers + dispatch thread pool | ✓ | — | — | — |
 
 ## Workloads & Reading Rules
 
@@ -86,6 +92,154 @@ no row pins cores; `wrk` shares the machine with the server.
   `CPU, per server and per client` and `Socket errors:` blocks in the result
   file before reading high-concurrency rows (`-c4000` is also bounded by OS
   `somaxconn`, file descriptor caps, and ephemeral ports).
+
+## API-mix suite (macOS)
+
+`bench/run_api.sh` measures representative API traffic instead of the
+26-byte hello-world alone: three endpoints (`GET /`, `GET /json`,
+`POST /echo`) served byte-identically by `bench/servers/srv_api_qummy.nim`,
+`srv_api_go.go`, `srv_api_node.js`, `srv_api_axum/` and `srv_api_zig/`,
+driven through the five scenarios in `bench/api_mix.lua`. Every number below
+is quoted from
+`bench/results/api-c7782fefa1f2b9b80f603d142dacc21f82956fa5-20261203.md`
+(Apple M2, Darwin arm64, Nim 2.4.2, Go 1.27.4, Node 26.14.0, Rust 1.100.1,
+Zig 0.17.1 with http.zig pinned to commit `6270ec5`); the fastify row was
+skipped because no `fastify` module resolves from `bench/servers/` on that
+machine.
+
+| Server | Scenario | Median req/s | Min | Max | p50 | p99 | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| qummy | hello | 79,072 | 78,850 | 80,960 | 1.51 ms | 3.12 ms | 17.3 MB |
+| qummy | json | 83,612 | 81,480 | 83,642 | 1.47 ms | 2.63 ms | 17.2 MB |
+| qummy | echo | 84,221 | 83,318 | 85,381 | 1.45 ms | 3.47 ms | 17.2 MB |
+| qummy | mix | 83,448 | 82,689 | 84,014 | 1.47 ms | 2.67 ms | 17.3 MB |
+| qummy | churn | 84,773 | 84,031 | 85,097 | 718 us | 1.32 ms | 17.1 MB |
+| go | hello | 93,442 | 92,122 | 103,936 | 840 us | 10.11 ms | 23.6 MB |
+| go | json | 93,851 | 93,432 | 97,702 | 849 us | 10.58 ms | 23.0 MB |
+| go | echo | 101,721 | 98,143 | 102,167 | 772 us | 7.52 ms | 23.5 MB |
+| go | mix | 99,093 | 92,027 | 99,230 | 776 us | 8.76 ms | 22.6 MB |
+| go | churn | 102,484 | 101,721 | 102,702 | 399 us | 5.43 ms | 21.2 MB |
+| node | hello | 61,865 | 61,693 | 63,702 | 1.97 ms | 4.44 ms | 86.3 MB |
+| node | json | 62,809 | 62,122 | 64,696 | 1.95 ms | 4.25 ms | 90.5 MB |
+| node | echo | 60,491 | 60,127 | 62,805 | 1.94 ms | 9.58 ms | 90.7 MB |
+| node | mix | 62,595 | 61,633 | 62,996 | 1.91 ms | 4.67 ms | 90.0 MB |
+| node | churn | 60,364 | 51,825 | 62,665 | 0.96 ms | 2.91 ms | 81.2 MB |
+| axum | hello | 98,491 | 91,641 | 108,491 | 768 us | 4.04 ms | 8.3 MB |
+| axum | json | 90,879 | 80,511 | 92,914 | 799 us | 7.88 ms | 8.3 MB |
+| axum | echo | 80,113 | 79,893 | 92,182 | 0.87 ms | 24.16 ms | 8.3 MB |
+| axum | mix | 86,209 | 85,844 | 88,771 | 823 us | 12.77 ms | 8.5 MB |
+| axum | churn | 93,371 | 92,128 | 95,045 | 423 us | 6.32 ms | 6.0 MB |
+| zig | hello | 84,935 | 84,326 | 94,189 | 1.09 ms | 5.67 ms | 4.8 MB |
+| zig | json | 87,444 | 86,081 | 89,211 | 0.99 ms | 3.25 ms | 4.7 MB |
+| zig | echo | 86,492 | 83,514 | 88,989 | 1.11 ms | 3.32 ms | 4.8 MB |
+| zig | mix | 87,063 | 81,078 | 87,434 | 1.02 ms | 3.47 ms | 4.8 MB |
+| zig | churn | 61,375 | 35,112 | 82,784 | 641 us | 13.47 ms | 3.0 MB |
+
+- **`hello`** (`GET /`, 26-byte body) is the syscall floor: the same payload
+  `bench/run.sh` measures, so it anchors the suite to the historical numbers.
+  Axum posts the highest median (98.5k req/s) but with a 91.6k-108.5k
+  min-max spread that overlaps Go's (93.4k), so the axum-go gap is noise by
+  this page's own reading rules. Zig (84.9k) and qummy (79.1k) follow, node
+  trails at 61.9k.
+- **`json`** (`GET /json`, a fixed 961-byte body of 10 user objects) is a
+  typical API read: the body is large enough that response serialization and
+  the write path matter, not just dispatch. Qummy, Go, node and zig all stay
+  within a few percent of their `hello` numbers; axum drops ~8% and its
+  spread widens (80.5k-92.9k).
+- **`echo`** (`POST /echo` with a fixed 4 KiB JSON body) exercises
+  request-body framing and the write path: the server must read the full
+  body off the socket before it can answer. Qummy holds its own here
+  (84.2k req/s, its best scenario, with a 2.5% min-max spread) while Go
+  actually speeds up (101.7k); axum drops to its lowest median
+  (80.1k) with a 24.16 ms p99, the worst tail in the table.
+- **`mix`** is realistic weighted traffic: a counter-based (not random, so
+  reproducible) 70/20/10 rotation of `hello`/`json`/`echo` per connection.
+  It is the scenario closest to real API load: Go leads at 99.1k, then zig
+  (87.1k), axum (86.2k), qummy (83.4k) and node (62.6k).
+- **`churn`** (`GET /` with `Connection: close`, `-c64`) measures edge
+  connection setup: every request pays for a new TCP connection, so the
+  number reflects accept/close handling rather than steady-state throughput.
+  Qummy (84.8k), Go (102.5k) and axum (93.4k) hold near their keep-alive
+  rates; node sits at its floor (60.4k). Zig is the anomaly: its three runs
+  span 35.1k-82.8k with zero socket errors, so the spread is server-side
+  accept behavior under connection churn, not a client artifact, and the
+  median (61.4k) understates its best runs.
+
+Peak RSS separates the runtimes more than throughput does: zig (3.0-4.8 MB)
+and axum (6.0-8.5 MB) are an order of magnitude below node (81-91 MB), with
+qummy (17.1-17.3 MB) and Go (21.2-23.6 MB) in between.
+
+Method: each scenario starts the server fresh, discards a 2 s warmup run,
+then takes the median of 3 measured runs of `wrk -t4 -c128 -d10s --latency`
+(`-c64` for churn) with p50/p99 and peak RSS (200 ms `ps -o rss=` polling)
+from the median run; the script curls every endpoint and asserts byte counts
+before benchmarking a server. All runs were loopback on one Apple M2 under
+macOS. These numbers are explicitly **not comparable** to the Linux
+container table below: different kernel, different toolchain versions,
+different `wrk` flags. They also should not be compared row-by-row with the
+previous committed API-mix file
+(`bench/results/api-5655eea946477ca5d46fc861523798e045ac1692-20261203.md`):
+qummy's `hello` median moved from 84.9k to 79.1k req/s between the two
+sittings with no code change, which is what cross-sitting variance looks
+like on this machine. No fastify row exists yet; install fastify where
+`bench/servers/` can resolve it and re-run `./bench/run_api.sh`.
+
+### API-mix suite (Linux container)
+
+These numbers come from a docker VM (linux/aarch64, 4 vCPU / 8 GB) on the
+same Apple M2, with `wrk` and the server sharing those 4 vCPUs, so they are
+**not comparable** to the macOS host table above or to bare-metal Linux; only
+same-file, same-run comparisons are valid. Every number below is quoted from
+`bench/results/api-b64e72f126d55623b4aad5b98fada13fc9b6bbf0-20261203.md`
+(Debian bookworm, kernel 6.8, epoll; Nim 2.2.14, Go 1.19.8, Node 18.20.4,
+Rust 1.100.1, Zig 0.17.1 — the container toolchains, not the host's), run via
+`BENCH_SUITE=api ./bench/run_linux_container.sh`.
+
+| Server | Scenario | Median req/s | Min | Max | p50 | p99 | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| qummy | hello | 194,598 | 192,622 | 204,851 | 601 us | 8.75 ms | 10.7 MB |
+| qummy | json | 204,023 | 201,203 | 204,419 | 587 us | 4.26 ms | 10.8 MB |
+| qummy | echo | 205,511 | 204,564 | 205,979 | 581 us | 4.39 ms | 10.7 MB |
+| qummy | mix | 206,432 | 205,609 | 206,457 | 581 us | 3.49 ms | 10.7 MB |
+| qummy | churn | 195,740 | 194,349 | 205,726 | 290 us | 8.98 ms | 10.2 MB |
+| go | hello | 239,134 | 237,061 | 241,413 | 430 us | 6.26 ms | 13.7 MB |
+| go | json | 237,323 | 233,236 | 238,163 | 431 us | 6.23 ms | 13.8 MB |
+| go | echo | 234,623 | 233,894 | 234,944 | 432 us | 6.75 ms | 13.9 MB |
+| go | mix | 226,096 | 223,215 | 232,489 | 450 us | 7.16 ms | 13.8 MB |
+| go | churn | 221,706 | 215,952 | 227,423 | 216 us | 5.17 ms | 12.9 MB |
+| node | hello | 63,248 | 63,059 | 63,400 | 1.96 ms | 9.40 ms | 89.0 MB |
+| node | json | 62,753 | 62,374 | 63,502 | 1.98 ms | 9.01 ms | 88.1 MB |
+| node | echo | 63,920 | 63,608 | 65,922 | 1.94 ms | 9.62 ms | 87.7 MB |
+| node | mix | 64,653 | 63,757 | 65,828 | 1.89 ms | 11.28 ms | 90.0 MB |
+| node | churn | 61,637 | 60,548 | 62,914 | 0.97 ms | 13.61 ms | 85.9 MB |
+| axum | hello | 329,317 | 306,184 | 334,854 | 286 us | 4.15 ms | 8.2 MB |
+| axum | json | 314,358 | 291,041 | 323,878 | 304 us | 5.43 ms | 8.9 MB |
+| axum | echo | 303,204 | 293,832 | 309,931 | 315 us | 4.72 ms | 7.4 MB |
+| axum | mix | 283,312 | 282,597 | 293,477 | 336 us | 5.66 ms | 9.0 MB |
+| axum | churn | 259,535 | 251,246 | 259,671 | 198 us | 3.44 ms | 5.2 MB |
+| zig | hello | 249,736 | 235,940 | 295,833 | 287 us | 6.24 ms | 12.6 MB |
+| zig | json | 255,929 | 246,899 | 257,017 | 380 us | 5.34 ms | 12.6 MB |
+| zig | echo | 250,999 | 249,395 | 252,474 | 275 us | 5.34 ms | 12.6 MB |
+| zig | mix | 260,568 | 258,812 | 263,756 | 377 us | 3.91 ms | 12.6 MB |
+| zig | churn | 260,728 | 256,857 | 262,044 | 176 us | 4.97 ms | 11.3 MB |
+| fastify | hello | 65,123 | 60,271 | 66,225 | 1.87 ms | 7.07 ms | 98.1 MB |
+| fastify | json | 62,238 | 59,705 | 63,683 | 1.95 ms | 10.61 ms | 99.0 MB |
+| fastify | echo | 68,465 | 65,895 | 71,145 | 1.77 ms | 11.03 ms | 98.5 MB |
+| fastify | mix | 69,147 | 62,828 | 69,776 | 1.77 ms | 9.08 ms | 100.1 MB |
+| fastify | churn | 70,762 | 69,395 | 71,773 | 848 us | 3.13 ms | 96.7 MB |
+
+Read against the macOS file, qummy's gap to Go narrows on epoll in `echo`
+(-17.2% → -12.4%), `mix` (-15.8% → -8.7%) and `churn` (-17.3% → -11.7%), and
+widens slightly in `hello` (-15.4% → -18.6%) and `json` (-10.9% → -14.0%);
+the five-scenario average moves from -15.3% to -13.1%. That average flatters
+qummy, because the container's Go is 1.19.8 against 1.27.4 on the host (and
+Nim is 2.2.14 against 2.4.2), so the honest claim is narrower: Go still leads
+qummy in every scenario on epoll too, and the body-heavy scenarios (`echo`,
+`mix`) are where qummy runs closest — the macOS ordering is unchanged, not
+reversed. Axum leads four of the five scenarios (259k-329k req/s) with zig
+right behind (and ahead on `churn`); both are compiled servers benefiting
+from the same epoll VM, so their lead over qummy here is the same-shape gap
+as on macOS.
 
 ## Linux glibc, Alpine musl, and Allocator Findings
 
