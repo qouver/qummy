@@ -10,6 +10,11 @@ const
   maxEventsPerSelectLoop* = 256
   maxAcceptsPerPass* = 64
   initialRecvBufLen* = (4 * 1024) - 9 # 8 byte cap field + null terminator
+  maxReadDrainPerEvent* = 1024 * 1024
+    ## Fairness cap on bytes drained from one socket in one readiness event.
+    ## A request at or under this size completes in a single event-loop pass;
+    ## anything larger resumes on the next pass, which the level-triggered
+    ## selector reports immediately while bytes remain.
   recvBufReclaimThreshold* = 64 * 1024
     ## Plan-performance row 5: a receive buffer is only allowed to stay this
     ## large once a request's bytes have been taken out of it. Below this size
