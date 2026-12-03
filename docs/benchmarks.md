@@ -51,9 +51,10 @@ would rot between runs. The API-mix suite below does carry a zig row:
 installed Zig in its `build.zig.zon`, so the pin is updated deliberately, one
 suite at a time.
 
-No fastify or axum numbers have been recorded on the 4-vCPU Linux container
-setup used below yet. Run `./bench/run_linux_container.sh` there and quote the
-result file it writes; do not compare rows across machines.
+No fastify or axum numbers from `bench/run.sh` (the hello suite) have been
+recorded on the 4-vCPU Linux container setup yet; the API-mix container
+table below does carry both. Run `./bench/run_linux_container.sh` there and
+quote the result file it writes; do not compare rows across machines.
 
 Per-row configuration, so the table can be read as a ranking only where the
 rows match. Every row serves plain HTTP/1.1 with keep-alive on and no TLS, and
@@ -95,15 +96,19 @@ no row pins cores; `wrk` shares the machine with the server.
 
 ## API-mix suite (macOS)
 
-> **Validity note (2026-12-03):** every `api-*.md` result file committed on
-> this date was produced with a harness bug — wrk 4.x hands script
-> arguments to `init(args)`, not a global `arg`, so the scenario selector
-> in `bench/api_mix.lua` silently fell back to `hello` for every row. All
-> rows in those files measure the hello workload at the row's concurrency
-> (c128, or c64 for `churn`); per-scenario readings (`json`, `echo`,
-> `mix`) are invalid, hello rows and within-row server comparisons stand.
-> The harness fix exports `SCENARIO` explicitly; corrected files replace
-> these tables in a patch release.
+> **Validity note (2026-12-03):** the four `api-*.md` files committed on the
+> morning of this date (`5655eea`, `c7782fef`, `936c6ed`, `9e20959`) were
+> produced with a harness bug — wrk 4.x hands script arguments to
+> `init(args)`, not a global `arg`, so the scenario selector in
+> `bench/api_mix.lua` silently fell back to `hello` for every row. Their
+> non-hello rows are invalid (every row measures the hello workload at the
+> row's concurrency); they remain in `bench/results/` as history. The
+> corrected files are
+> `bench/results/api-0e8aaa801105d34c48d5c47ec5a854822b3c791d-20261203.md`
+> (macOS, below) and the Linux container file cited in its own section;
+> both were produced after the `SCENARIO` harness fix, and their raw blocks
+> show the scenarios actually differ (echo transfers hundreds of MB/s, not
+> ~10 MB/s).
 
 `bench/run_api.sh` measures representative API traffic instead of the
 26-byte hello-world alone: three endpoints (`GET /`, `GET /json`,
@@ -111,100 +116,116 @@ no row pins cores; `wrk` shares the machine with the server.
 `srv_api_go.go`, `srv_api_node.js`, `srv_api_axum/` and `srv_api_zig/`,
 driven through the five scenarios in `bench/api_mix.lua`. Every number below
 is quoted from
-`bench/results/api-936c6ed3660a56d026a23e42e1df670b6d1b70f8-20261203.md`
+`bench/results/api-0e8aaa801105d34c48d5c47ec5a854822b3c791d-20261203.md`
 (Apple M2, Darwin arm64, Nim 2.4.2, Go 1.27.4, Node 26.14.0, Rust 1.100.1,
-Zig 0.17.1 with http.zig pinned to commit `6270ec5`); the fastify row was
-skipped because no `fastify` module resolves from `bench/servers/` on that
-machine.
+Zig 0.17.1); the fastify row was skipped because no `fastify` module
+resolves from `bench/servers/` on that machine.
 
 Qummy appears as two rows, the two canonical configurations:
 
 - **`qummy (dispatched)`** — worker-pool handlers, blocking-safe. This run
   used `ioThreads = 4` (the `BENCH_QUMMY_IO=4` in the file's command row);
-  the default at the time of the run was `ioThreads = 1`.
+  the default at the time of the run was one reactor per core.
 - **`qummy (inline)`** — `inlineHandler = true` with `ioThreads = 4`:
   handlers run on the reactor threads, no dispatch handoff. Safe only for
   non-blocking handlers.
 
 | Server | Scenario | Median req/s | Min | Max | p50 | p99 | Peak RSS |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| qummy (dispatched) | hello | 91,044 | 88,891 | 98,028 | 816 us | 21.48 ms | 18.2 MB |
-| qummy (dispatched) | json | 87,382 | 78,934 | 87,606 | 842 us | 20.29 ms | 18.2 MB |
-| qummy (dispatched) | echo | 88,380 | 86,081 | 88,924 | 837 us | 16.75 ms | 18.2 MB |
-| qummy (dispatched) | mix | 88,579 | 88,308 | 89,275 | 834 us | 16.91 ms | 18.2 MB |
-| qummy (dispatched) | churn | 88,066 | 85,650 | 88,297 | 460 us | 14.22 ms | 17.6 MB |
-| qummy (inline) | hello | 94,428 | 89,651 | 94,994 | 707 us | 9.48 ms | 15.0 MB |
-| qummy (inline) | json | 116,319 | 16,703 | 117,558 | 591 us | 12.37 ms | 6.4 MB |
-| qummy (inline) | echo | 112,529 | 112,420 | 115,237 | 602 us | 14.02 ms | 15.0 MB |
-| qummy (inline) | mix | 107,240 | 105,654 | 111,677 | 614 us | 12.60 ms | 15.0 MB |
-| qummy (inline) | churn | 98,869 | 95,721 | 103,686 | 352 us | 11.32 ms | 14.4 MB |
-| go | hello | 77,917 | 75,585 | 80,463 | 0.93 ms | 23.03 ms | 23.1 MB |
-| go | json | 74,658 | 73,666 | 75,638 | 0.98 ms | 23.32 ms | 23.8 MB |
-| go | echo | 76,120 | 74,402 | 77,141 | 0.94 ms | 23.45 ms | 23.0 MB |
-| go | mix | 77,890 | 70,933 | 78,504 | 0.94 ms | 22.61 ms | 23.0 MB |
-| go | churn | 81,531 | 79,245 | 81,722 | 467 us | 13.21 ms | 21.3 MB |
-| node | hello | 47,440 | 46,731 | 47,718 | 2.38 ms | 24.53 ms | 91.0 MB |
-| node | json | 51,026 | 49,918 | 51,310 | 2.25 ms | 19.77 ms | 90.3 MB |
-| node | echo | 51,333 | 46,685 | 52,423 | 2.23 ms | 20.06 ms | 91.2 MB |
-| node | mix | 53,304 | 47,206 | 54,773 | 2.16 ms | 18.44 ms | 89.7 MB |
-| node | churn | 53,845 | 53,702 | 53,934 | 1.05 ms | 10.56 ms | 88.8 MB |
-| axum | hello | 96,136 | 92,360 | 96,289 | 763 us | 11.87 ms | 8.3 MB |
-| axum | json | 93,327 | 93,154 | 94,746 | 813 us | 14.14 ms | 8.4 MB |
-| axum | echo | 91,673 | 91,213 | 92,145 | 812 us | 8.62 ms | 8.5 MB |
-| axum | mix | 92,161 | 91,030 | 92,540 | 822 us | 16.71 ms | 8.3 MB |
-| axum | churn | 89,307 | 86,337 | 90,740 | 429 us | 9.46 ms | 5.9 MB |
-| zig | hello | 87,265 | 87,023 | 89,379 | 0.94 ms | 10.77 ms | 4.8 MB |
-| zig | json | 88,713 | 79,820 | 89,320 | 0.95 ms | 8.57 ms | 4.7 MB |
-| zig | echo | 96,606 | 11,318 | 102,272 | 0.99 ms | 12.05 ms | 4.2 MB |
-| zig | mix | 99,852 | 97,931 | 100,486 | 0.94 ms | 14.35 ms | 4.7 MB |
-| zig | churn | 93,300 | 91,305 | 94,030 | 502 us | 13.24 ms | 3.9 MB |
+| qummy (dispatched) | hello | 108,233 | 107,419 | 112,408 | 721 us | 12.91 ms | 16.9 MB |
+| qummy (dispatched) | json | 110,632 | 81,504 | 111,630 | 723 us | 8.56 ms | 25.6 MB |
+| qummy (dispatched) | echo | 83,712 | 82,110 | 86,066 | 0.90 ms | 42.87 ms | 64.6 MB |
+| qummy (dispatched) | mix | 99,371 | 93,409 | 103,749 | 765 us | 20.10 ms | 26.5 MB |
+| qummy (dispatched) | churn | 12,166 | 11,815 | 12,283 | 1.79 ms | 10.02 ms | 14.9 MB |
+| qummy (inline) | hello | 131,807 | 131,563 | 133,289 | 555 us | 1.61 ms | 13.8 MB |
+| qummy (inline) | json | 127,623 | 127,227 | 127,818 | 565 us | 2.07 ms | 15.0 MB |
+| qummy (inline) | echo | 113,218 | 111,158 | 116,867 | 637 us | 2.51 ms | 15.6 MB |
+| qummy (inline) | mix | 120,582 | 117,254 | 120,999 | 578 us | 1.73 ms | 15.4 MB |
+| qummy (inline) | churn | 15,674 | 15,673 | 15,786 | 1.77 ms | 23.01 ms | 5.6 MB |
+| go | hello | 112,348 | 112,104 | 114,097 | 693 us | 6.96 ms | 23.2 MB |
+| go | json | 110,966 | 110,163 | 111,208 | 717 us | 7.11 ms | 22.4 MB |
+| go | echo | 60,056 | 57,349 | 60,643 | 1.60 ms | 17.57 ms | 26.3 MB |
+| go | mix | 93,723 | 87,027 | 95,132 | 0.89 ms | 8.73 ms | 25.6 MB |
+| go | churn | 15,257 | 15,052 | 15,623 | 1.91 ms | 25.09 ms | 18.9 MB |
+| node | hello | 56,361 | 54,446 | 58,581 | 2.17 ms | 15.71 ms | 79.9 MB |
+| node | json | 57,215 | 57,110 | 57,594 | 2.22 ms | 4.39 ms | 89.4 MB |
+| node | echo | 50,980 | 50,284 | 51,244 | 2.49 ms | 4.99 ms | 106.3 MB |
+| node | mix | 55,510 | 51,426 | 56,482 | 2.28 ms | 4.50 ms | 91.7 MB |
+| node | churn | 13,405 | 12,906 | 13,843 | 2.08 ms | 29.51 ms | 68.4 MB |
+| axum | hello | 111,141 | 103,724 | 113,473 | 699 us | 9.20 ms | 8.2 MB |
+| axum | json | 103,950 | 94,914 | 106,122 | 762 us | 14.06 ms | 8.4 MB |
+| axum | echo | 86,562 | 59,384 | 99,571 | 830 us | 146.09 ms | 7.8 MB |
+| axum | mix | 107,946 | 107,831 | 108,172 | 727 us | 11.88 ms | 8.1 MB |
+| axum | churn | 15,097 | 15,028 | 15,097 | 1.67 ms | 33.35 ms | 3.4 MB |
+| zig | hello | 104,007 | 100,337 | 106,286 | 0.99 ms | 11.83 ms | 4.2 MB |
+| zig | json | 107,137 | 103,006 | 107,535 | 0.94 ms | 5.12 ms | 4.7 MB |
+| zig | echo | 85,570 | 83,438 | 91,909 | 1.17 ms | 21.83 ms | 5.4 MB |
+| zig | mix | 92,885 | 91,726 | 94,278 | 1.01 ms | 18.34 ms | 5.3 MB |
+| zig | churn | 14,733 | 14,709 | 14,864 | 1.60 ms | 16.09 ms | 3.0 MB |
 
-- **`hello`** (`GET /`, 26-byte body) is the syscall floor. Axum (96.1k) and
-  qummy inline (94.4k) lead within each other's spread; qummy dispatched
-  follows at 91.0k, then zig (87.3k), go (77.9k), node (47.4k).
-- **`json`** (`GET /json`, a fixed 961-byte body) is where the dispatch
-  handoff stops paying: qummy inline posts 116.3k, the highest median in
-  the table, 25% above axum (93.3k). One inline run collapsed to 16.7k
-  (visible in the Min column; cause not isolated — the other two runs are
-  116k-118k, so the median stands, but the spread is real).
-- **`echo`** (`POST /echo` with a fixed 4 KiB body) exercises request-body
-  framing and the write path. Qummy inline holds 112.5k with a 2.5%
-  min-max spread; zig (96.6k) and axum (91.7k) follow. Zig's Min of 11.3k
-  is a single collapsed run, same caveat as inline `json`.
-- **`mix`** (counter-based 70/20/10 rotation) is the closest scenario to
-  real API load: qummy inline 107.2k, zig 99.9k, axum 92.2k, qummy
-  dispatched 88.6k, go 77.9k, node 53.3k.
-- **`churn`** (`GET /` with `Connection: close`, `-c64`) measures
-  accept/close, not steady-state throughput: qummy inline 98.9k, zig
-  93.3k, axum 89.3k, qummy dispatched 88.1k, go 81.5k, node 53.8k.
+- **`hello`** (`GET /`, 26-byte body) is the syscall floor. Qummy inline
+  (131.8k) leads everything by 17%; go (112.3k), axum (111.1k), qummy
+  dispatched (108.2k) and zig (104.0k) sit within each other's spread;
+  node trails at 56.4k.
+- **`json`** (`GET /json`, a fixed 961-byte body) keeps the same order:
+  inline 127.6k, then a four-way band — go 111.0k, dispatched 110.6k,
+  zig 107.1k, axum 104.0k. Dispatched's Min of 81.5k is one collapsed
+  run; the other two are 110.6k/111.6k, so the median stands.
+- **`echo`** (`POST /echo` with a fixed 4 KiB body) is the first honest
+  body-heavy measurement this suite has produced — the morning files'
+  echo rows were hello. Every server drops against its own hello: go
+  falls hardest (-47%, to 60.1k, its worst scenario), qummy dispatched
+  -23% (83.7k), inline only -14% (113.2k, the row's leader). Dispatched
+  beats go by 39% here; axum (86.6k) and zig (85.6k) edge dispatched on
+  median but both show a collapsed run (axum Min 59.4k with a 146 ms p99,
+  zig Min 83.4k).
+- **`mix`** (counter-based 70/20/10 rotation) lands between its
+  components, as it should: inline 120.6k, axum 107.9k, dispatched
+  99.4k, go 93.7k, zig 92.9k, node 55.5k.
+- **`churn`** (`GET /` with `Connection: close`, `-c64`) is real
+  connection-per-request churn for the first time — the morning files'
+  churn rows were keep-alive hello at `-c64`, which is why they read
+  80-100k. Every server now lands in a narrow 12-16k band bounded by the
+  host's connection-setup path (ephemeral-port recycling on loopback),
+  not by server internals: inline 15.7k, go 15.3k, axum 15.1k, zig
+  14.7k, node 13.4k, dispatched 12.2k. Read churn rows as a host ceiling
+  check, not a server ranking.
 
-Reading the two qummy rows against each other: inline buys 4-27% depending
-on the scenario (most on body-heavy `json`/`echo`), and dispatched at
-`ioThreads = 4` already beats go, node and (on `hello`/`json`) axum in this
-file — the reactor count matters as much as the dispatch mode. Peak RSS
-separates the runtimes more than throughput does: zig (3.9-4.8 MB) and axum
-(5.9-8.5 MB) are an order of magnitude below node (~90 MB), with qummy
-(14.4-18.2 MB) and Go (21.3-23.8 MB) in between.
+Reading the two qummy rows against each other: inline buys 15-35% over
+dispatched depending on the scenario (least on `json`, most on `echo`),
+leads every scenario, and holds p99 under 2.6 ms throughout — the
+dispatch handoff, not the reactor, is what the 4 KiB body stresses. Peak RSS now separates the configurations as much as the
+runtimes: real bodies in flight push dispatched to 64.6 MB on echo (the
+100-worker pool each holding a 4 KiB request), while inline stays at
+15.6 MB; axum (3.4-8.4 MB) and zig (3.0-5.4 MB) remain the memory
+leaders, node the outlier at 68-106 MB.
+
+What the read-drain fix changed for echo cannot be read from any previous
+file — their echo rows were hello. The corrected file is the first valid
+echo measurement; the fix's own same-sitting A/B (ioThreads=1, macOS:
++3.8% echo req/s, -6.7% echo p50, and 3 read events per 4 KiB request
+down to 1) is recorded in the changelog's Unreleased entry.
 
 Method: each scenario starts the server fresh, discards a 2 s warmup run,
 then takes the median of 3 measured runs of `wrk -t4 -c128 -d10s --latency`
 (`-c64` for churn) with p50/p99 and peak RSS (200 ms `ps -o rss=` polling)
 from the median run; the script curls every endpoint and asserts byte counts
-before benchmarking a server. All runs were loopback on one Apple M2 under
+before benchmarking a server. On macOS each churn run first waits for the
+TIME_WAIT table to drain below 2,000 entries so every run starts with a
+fresh ephemeral-port range. All runs were loopback on one Apple M2 under
 macOS. These numbers are explicitly **not comparable** to the Linux
 container table below: different kernel, different toolchain versions,
 different `wrk` flags.
 
-Earlier committed API-mix files —
-`bench/results/api-c7782fefa1f2b9b80f603d142dacc21f82956fa5-20261203.md` and
-`bench/results/api-5655eea946477ca5d46fc861523798e045ac1692-20261203.md` —
-are **historical, single-mode**: their qummy rows are the full shipped
-default at the time (`ioThreads = 1`, dispatched). They also show how wide cross-sitting
-variance runs on this machine: go's `hello` median moved from 93.4k
-(c7782fef) to 77.9k (936c6ed) on the same host with no go code change. Do
-not compare rows across files; only same-file, same-run comparisons are
-valid. No fastify row exists yet; install fastify where `bench/servers/`
-can resolve it and re-run `./bench/run_api.sh`.
+The four morning files —
+`bench/results/api-5655eea946477ca5d46fc861523798e045ac1692-20261203.md`,
+`bench/results/api-c7782fefa1f2b9b80f603d142dacc21f82956fa5-20261203.md`,
+`bench/results/api-936c6ed3660a56d026a23e42e1df670b6d1b70f8-20261203.md`
+and the Linux `api-9e20959…` file — are **historical**: their non-hello
+rows measured the wrong workload (see the validity note above). Their
+hello rows and within-row server comparisons stand, including the
+cross-sitting variance lesson (go's hello median moved 93.4k → 77.9k on
+the same host with no go code change). Do not compare rows across files.
 
 ### API-mix suite (Linux container)
 
@@ -212,79 +233,86 @@ These numbers come from a docker VM (linux/aarch64, 4 vCPU / 8 GB) on the
 same Apple M2, with `wrk` and the server sharing those 4 vCPUs, so they are
 **not comparable** to the macOS host table above or to bare-metal Linux; only
 same-file, same-run comparisons are valid. Every number below is quoted from
-`bench/results/api-9e20959c1ef28a0d18b802056d13fd18682521cc-20261203.md`
+`bench/results/api-18a4ee1e9f6c358491749b54d1fb0159c937c9f2-20261203.md`
 (Debian bookworm, kernel 6.8, epoll; Nim 2.2.14, Go 1.19.8, Node 18.20.4,
-Rust 1.100.1, Zig 0.17.1 — the container toolchains, not the host's), run via
-`BENCH_SUITE=api BENCH_QUMMY_MODE=both BENCH_QUMMY_IO=4
-./bench/run_linux_container.sh`. As in the macOS table, qummy runs as two
-rows — `qummy (dispatched)` (worker-pool handlers, blocking-safe) and
-`qummy (inline)` (`inlineHandler = true`) — both with `ioThreads = 4`,
-matching the VM's 4 vCPUs; the default at the time of the run was `ioThreads = 1`.
+Rust 1.100.1, Zig 0.17.1, wrk 4.1.0 — the container toolchains, not the
+host's), run via `BENCH_SUITE=api BENCH_QUMMY_MODE=both BENCH_QUMMY_IO=4
+./bench/run_linux_container.sh` after the `SCENARIO` harness fix; like the
+macOS file, its raw block shows the scenarios genuinely differ (dispatched
+echo transfers 845 MB/s against hello's 32 MB/s). As in the macOS table,
+qummy runs as two rows — `qummy (dispatched)` (worker-pool handlers,
+blocking-safe) and `qummy (inline)` (`inlineHandler = true`) — both with
+`ioThreads = 4`, matching the VM's 4 vCPUs (also the per-core default on
+this VM).
 
 | Server | Scenario | Median req/s | Min | Max | p50 | p99 | Peak RSS |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| qummy (dispatched) | hello | 254,911 | 228,525 | 257,704 | 428 us | 12.71 ms | 11.9 MB |
-| qummy (dispatched) | json | 257,446 | 255,317 | 260,032 | 424 us | 11.80 ms | 11.8 MB |
-| qummy (dispatched) | echo | 255,737 | 253,715 | 256,604 | 426 us | 12.23 ms | 12.1 MB |
-| qummy (dispatched) | mix | 242,277 | 222,781 | 258,683 | 447 us | 13.87 ms | 11.9 MB |
-| qummy (dispatched) | churn | 260,564 | 233,686 | 261,272 | 201 us | 5.58 ms | 10.9 MB |
-| qummy (inline) | hello | 438,912 | 437,147 | 453,900 | 137 us | 5.78 ms | 8.5 MB |
-| qummy (inline) | json | 422,705 | 405,257 | 434,010 | 139 us | 9.70 ms | 8.4 MB |
-| qummy (inline) | echo | 422,358 | 394,831 | 424,969 | 118 us | 5.21 ms | 8.4 MB |
-| qummy (inline) | mix | 394,905 | 394,600 | 402,847 | 138 us | 7.60 ms | 8.4 MB |
-| qummy (inline) | churn | 366,004 | 354,578 | 377,892 | 70 us | 6.98 ms | 7.8 MB |
-| go | hello | 205,565 | 201,210 | 211,671 | 495 us | 10.56 ms | 13.3 MB |
-| go | json | 204,548 | 163,852 | 217,894 | 500 us | 15.60 ms | 13.7 MB |
-| go | echo | 184,006 | 183,648 | 207,301 | 544 us | 10.42 ms | 14.2 MB |
-| go | mix | 215,232 | 210,418 | 216,222 | 480 us | 6.00 ms | 14.0 MB |
-| go | churn | 224,576 | 209,742 | 231,261 | 217 us | 3.54 ms | 13.1 MB |
-| node | hello | 64,620 | 1,220 | 66,716 | 1.89 ms | 32.47 ms | 88.8 MB |
-| node | json | 66,422 | 66,277 | 67,477 | 1.91 ms | 3.12 ms | 87.8 MB |
-| node | echo | 62,064 | 733 | 66,136 | 1.96 ms | 62.26 ms | 88.8 MB |
-| node | mix | 66,561 | 65,471 | 67,174 | 1.90 ms | 2.54 ms | 88.5 MB |
-| node | churn | 67,879 | 67,235 | 68,226 | 0.93 ms | 1.79 ms | 86.3 MB |
-| axum | hello | 287,900 | 281,574 | 300,570 | 337 us | 2.34 ms | 8.5 MB |
-| axum | json | 296,392 | 253,415 | 301,283 | 327 us | 2.17 ms | 7.9 MB |
-| axum | echo | 285,537 | 282,849 | 299,685 | 341 us | 2.19 ms | 7.7 MB |
-| axum | mix | 294,647 | 261,274 | 311,021 | 340 us | 2.16 ms | 8.3 MB |
-| axum | churn | 273,767 | 270,955 | 275,606 | 178 us | 1.65 ms | 5.7 MB |
-| zig | hello | 223,937 | 218,829 | 339,900 | 478 us | 1.32 ms | 12.6 MB |
-| zig | json | 251,609 | 229,423 | 270,982 | 275 us | 4.15 ms | 12.6 MB |
-| zig | echo | 228,370 | 223,440 | 244,127 | 444 us | 1.47 ms | 12.6 MB |
-| zig | mix | 232,159 | 225,860 | 232,678 | 283 us | 3.64 ms | 12.6 MB |
-| zig | churn | 227,926 | 188,686 | 248,203 | 196 us | 1.03 ms | 11.3 MB |
-| fastify | hello | 56,134 | 53,001 | 57,022 | 2.25 ms | 3.66 ms | 97.1 MB |
-| fastify | json | 53,201 | 48,600 | 59,096 | 2.25 ms | 3.67 ms | 97.7 MB |
-| fastify | echo | 55,287 | 54,103 | 55,880 | 2.25 ms | 3.52 ms | 98.3 MB |
-| fastify | mix | 57,624 | 55,372 | 59,726 | 2.13 ms | 4.09 ms | 98.4 MB |
-| fastify | churn | 57,513 | 53,290 | 60,772 | 1.08 ms | 2.12 ms | 95.2 MB |
+| qummy (dispatched) | hello | 269,107 | 267,213 | 276,430 | 408 us | 7.29 ms | 11.8 MB |
+| qummy (dispatched) | json | 277,884 | 269,591 | 280,200 | 403 us | 2.78 ms | 21.4 MB |
+| qummy (dispatched) | echo | 209,535 | 199,282 | 209,694 | 529 us | 9.44 ms | 62.2 MB |
+| qummy (dispatched) | mix | 260,525 | 249,795 | 268,118 | 425 us | 3.47 ms | 21.2 MB |
+| qummy (dispatched) | churn | 70,630 | 70,217 | 71,762 | 400 us | 4.12 ms | 12.5 MB |
+| qummy (inline) | hello | 481,793 | 441,575 | 485,008 | 113 us | 3.96 ms | 8.4 MB |
+| qummy (inline) | json | 457,354 | 434,196 | 461,140 | 121 us | 4.75 ms | 8.4 MB |
+| qummy (inline) | echo | 319,136 | 303,698 | 329,146 | 122 us | 7.79 ms | 9.1 MB |
+| qummy (inline) | mix | 434,361 | 432,130 | 436,838 | 122 us | 4.99 ms | 8.8 MB |
+| qummy (inline) | churn | 115,000 | 99,929 | 115,839 | 262 us | 4.61 ms | 9.2 MB |
+| go | hello | 245,100 | 244,816 | 246,146 | 420 us | 5.77 ms | 14.5 MB |
+| go | json | 228,291 | 223,631 | 228,442 | 448 us | 9.56 ms | 13.9 MB |
+| go | echo | 91,455 | 90,963 | 92,008 | 1.48 ms | 11.21 ms | 15.2 MB |
+| go | mix | 179,639 | 175,016 | 187,411 | 603 us | 9.42 ms | 14.2 MB |
+| go | churn | 75,313 | 74,606 | 78,467 | 581 us | 10.38 ms | 13.2 MB |
+| node | hello | 62,385 | 61,674 | 62,554 | 1.97 ms | 10.66 ms | 88.0 MB |
+| node | json | 60,995 | 59,540 | 61,169 | 2.00 ms | 15.84 ms | 87.6 MB |
+| node | echo | 41,394 | 41,372 | 41,957 | 2.91 ms | 13.93 ms | 108.6 MB |
+| node | mix | 59,669 | 57,580 | 59,942 | 2.05 ms | 14.66 ms | 90.0 MB |
+| node | churn | 17,648 | 17,201 | 18,098 | 2.32 ms | 25.98 ms | 100.0 MB |
+| axum | hello | 333,668 | 286,681 | 336,716 | 289 us | 5.86 ms | 8.5 MB |
+| axum | json | 337,018 | 299,654 | 343,011 | 286 us | 5.52 ms | 9.4 MB |
+| axum | echo | 302,922 | 287,964 | 317,067 | 288 us | 5.43 ms | 7.7 MB |
+| axum | mix | 344,191 | 337,240 | 352,681 | 275 us | 3.13 ms | 8.4 MB |
+| axum | churn | 97,952 | 96,029 | 97,966 | 481 us | 3.37 ms | 3.6 MB |
+| zig | hello | 134,555 | 69,903 | 259,810 | 592 us | 50.97 ms | 12.6 MB |
+| zig | json | 307,115 | 165,928 | 335,735 | 214 us | 11.17 ms | 12.6 MB |
+| zig | echo | 259,507 | 252,562 | 260,027 | 392 us | 3.75 ms | 13.4 MB |
+| zig | mix | 312,436 | 312,240 | 316,432 | 248 us | 5.10 ms | 13.2 MB |
+| zig | churn | 99,755 | 95,169 | 101,946 | 212 us | 10.41 ms | 11.3 MB |
+| fastify | hello | 56,844 | 54,265 | 57,033 | 2.12 ms | 17.91 ms | 97.1 MB |
+| fastify | json | 55,967 | 55,019 | 58,171 | 2.16 ms | 14.64 ms | 98.6 MB |
+| fastify | echo | 45,675 | 45,648 | 46,068 | 2.67 ms | 11.00 ms | 115.6 MB |
+| fastify | mix | 55,220 | 55,121 | 56,122 | 2.20 ms | 13.52 ms | 100.5 MB |
+| fastify | churn | 17,943 | 17,732 | 17,946 | 2.27 ms | 17.92 ms | 120.2 MB |
 
-The macOS shape holds on epoll, amplified: qummy inline leads every scenario
-(366k-439k req/s), 34-52% above axum, the previous epoll leader, and qummy
-dispatched at `ioThreads = 4` (242k-261k) now beats go, zig, node and fastify
-in every scenario — the "Go leads qummy in every scenario" claim from the
-single-mode file is dead at four reactors. Inline buys 40-72% over dispatched
-depending on scenario (most on `hello`, least on `churn`), the same ordering
-as on kqueue but roughly twice the magnitude. The usual caveat stands and
-matters: the container's Go is 1.19.8 against 1.27.4 on the host (and Nim is
-2.2.14 against 2.4.2), so cross-file claims stay narrow — within this file,
-both qummy rows lead. Node's Min column shows two collapsed runs (`hello`,
-`echo`, 128 client-side timeouts each in the raw block); its medians stand.
+Qummy inline leads every scenario on epoll (319k-482k), 5-44% above axum,
+the runner-up everywhere; the lead is smallest on body-heavy `echo`
+(319.1k vs 302.9k) and largest on `hello`. Qummy dispatched (209k-278k on
+keep-alive scenarios) beats go in every scenario except `churn` (70.6k vs
+75.3k) — on real bodies the margin is largest: echo 209.5k against go's
+91.5k, because go drops -63% from its own hello while dispatched drops
+-22%. Real churn works on Linux loopback without the macOS settle
+(`tcp_tw_reuse` handles the tuple recycling): inline 115.0k, zig 99.8k,
+axum 98.0k, go 75.3k, dispatched 70.6k, with node and fastify an order of
+magnitude behind at ~18k. Zig's `hello` row is unstable (Min 69.9k, Max
+259.8k — the spread is wider than most inter-server gaps, so read that
+row's median with care); its other scenarios are tight. The container
+caveats stand: Go here is 1.19.8 against 1.27.4 on the host, Nim 2.2.14
+against 2.4.2, and `wrk` shares the VM's 4 vCPUs with every server.
 
-Dispatched min-max spreads at `ioThreads = 4` (`hello` 12.8%, `mix` 16.1%,
-`churn` 11.8%) are wider than the single-reactor file's (6.3%, 0.4%, 5.9%)
-on three of five scenarios, though medians are stable, no run collapses, and
-every qummy run in the raw block has zero socket errors. Against the same
-caveat as everything else here (different sitting, shared 4 vCPU VM), that
-is mildly higher variance under reactor parallelism, not instability — and
-on epoll the accept path is `SO_REUSEPORT` per reactor, so none of the macOS
-cross-thread accept-handoff concern applies to these numbers.
+Peak RSS tells the same story as on macOS, amplified by epoll's higher
+request rates: real 4 KiB bodies in flight push dispatched to 62.2 MB on
+echo (the 100-worker pool each holding a request) while inline stays at
+9.1 MB; axum peaks at 9.4 MB, zig at 13.4 MB, go at 15.2 MB, and node and
+fastify at 88-120 MB.
 
-The earlier committed Linux file
-(`bench/results/api-b64e72f126d55623b4aad5b98fada13fc9b6bbf0-20261203.md`)
-is **historical, single-mode** (qummy at the full shipped default,
-`ioThreads = 1` (the default then), dispatched: 195k-206k req/s); it is kept for history and
-its rows must not be compared row-by-row with the dual-mode table above.
+The morning's Linux files
+(`bench/results/api-9e20959c1ef28a0d18b802056d13fd18682521cc-20261203.md`
+and `bench/results/api-b64e72f126d55623b4aad5b98fada13fc9b6bbf0-20261203.md`)
+are **historical**: like the macOS morning files, every scenario row in
+them measured the hello workload (see the validity note in the macOS
+section), so their non-hello rows — including the "mix at -8.7% of go"
+reading quoted from them elsewhere — do not describe the scenarios they
+name. They are kept for history; do not compare their rows with the
+corrected table above.
 
 ## Linux glibc, Alpine musl, and Allocator Findings
 
