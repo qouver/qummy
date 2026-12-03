@@ -319,13 +319,16 @@ type
 
   WorkerLaneObj* = object
     ## One worker lane. A reactor dispatches into lane
-    ## `reactorIdx mod lanes.len` and that lane's workers pop from it, so a
-    ## request's cache lines travel reactor-core -> its own lane's worker
-    ## cores and the response returns the same way. Lane count is
-    ## `min(ioThreads, workerThreads)` (1 when no workers run), so with one
-    ## reactor the single lane is the old global queue. The `maxQueuedTasks`
-    ## bound stays global: a slot is reserved on the shared `queuedTasks`
-    ## counter before enqueue, never per lane.
+    ## `reactorIdx mod lanes.len`, so on the common path a request's cache
+    ## lines travel reactor-core -> its own lane's worker cores and the
+    ## response returns the same way. Blocking capacity stays global: a
+    ## worker that finds its own lane empty steals from the other lanes,
+    ## and idle workers re-poll on a bounded condvar timeout, so a request
+    ## never waits behind another lane's busy (e.g. sleeping) workers.
+    ## Lane count is
+    ## `min(ioThreads, workerThreads)` (1 when no workers run). The
+    ## `maxQueuedTasks` bound stays global: a slot is reserved on the
+    ## shared `queuedTasks` counter before enqueue, never per lane.
     lock*: Lock
     cond*: Cond
     queue*: Deque[WorkerTask]

@@ -11,24 +11,29 @@ measured performance guidance.
 
 ### Changed
 
-- **Per-reactor worker lanes.** The single global task queue is now one
-  lane per reactor (`min(ioThreads, workerThreads)` lanes; a single
-  reactor keeps exactly one lane, so that path is unchanged): a reactor
-  enqueues parsed requests into its own lane's lock+condvar queue, that
-  lane's workers pop from it, and responses return to the owning reactor
-  as before, so a request's cache lines travel reactor-core → its lane's
-  worker cores and back instead of contending on one pool-wide queue. The
+- **Per-reactor worker lanes with work stealing.** The single global task
+  queue is now one lane per reactor (`min(ioThreads, workerThreads)`
+  lanes): a reactor enqueues parsed requests into its own lane's
+  lock+condvar queue, so on the common path a request's cache lines travel
+  reactor-core → its lane's worker cores and back instead of contending on
+  one pool-wide queue. Blocking capacity stays global: a worker that finds
+  its own lane empty steals from the other lanes before sleeping, and idle
+  workers re-poll on a bounded 25 ms condvar timeout, so a request never
+  waits behind another lane's busy (e.g. sleeping) workers — the
+  sleep10-class guarantee of the old global pool, restored after the first
+  lanes cut failed `tests/test_sleep.nim` on 4-core CI runners. The
   `maxQueuedTasks` bound stays global and exact — one compare-exchange
   reserves each batch's slots on the shared `queuedTasks` counter — so the
   503 shed path and its counters behave as before, and shutdown wakes and
-  drains every lane. Blocking-handler safety is unchanged: handlers still
-  run on worker threads, one in-flight request per connection. Paired
-  interleaved A/B vs 0.11.1 (10 s runs, dispatched, c128): Linux epoll
-  container (4 vCPU, ioThreads=4, default workers) hello +23.3% and mix
-  +21.3% pair-delta median (8 pairs each, worst pair +18.3%); macOS kqueue
-  (M2, ioThreads=8, 32 workers) hello −0.6% median; ioThreads=1 control
-  −0.1% median. Regression coverage in `tests/test_worker_lanes.nim`
-  (lane distribution across reactors, global shed bound with lanes).
+  drains every lane. Handlers still run on worker threads, one in-flight
+  request per connection. Paired interleaved A/B vs 0.11.1 (10 s runs,
+  dispatched, c128): Linux epoll container (4 vCPU, ioThreads=4, default
+  workers) hello +13.3% and mix +16.0% pair-delta median (8 pairs each,
+  every pair positive); macOS kqueue (M2, ioThreads=8, 32 workers) hello
+  −0.6% median; ioThreads=1 control −0.1% median. Regression coverage in
+  `tests/test_worker_lanes.nim` (lane distribution across reactors, global
+  shed bound with lanes) and `tests/test_sleep.nim` (blocking capacity is
+  fungible across lanes).
 
 ## 0.11.1 - 2026-12-03
 

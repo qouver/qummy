@@ -4,6 +4,54 @@ import common, response_io, server_types, std/[
   atomics, deques, locks, monotimes, nativesockets, options, sets, tables, times
 ], webby/httpheaders
 
+when defined(windows):
+  proc sleepConditionVariableCS(
+    cond: var Cond, lock: var Lock, ms: int32
+  ): int32 {.stdcall, noSideEffect, dynlib: "kernel32",
+    importc: "SleepConditionVariableCS".}
+elif defined(posix):
+  from std/posix import
+    CLOCK_REALTIME, Pthread_cond, Pthread_mutex, Timespec, clock_gettime,
+    pthread_cond_timedwait
+
+const workerStealPollMs = 25
+  ## Bounded condvar wait for an idle worker whose own lane is empty. The
+  ## timeout is the steal poll: a task queued into a lane whose workers are
+  ## all busy is picked up by an idle worker of another lane within this
+  ## window, which is what keeps blocking capacity global across lanes.
+
+proc waitTimed(
+  cond: var Cond,
+  lock: var Lock,
+  ms: int
+) {.raises: [].} =
+  ## `wait` with a bounded timeout; std/locks has no timed wait, so this
+  ## calls the platform primitive directly. The lock is held on return
+  ## whether the wait was signalled or timed out.
+  when defined(windows):
+    discard sleepConditionVariableCS(cond, lock, ms.int32)
+  elif defined(posix):
+    var deadline: Timespec
+    if clock_gettime(CLOCK_REALTIME, deadline) == 0:
+      var nsec = deadline.tv_nsec + (ms mod 1000) * 1_000_000
+      var secInc = ms div 1000
+      if nsec >= 1_000_000_000:
+        nsec -= 1_000_000_000
+        inc secInc
+      deadline.tv_nsec = nsec
+      deadline.tv_sec = cast[typeof(deadline.tv_sec)](
+        cast[int64](deadline.tv_sec) + secInc.int64
+      )
+      discard pthread_cond_timedwait(
+        cast[ptr Pthread_cond](addr cond),
+        cast[ptr Pthread_mutex](addr lock),
+        addr deadline
+      )
+    else:
+      wait(cond, lock)
+  else:
+    wait(cond, lock)
+
 proc dropQueuedEvents*(
   server: Server,
   websocket: WebSocket
@@ -119,7 +167,8 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
     request.respond(500, headers)
 
 proc workerProc*(server: Server) {.raises: [].} =
-  # The worker threads run their lane's task queue here
+  # The worker threads run their lane's task queue here, stealing from the
+  # other lanes when their own is empty so blocking capacity stays global.
   let server = server
   defer:
     discard server.exitedWorkers.fetchAdd(1, moRelease)
@@ -128,9 +177,9 @@ proc workerProc*(server: Server) {.raises: [].} =
     # A hand-built partially initialized server (see test_partial_init_destroy):
     # no lane storage exists, so there is nothing this thread could pop.
     return
-  let lane = addr server.lanes[
+  let laneIdx =
     server.laneAssignCounter.fetchAdd(1, moRelaxed) mod server.lanes.len
-  ]
+  let lane = addr server.lanes[laneIdx]
 
   proc runTask(task: WorkerTask): Request =
     if task.request != nil:
@@ -191,6 +240,7 @@ proc workerProc*(server: Server) {.raises: [].} =
     var loggedExceptionLeak: bool
 
   var finishedRequest: Request = nil
+  var stealCursor = laneIdx
   while true:
     if finishedRequest != nil:
       var pooled = false
@@ -202,27 +252,55 @@ proc workerProc*(server: Server) {.raises: [].} =
       if pooled:
         finishedRequest = nil
 
+    var task: WorkerTask
+    var haveTask = false
     acquire(lane.lock)
-    while lane.queue.len == 0 and not lane.destroyCalled:
-      if finishedRequest != nil:
+    while not haveTask:
+      if lane.queue.len > 0:
+        task = lane.queue.popFirst()
         release(lane.lock)
-        deallocShared(finishedRequest)
-        finishedRequest = nil
-        acquire(lane.lock)
-        continue
-      inc lane.waitingWorkers
-      wait(lane.cond, lane.lock)
-      dec lane.waitingWorkers
-
-    if lane.destroyCalled:
+        haveTask = true
+        break
+      if lane.destroyCalled:
+        release(lane.lock)
+        if finishedRequest != nil:
+          deallocShared(finishedRequest)
+        return
+      # The own lane is empty. Blocking capacity is global, not per lane:
+      # a request must never wait behind this lane's busy workers while
+      # another lane's worker sits idle, so steal before sleeping.
       release(lane.lock)
       if finishedRequest != nil:
         deallocShared(finishedRequest)
-      return
-
-    let task = lane.queue.popFirst()
+        finishedRequest = nil
+      var probed = 0
+      while probed < server.lanes.len - 1 and not haveTask:
+        inc probed
+        inc stealCursor
+        let victim = addr server.lanes[stealCursor mod server.lanes.len]
+        if tryAcquire(victim.lock):
+          if victim.queue.len > 0:
+            task = victim.queue.popFirst()
+            haveTask = true
+          release(victim.lock)
+      if haveTask:
+        break
+      # Nothing to steal. Sleep on the own lane's condvar: enqueues into
+      # this lane signal it directly, and the bounded timeout is the steal
+      # poll, so a task queued into a lane whose workers are all busy is
+      # still picked up within `workerStealPollMs`. With a single lane
+      # every enqueue signals this condvar, so no poll is needed. The
+      # shutdown broadcast wakes every lane condvar, so exit never waits
+      # for the timeout.
+      acquire(lane.lock)
+      if lane.queue.len == 0 and not lane.destroyCalled:
+        inc lane.waitingWorkers
+        if server.lanes.len > 1:
+          waitTimed(lane.cond, lane.lock, workerStealPollMs)
+        else:
+          wait(lane.cond, lane.lock)
+        dec lane.waitingWorkers
     discard server.queuedTasks.fetchSub(1, moRelaxed)
-    release(lane.lock)
 
     if finishedRequest != nil:
       deallocShared(finishedRequest)
