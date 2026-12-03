@@ -34,9 +34,22 @@ proc handler(request: Request) =
   else:
     request.respond(404)
 
+# Three configuration knobs, all env-driven so one binary covers every cell:
+# QUMMY_WORKERS (worker pool size), QUMMY_INLINE (1/true = inlineHandler, run
+# the handler on the reactor thread), QUMMY_IO_THREADS (reactor count).
 let workersEnv = getEnv("QUMMY_WORKERS")
 let workers = if workersEnv.len > 0: parseInt(workersEnv) else: 100
 if workers < 1:
   raise newException(ValueError, "QUMMY_WORKERS must be >= 1, got " & $workers)
-let server = newServer(handler, config = serverConfig(workerThreads = workers))
+let inlineHandler = getEnv("QUMMY_INLINE").toLowerAscii() in ["1", "true", "yes", "on"]
+let ioThreadsEnv = getEnv("QUMMY_IO_THREADS")
+let ioThreads = if ioThreadsEnv.len > 0: parseInt(ioThreadsEnv) else: 1
+if ioThreads < 1:
+  raise newException(ValueError, "QUMMY_IO_THREADS must be >= 1, got " & $ioThreads)
+let server = newServer(
+  handler,
+  config = serverConfig(
+    workerThreads = workers, inlineHandler = inlineHandler, ioThreads = ioThreads
+  )
+)
 server.serve(Port(parseInt(getEnv("PORT", "8090"))))
