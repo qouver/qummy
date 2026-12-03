@@ -4,7 +4,11 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
-## Unreleased
+## 0.11.0 - 2026-12-03
+
+One default-behavior change (multi-reactor by default, migration note in
+MIGRATING.md) and a new cross-language benchmark suite. Zero breaking API
+changes.
 
 ### Changed
 
@@ -18,6 +22,27 @@ release.
   descriptors at startup (selector plus wakeup pipe), so deployments with a
   tight `ulimit -n` must size `ioThreads` explicitly; startup fails fast with
   `Too many open files` otherwise.
+
+### Added
+
+- **API-mix benchmark suite** (`bench/run_api.sh`): five scenarios (hello,
+  1 KiB json, 4 KiB echo POST, weighted mix, connection churn) across qummy
+  in both canonical configurations, go, node, axum, zig and fastify, with
+  median-of-3 statistics, latency percentiles and peak RSS. Committed
+  result files for macOS (kqueue) and the Linux container (epoll);
+  `BENCH_SUITE=api bench/run_linux_container.sh` reproduces the Linux run.
+  Known issue in the committed 2026-12-03 files: a harness bug (wrk 4.x
+  passes script arguments to `init(args)`, not a global `arg`) made every
+  scenario row measure the hello workload at that row's concurrency, so
+  only the hello rows and the relative server comparisons within a row are
+  valid; the fix and corrected files follow in a patch release. The
+  `ioThreads` figures above rest on hello rows and stand.
+
+### Fixed
+
+- **API-surface gate classification:** default-value-only signature changes
+  are reported as non-breaking (per the compatibility policy) instead of
+  failing the gate; structural changes still fail.
 
 ## 0.10.1 - 2026-12-02
 

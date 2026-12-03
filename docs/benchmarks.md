@@ -95,6 +95,16 @@ no row pins cores; `wrk` shares the machine with the server.
 
 ## API-mix suite (macOS)
 
+> **Validity note (2026-12-03):** every `api-*.md` result file committed on
+> this date was produced with a harness bug — wrk 4.x hands script
+> arguments to `init(args)`, not a global `arg`, so the scenario selector
+> in `bench/api_mix.lua` silently fell back to `hello` for every row. All
+> rows in those files measure the hello workload at the row's concurrency
+> (c128, or c64 for `churn`); per-scenario readings (`json`, `echo`,
+> `mix`) are invalid, hello rows and within-row server comparisons stand.
+> The harness fix exports `SCENARIO` explicitly; corrected files replace
+> these tables in a patch release.
+
 `bench/run_api.sh` measures representative API traffic instead of the
 26-byte hello-world alone: three endpoints (`GET /`, `GET /json`,
 `POST /echo`) served byte-identically by `bench/servers/srv_api_qummy.nim`,

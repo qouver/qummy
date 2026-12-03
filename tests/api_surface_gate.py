@@ -371,6 +371,15 @@ def diff_module(
         additions.append(f"{name}: added {sym}")
     for sym in sorted(set(old.values) & set(new.values)):
         if old.values[sym] != new.values[sym]:
+            if sym.replace("_", "").lower() == "qummyversion":
+                # Release-mechanical: the version constant changes every
+                # release by design; release.yml separately refuses a tag
+                # whose qummyVersion does not match it.
+                additions.append(
+                    f"{name}: version constant bumped {sym} "
+                    f"({old.values[sym]} -> {new.values[sym]})"
+                )
+                continue
             failures.append(
                 f"{name}: value changed {sym}\n    OLD {old.values[sym][:160]}"
                 f"\n    NEW {new.values[sym][:160]}"
