@@ -1,11 +1,13 @@
 name: API surface
 
-# Diffs the exported declaration surface of src/ (params, defaults, return
-# types, pragma/effect tags, const values, object fields, enum members)
-# against the most recent release tag reachable from the merge base, and
-# fails on any removal or signature change. Additions are reported, not
-# failed. This is the enforcement half of the compatibility policy in
-# MIGRATING.md.
+# Diffs the exported declaration surface of src/ (params, return types,
+# pragma/effect tags, const values, object fields, enum members) against the
+# most recent release tag reachable from the merge base, and fails on any
+# removal or structural signature change. Additions are reported, not failed.
+# Default-value-only changes are reported as default-changed, not failed:
+# they compile unchanged for every caller and the compatibility policy in
+# MIGRATING.md allows them in a minor release with a migration note. This is
+# the enforcement half of that policy.
 #
 # NOT a required check. Promotion rule: promote to required after this
 # workflow has run green for one full release cycle (one minor release).

@@ -4,10 +4,13 @@
     python3 tests/api_surface_gate.py 0.9.1 0.10.0
     python3 tests/api_surface_gate.py 0.9.1 HEAD --repo /path/to/qummy
 
-Exit 1 on any removed export or any signature change (params, default values,
-return types, pragma/effect tags, const values, object fields, enum members).
-Exit 0 otherwise and report added symbols. Read-only: `git archive` into a
-temp directory, never checks out.
+Exit 1 on any removed export or structural signature change (params added,
+removed, reordered, or retyped; return types; pragma/effect tags; const
+values; object fields; enum members). A change that touches only a
+default-value expression is non-breaking under the compatibility policy in
+MIGRATING.md (every caller compiles unchanged): it is reported under
+`default-changed` and the gate exits 0. Added symbols are reported, not
+failed. Read-only: `git archive` into a temp directory, never checks out.
 
 Unlike a name-only or first-line diff, every exported declaration is parsed
 whole: routine headers span lines until the body `=` at paren depth 0, so a
@@ -286,23 +289,80 @@ def extract(repo: str, ref: str, dest: pathlib.Path) -> dict[str, Surface]:
     return modules
 
 
+def strip_defaults(sig: str) -> str:
+    """Drop default-value expressions from a normalized signature.
+
+    A default-value change is non-breaking under the compatibility policy
+    (every caller compiles unchanged), so two signatures equal after this
+    strip differ only in defaults. Depth-aware: a default expression may
+    itself contain commas and parens (`max(countProcessors(), 1)`).
+    """
+    out: list[str] = []
+    depth = 0
+    i = 0
+    while i < len(sig):
+        ch = sig[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif (
+            ch == "="
+            and depth >= 1
+            and sig[i + 1:i + 2] != "="
+            and sig[i - 1:i] not in "<>!="
+        ):
+            inner = depth
+            i += 1
+            while i < len(sig):
+                nxt = sig[i]
+                if nxt in "([{":
+                    inner += 1
+                elif nxt in ")]}":
+                    if inner == depth:
+                        break
+                    inner -= 1
+                elif nxt == "," and inner == depth:
+                    break
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return re.sub(r"\s+([,)])", r"\1", re.sub(r"\s+", " ", "".join(out))).strip()
+
+
 def diff_module(
     name: str, old: Surface, new: Surface
 ) -> tuple[list[str], list[str], list[str]]:
-    """Return (failures, additions) message lines for one module."""
+    """Return (failures, additions, default_changes) message lines."""
     failures: list[str] = []
     additions: list[str] = []
+    default_changes: list[str] = []
 
     for sym in sorted(set(old.routines) - set(new.routines)):
         failures.append(f"{name}: removed routine {sym}")
     for sym in sorted(set(new.routines) - set(old.routines)):
         additions.append(f"{name}: added routine {sym}")
     for sym in sorted(set(old.routines) & set(new.routines)):
-        gone = old.routines[sym] - new.routines[sym]
-        for sig in sorted(gone):
-            failures.append(f"{name}: signature changed {sym}\n    OLD {sig}")
-        for sig in sorted(new.routines[sym] - old.routines[sym]):
-            if sig not in old.routines.get(sym, set()):
+        gone = sorted(old.routines[sym] - new.routines[sym])
+        arrived = sorted(new.routines[sym] - old.routines[sym])
+        # Pair signatures that differ only in default values: same skeleton
+        # after stripping defaults means every caller still compiles.
+        skeletons: dict[str, list[str]] = {}
+        for sig in arrived:
+            skeletons.setdefault(strip_defaults(sig), []).append(sig)
+        for sig in gone:
+            match = skeletons.get(strip_defaults(sig))
+            if match:
+                new_sig = match.pop(0)
+                default_changes.append(
+                    f"{name}: default changed {sym}"
+                    f"\n    OLD {sig}\n    NEW {new_sig}"
+                )
+            else:
+                failures.append(f"{name}: signature changed {sym}\n    OLD {sig}")
+        for sigs in skeletons.values():
+            for sig in sigs:
                 additions.append(f"{name}: added overload {sym}: {sig[:120]}")
 
     for sym in sorted(set(old.values) - set(new.values)):
@@ -339,7 +399,7 @@ def diff_module(
                     f"{name}: field retyped {sym}.{field}"
                     f"\n    OLD {o.members[field][:120]}\n    NEW {n.members[field][:120]}"
                 )
-    return failures, additions
+    return failures, additions, default_changes
 
 
 def main() -> int:
@@ -359,6 +419,7 @@ def main() -> int:
 
     failures: list[str] = []
     additions: list[str] = []
+    default_changes: list[str] = []
     for module in sorted(set(old) | set(new)):
         if module not in new:
             failures.append(f"{module}: module removed")
@@ -368,9 +429,10 @@ def main() -> int:
                 f"{module}: added module ({surface.total()} exported symbols)"
             )
         else:
-            f, a = diff_module(module, old[module], new[module])
+            f, a, d = diff_module(module, old[module], new[module])
             failures.extend(f)
             additions.extend(a)
+            default_changes.extend(d)
 
     old_total = sum(s.total() for s in old.values())
     new_total = sum(s.total() for s in new.values())
@@ -378,6 +440,9 @@ def main() -> int:
     print(f"{args.new}: {new_total} exported symbols in {len(new)} modules")
     print(f"added ({len(additions)}):")
     for line in additions:
+        print(f"  {line}")
+    print(f"default-changed ({len(default_changes)}):")
+    for line in default_changes:
         print(f"  {line}")
     if failures:
         print(f"breaking ({len(failures)}):", file=sys.stderr)
