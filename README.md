@@ -224,7 +224,24 @@ brew install wrk
 ./bench/run.sh
 ```
 
+The API-mix suite (`bench/run_api.sh`) measures qummy in its two canonical
+configurations: the default dispatched mode (blocking-safe, handlers on a
+worker pool) and inline mode (`inlineHandler = true`, handlers on the reactor
+thread, higher throughput for non-blocking handlers).
+
 Method, workloads and how to read the rows: [docs/benchmarks.md](docs/benchmarks.md).
+
+### Choosing a configuration
+
+- **Default (dispatched):** handlers run on the worker pool, so they may
+  block (database calls, `sleep`, blocking I/O) without stalling other
+  connections. This is the shipped default and the safe choice.
+- **Inline:** `serverConfig(inlineHandler = true, ioThreads = N)` runs
+  handlers on the reactor threads and removes the dispatch handoff — the
+  highest-throughput setup, and the one to use for non-blocking handlers.
+  Warning: any blocking call inside an inline handler stalls every
+  connection on that reactor until it returns; if a handler can block, keep
+  the default.
 
 ## Documentation
 
