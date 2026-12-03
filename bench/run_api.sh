@@ -345,6 +345,25 @@ else
   skip "node" "no node here"
 fi
 
+# cargo caches the build, but the target dir lives under $BIN so the checkout
+# stays clean; the lock file cargo writes next to Cargo.toml is gitignored.
+if command -v cargo >/dev/null 2>&1 &&
+   (cd "$dir/srv_api_axum" && CARGO_TARGET_DIR="$BIN/api-axum-target" cargo build --release) >>"$BIN/build.log" 2>&1; then
+  measure_server "axum" "$BIN/api-axum-target/release/srv_api_axum"
+else
+  skip "axum" "no working cargo toolchain here"
+fi
+
+# zig 0.17 vendors fetched packages into bench/servers/srv_api_zig/zig-pkg
+# (gitignored); --cache-dir and --prefix keep every other artifact under $BIN.
+if command -v zig >/dev/null 2>&1 &&
+   (cd "$dir/srv_api_zig" && zig build -Doptimize=ReleaseFast \
+      --cache-dir "$BIN/zig-cache" --prefix "$BIN/zig-out") >>"$BIN/build.log" 2>&1; then
+  measure_server "zig" "$BIN/zig-out/bin/srv_api_zig"
+else
+  skip "zig" "no working zig toolchain here"
+fi
+
 # The fastify module must resolve from bench/servers (its node_modules or an
 # ancestor's); the check runs from that directory so it resolves exactly what
 # the ESM import in srv_api_fastify.mjs will.
