@@ -390,6 +390,8 @@ tree=clean
 
 go_version=$(go version 2>/dev/null || echo "not installed")
 node_version=$(node --version 2>/dev/null || echo "not installed")
+cargo_version=$(cargo --version 2>/dev/null || echo "not installed")
+zig_version=$(zig version 2>/dev/null || echo "not installed")
 
 {
   echo "# API-mix benchmark results"
@@ -412,6 +414,8 @@ node_version=$(node --version 2>/dev/null || echo "not installed")
   echo "| nim | $(nim -v 2>/dev/null | head -1) |"
   echo "| go | $go_version |"
   echo "| node | $node_version |"
+  echo "| cargo | $cargo_version |"
+  echo "| zig | $zig_version |"
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"
   echo "| command | PORT=$PORT WRK_RUNS=$WRK_RUNS ./bench/run_api.sh |"
   [ -z "${QUMMY_WORKERS:-}" ] || echo "| qummy workers | $QUMMY_WORKERS |"
