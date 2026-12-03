@@ -2,7 +2,7 @@
 
 Qummy is a fork of [Mummy](https://github.com/guzba/mummy). This page records
 what the fork decided about each item left open upstream, so the next
-maintainer does not re-litigate them. Upstream state checked 2026-12-02:
+maintainer does not re-litigate them. Upstream state checked 2026-12-03 (re-checked at the 0.11.0 release; HEAD still the fork point):
 `guzba/mummy` master HEAD is `01deb1ff69` (2026-04-30), the fork point; no
 upstream branch is newer. `CHANGELOG.md` dates the last upstream commit the
 same way. The pre-release checklist re-checks this before each tag.

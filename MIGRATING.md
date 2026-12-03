@@ -88,6 +88,29 @@ that compiles against 0.8.0 compiles unchanged. The things worth knowing about:
 nimble install qummy@0.9.1
 ```
 
+## Upgrading from 0.10.x to 0.11.0
+
+No API changes; one default changes behavior.
+
+- **`ioThreads` now defaults to one reactor per core** (previously `1`).
+  Measured effect on the default dispatched mode: +17-33% throughput on
+  epoll, +4-15% on kqueue (`docs/benchmarks.md`). Two things to check when
+  upgrading:
+  - **File descriptors:** each reactor costs about three fds at startup
+    (selector plus wakeup pipe). Under a tight `ulimit -n` (roughly below
+    `10 + 3 x cores`), either raise the limit or set `ioThreads`
+    explicitly; startup fails fast with `Too many open files` otherwise.
+  - **Per-connection ordering assumptions:** connections are now spread
+    across reactors, so two connections from one client may be served by
+    different threads. Anything keyed to a single reactor (in-process
+    connection registries without a lock, for example) needs the same
+    synchronization it would need for any multi-threaded server.
+  - To keep the previous behavior exactly: `serverConfig(ioThreads = 1)`.
+- **`inlineHandler` stays opt-in.** If your handlers never block, see
+  "Choosing a configuration" in the README: `inlineHandler = true` removes
+  the dispatch handoff and is the highest-throughput setup on both
+  selector backends.
+
 ## Upgrading from 0.9.x to 0.10.0
 
 Move past 0.9.1 to get `413` on oversized bodies instead of a dropped
