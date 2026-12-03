@@ -4,7 +4,9 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
-## Unreleased
+## 0.11.1 - 2026-12-03
+
+Zero breaking API changes. Read-path fix and corrected benchmark data.
 
 ### Fixed
 
