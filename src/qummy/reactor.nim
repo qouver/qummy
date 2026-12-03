@@ -883,66 +883,97 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
 
         let dataEntry = reactor.selector.getData(readyKey.fd)
 
+        var readTerminal = false
         if Read in readyKey.events and not reactor.draining:
-          # Acquire from the idle pool on first read, or expand if full
-          if dataEntry.recvBuf.len == 0:
-            dataEntry.recvBuf = reactor.acquireRecvBuf()
-          elif dataEntry.bytesReceived == dataEntry.recvBuf.len:
-            dataEntry.recvBuf.setLen(dataEntry.recvBuf.len * 2)
+          # Drain what the kernel holds for this connection, bounded per
+          # event, so one readiness event carries a whole request instead of
+          # one bufferful per event-loop pass (a 4 KiB POST used to need
+          # three passes: full buffer, the tail that fit after the header
+          # shift, then the grow). WebSocket connections keep one recv per
+          # event, and the cap keeps one fast peer from monopolising a pass.
+          var drainedBytes = 0
+          while true:
+            # Acquire from the idle pool on first read, or expand if full
+            if dataEntry.recvBuf.len == 0:
+              dataEntry.recvBuf = reactor.acquireRecvBuf()
+            elif dataEntry.bytesReceived == dataEntry.recvBuf.len:
+              dataEntry.recvBuf.setLen(dataEntry.recvBuf.len * 2)
 
-          let bytesReceived = readyKey.fd.SocketHandle.recv(
-            dataEntry.recvBuf[dataEntry.bytesReceived].addr,
-            (dataEntry.recvBuf.len - dataEntry.bytesReceived).cint,
-            0
-          )
-          if bytesReceived > 0:
-            discard server.totalBytesRead.fetchAdd(bytesReceived.int, moRelaxed)
-            if not dataEntry.upgradedToWebSocket and
-              not dataEntry.requestState.headersParsed and
-              dataEntry.bytesReceived == 0:
-              dataEntry.phaseStartedAt = passNow
-            dataEntry.bytesReceived += bytesReceived
-            dataEntry.lastActivityAt = passNow
-            receivedFrom.add(readyKey.fd.SocketHandle)
-          elif bytesReceived == 0:
-            if dataEntry.upgradedToWebSocket:
-              dataEntry.markClose(crRecvEof)
-              needClosing.incl(readyKey.fd.SocketHandle)
+            let requested =
+              (dataEntry.recvBuf.len - dataEntry.bytesReceived).cint
+            let bytesReceived = readyKey.fd.SocketHandle.recv(
+              dataEntry.recvBuf[dataEntry.bytesReceived].addr,
+              requested,
+              0
+            )
+            if bytesReceived > 0:
+              discard server.totalBytesRead.fetchAdd(bytesReceived.int, moRelaxed)
+              if not dataEntry.upgradedToWebSocket and
+                not dataEntry.requestState.headersParsed and
+                dataEntry.bytesReceived == 0:
+                dataEntry.phaseStartedAt = passNow
+              dataEntry.bytesReceived += bytesReceived
+              dataEntry.lastActivityAt = passNow
+              drainedBytes += bytesReceived
+              # A short read means the kernel held less than the buffer had
+              # room for, so it is empty now: stop instead of paying one more
+              # recv that can only return EAGAIN. A rare early segment
+              # boundary just defers the rest to the next pass, which the
+              # level-triggered selector reports immediately.
+              if dataEntry.upgradedToWebSocket or
+                bytesReceived < requested or
+                drainedBytes >= maxReadDrainPerEvent:
+                receivedFrom.add(readyKey.fd.SocketHandle)
+                break
               continue
-            dataEntry.readClosed = true
-            reactor.releaseRecvBuf(dataEntry)
-            if dataEntry.requestCounter == 0 and
-              dataEntry.outgoingBuffers.len == 0:
-              if reactor.closeReadClosedOrParse(
-                readyKey.fd.SocketHandle, dataEntry
-              ):
+            if drainedBytes > 0:
+              # Deliver what was read; the level-triggered selector reports
+              # the EOF, the error or the remaining bytes again next pass.
+              receivedFrom.add(readyKey.fd.SocketHandle)
+              break
+            if bytesReceived == 0:
+              readTerminal = true
+              if dataEntry.upgradedToWebSocket:
+                dataEntry.markClose(crRecvEof)
                 needClosing.incl(readyKey.fd.SocketHandle)
-                continue
-            try:
-              reactor.setSocketEvents(
-                readyKey.fd.SocketHandle,
-                dataEntry,
-                if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
-              )
-            except Exception:
-              dataEntry.markClose(crSelectorError)
-              needClosing.incl(readyKey.fd.SocketHandle)
-            continue
-          else:
-            let err = osLastError()
-            let transient =
-              when defined(windows): err.cint == WSAEWOULDBLOCK
-              elif defined(posix):
-                err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR
-              else: false
-            if transient:
+                break
+              dataEntry.readClosed = true
               reactor.releaseRecvBuf(dataEntry)
+              if dataEntry.requestCounter == 0 and
+                dataEntry.outgoingBuffers.len == 0:
+                if reactor.closeReadClosedOrParse(
+                  readyKey.fd.SocketHandle, dataEntry
+                ):
+                  needClosing.incl(readyKey.fd.SocketHandle)
+                  break
+              try:
+                reactor.setSocketEvents(
+                  readyKey.fd.SocketHandle,
+                  dataEntry,
+                  if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
+                )
+              except Exception:
+                dataEntry.markClose(crSelectorError)
+                needClosing.incl(readyKey.fd.SocketHandle)
+              break
             else:
+              let err = osLastError()
+              let transient =
+                when defined(windows): err.cint == WSAEWOULDBLOCK
+                elif defined(posix):
+                  err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR
+                else: false
+              if transient:
+                reactor.releaseRecvBuf(dataEntry)
+                break
+              readTerminal = true
               dataEntry.markClose(crRecvError)
               when defined(posix):
                 inc reactor.recvErrorErrnos.mgetOrPut(err.cint, 0)
               needClosing.incl(readyKey.fd.SocketHandle)
-              continue
+              break
+        if readTerminal:
+          continue
 
         if Write in readyKey.events and dataEntry.outgoingBuffers.len > 0:
           case reactor.trySendHead(readyKey.fd.SocketHandle, dataEntry)

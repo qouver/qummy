@@ -221,6 +221,24 @@ verify_server() {
   echo "bench: $label verified (26B /, 961B /json, echo round-trip, 404)" >&2
 }
 
+# wait_churn_settle: a real Connection: close churn run burns one client
+# port per request, and macOS holds the closed tuples in TIME_WAIT for 30 s;
+# back-to-back churn runs collapse once the 16k-port ephemeral range is spent
+# (the pre-fix suite never noticed: its churn rows were keep-alive hello).
+# Wait for the table to drain so every churn run starts fresh. Darwin-only:
+# the Linux container's loopback reuses tuples without this.
+wait_churn_settle() {
+  [ "$(uname -s)" = Darwin ] || return 0
+  i=0
+  while [ "$i" -lt 90 ]; do
+    tw=$(netstat -an 2>/dev/null | grep -c TIME_WAIT || true)
+    [ "$tw" -lt 2000 ] && return 0
+    i=$((i+1))
+    sleep 1
+  done
+  echo "bench: TIME_WAIT still ${tw:-unknown} after 90s, running anyway" >&2
+}
+
 # measure_scenario <label> <verify:yes|no> <scenario> <command...>
 #
 # Starts the server once, warms it up with a discarded 2 s wrk run, then
@@ -241,17 +259,23 @@ measure_scenario() {
   if [ "$verify" = yes ]; then
     verify_server "$label"
   fi
-  wrk -t4 -c"$conns" -d2s -s "$LUA" \
+  if [ "$scen" = churn ]; then
+    wait_churn_settle
+  fi
+  SCENARIO=$scen wrk -t4 -c"$conns" -d2s -s "$LUA" \
     "http://127.0.0.1:$PORT/" -- "$scen" >"$BIN/warmup.out" 2>&1 ||
     { stop_server; die "wrk warmup failed against $label ($scen)"; }
   run=1
   while [ "$run" -le "$WRK_RUNS" ]; do
+    if [ "$scen" = churn ]; then
+      wait_churn_settle
+    fi
     rss_file=$BIN/rss_run.txt
     rss_init=$(rss_kb "$SERVER_PID")
     printf '%s\n' "$rss_init" > "$rss_file"
     sample_rss "$SERVER_PID" "$rss_file" "$rss_init" &
     RSS_SAMPLER_PID=$!
-    if ! wrk -t4 -c"$conns" -d10s --latency -s "$LUA" \
+    if ! SCENARIO=$scen wrk -t4 -c"$conns" -d10s --latency -s "$LUA" \
          "http://127.0.0.1:$PORT/" -- "$scen" >"$BIN/wrk.out" 2>&1; then
       stop_server
       die "wrk failed against $label ($scen)"
@@ -308,6 +332,11 @@ measure_scenario() {
     }')
   printf '| %s | %s | %s | %s | %s |\n' \
     "$scen" "$stats" "$p50" "$p99" "$peak_rss" >> "$TABLE"
+  if [ "$scen" = churn ]; then
+    # The next server's startup probes and verify curls need ephemeral ports
+    # too; hand them a drained TIME_WAIT table, not this scenario's leftovers.
+    wait_churn_settle
+  fi
   stop_server
 }
 
@@ -490,6 +519,9 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
   echo "  connection (no \`math.random\`, so runs are reproducible)."
   echo "- \`churn\`: \`GET /\` with \`Connection: close\`. One connection per"
   echo "  request; measures connection setup, not steady-state throughput."
+  echo "  On macOS each churn run first waits for the TIME_WAIT table to"
+  echo "  drain below 2,000 entries, so every run starts with a fresh"
+  echo "  ephemeral-port range."
   echo
   if [ -n "${BENCH_VIRT_NOTE:-}" ]; then
     echo "Numbers are loopback inside a container VM ($BENCH_VIRT_NOTE) and"

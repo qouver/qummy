@@ -46,7 +46,7 @@ Last reviewed: 2026-12-02.
 Upgrade with:
 
 ```
-nimble install qummy@0.11.0
+nimble install qummy@0.11.1
 ```
 
 ## Scope

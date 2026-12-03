@@ -4,6 +4,33 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.11.1 - 2026-12-03
+
+Zero breaking API changes. Read-path fix and corrected benchmark data.
+
+### Fixed
+
+- **Read-drain: one event-loop pass per readiness event.** The reactor's
+  Read handler now drains all pending bytes per readiness event (bounded
+  by a 1 MiB per-event fairness cap, stopping on a short read) instead of
+  one 4087-byte recv per pass, growing the buffer as needed. Multi-buffer
+  request bodies previously took one extra event-loop pass per buffer — a
+  4 KiB POST needed three passes — visible as elevated echo latency at
+  low reactor counts. Same-sitting A/B (ioThreads=1, macOS): +3.8% echo
+  req/s, -6.7% echo p50; 4 KiB requests now complete in one read event.
+  Regression coverage in `tests/test_read_drain.nim`.
+- **Bench harness scenario selection.** wrk 4.x hands script arguments to
+  an `init(args)` callback, not a global `arg`, so `bench/api_mix.lua`
+  silently ran the hello workload for every scenario; `bench/run_api.sh`
+  now exports `SCENARIO`, which the script reads as a fallback. Churn
+  runs additionally wait for the macOS TIME_WAIT table to drain (real
+  `Connection: close` churn exhausts the ephemeral-port range between
+  back-to-back runs). The corrected result files
+  (`bench/results/api-0e8aaa80…-20261203.md` for macOS and
+  `bench/results/api-18a4ee1e…-20261203.md` for the Linux container)
+  replace the invalid 2026-12-03 scenario rows; the morning files remain
+  as history with only their hello rows valid.
+
 ## 0.11.0 - 2026-12-03
 
 One default-behavior change (multi-reactor by default, migration note in
