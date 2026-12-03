@@ -510,7 +510,6 @@ proc newServer*(
   if ioThreadCount > 1:
     result.reactorThreads.setLen(ioThreadCount - 1)
 
-  # Stuff that can fail
   try:
     initLock(result.taskQueueLock)
     initCond(result.taskQueueCond)

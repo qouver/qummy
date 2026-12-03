@@ -54,10 +54,9 @@ proc afterRecvWebSocket*(
     # sweepTimeouts enforces the same deadline for a peer that sends nothing.
     return true
 
-  # Try to parse entire frames out of the receive buffer
   while true:
     if dataEntry.bytesReceived < 2:
-      return false # Need to receive more bytes
+      return false
 
     let
       b0 = dataEntry.recvBuf[0].uint8
@@ -73,7 +72,7 @@ proc afterRecvWebSocket*(
 
     # Masking bit should be set
     if (b1 and 0b10000000) == 0:
-      return true # Per spec, close the connection
+      return true
 
     if opcode notin {0x0'u8, 0x1, 0x2, 0x8, 0x9, 0xA}:
       server.log(DebugLevel, "Dropped WebSocket, reserved opcode")
@@ -81,14 +80,14 @@ proc afterRecvWebSocket*(
 
     if opcode == 0 and dataEntry.frameState.opcode == 0:
       # Per spec, the first frame must have an opcode > 0
-      return true # Close the connection
+      return true
 
     if dataEntry.frameState.opcode != 0 and opcode != 0 and
       opcode notin [0x8.uint8, 0x9, 0xA]:
       # Per spec, if we have buffered fragments the opcode must be 0. A control
       # frame is exempt (RFC 6455 5.4): it may land between fragments and is
       # processed there instead of ending the message.
-      return true # Close the connection
+      return true
 
     var pos = 2
 
@@ -97,7 +96,7 @@ proc afterRecvWebSocket*(
       discard
     elif payloadLen == 126:
       if dataEntry.bytesReceived < 4:
-        return false # Need to receive more bytes
+        return false
       var l: uint16
       copyMem(l.addr, dataEntry.recvBuf[pos].addr, 2)
       payloadLen = nativesockets.htons(l).int
@@ -108,7 +107,7 @@ proc afterRecvWebSocket*(
         return true
     else:
       if dataEntry.bytesReceived < 10:
-        return false # Need to receive more bytes
+        return false
       # RFC 6455 5.2: all 8 bytes are the length, big-endian. Reading only the
       # low 32 bits let the rest of the declared payload be served as frames of
       # its own (CVE-2026-27889, CVE-2026-43678), so bit 63 and the cap are
@@ -123,25 +122,25 @@ proc afterRecvWebSocket*(
       if (l and 0x8000_0000_0000_0000'u64) != 0 or
         l > server.maxMessageLen.uint64:
         server.log(DebugLevel, "Dropped WebSocket, message too long")
-        return true # Length is illegal or past the cap, close the connection
+        return true
       payloadLen = l.int
 
     let isControlFrame = opcode in [0x8.uint8, 0x9, 0xA]
     if isControlFrame and not fin:
       # Per spec, control frames must not be fragmented
-      return true # Close the connection
+      return true
     if payloadLen > 125 and isControlFrame:
       # Per spec, control frames are only allowed payloads up to 125 bytes
-      return true # Close the connection
+      return true
 
     if not isControlFrame and
       (dataEntry.frameState.frameLen > server.maxMessageLen or
         payloadLen > server.maxMessageLen - dataEntry.frameState.frameLen):
       server.log(DebugLevel, "Dropped WebSocket, message too long")
-      return true # Message is too large, close the connection
+      return true
 
     if dataEntry.bytesReceived < pos + 4:
-      return false # Need to receive more bytes
+      return false
 
     var mask: array[4, uint8]
     copyMem(mask.addr, dataEntry.recvBuf[pos].addr, 4)
@@ -149,9 +148,8 @@ proc afterRecvWebSocket*(
     pos += 4
 
     if dataEntry.bytesReceived - pos < payloadLen:
-      return false # Need to receive more bytes
+      return false
 
-    # Unmask the payload
     if payloadLen > 0:
       unmaskPayload(dataEntry.recvBuf.toOpenArray(pos, pos + payloadLen - 1), mask)
 
@@ -164,7 +162,6 @@ proc afterRecvWebSocket*(
       if payloadLen > 0:
         message.data = dataEntry.recvBuf[pos ..< pos + payloadLen]
 
-      # Remove this frame from the receive buffer
       let controlFrameLen = pos + payloadLen
       if dataEntry.bytesReceived == controlFrameLen:
         dataEntry.bytesReceived = 0
@@ -179,7 +176,7 @@ proc afterRecvWebSocket*(
       if opcode == 0x8: # Close
         # If we already queued a close, just close the connection
         if dataEntry.closeFrameQueuedAt > 0:
-          return true # Close the connection
+          return true
         # RFC 6455 5.5.1, 7.4.1, 8.1: validate Close payload length, wire
         # status code, and UTF-8 reason text before replying and closing.
         var replyCode = 0
@@ -218,14 +215,12 @@ proc afterRecvWebSocket*(
       # This is the first fragment
       dataEntry.frameState.opcode = opcode
 
-    # Make room in the message buffer for this fragment
     let newFrameLen = dataEntry.frameState.frameLen + payloadLen
     if dataEntry.frameState.buffer.len < newFrameLen:
       let newBufferLen = max(dataEntry.frameState.buffer.len * 2, newFrameLen)
       dataEntry.frameState.buffer.setLen(newBufferLen)
 
     if payloadLen > 0:
-      # Copy the fragment into the message buffer
       copyMem(
         dataEntry.frameState.buffer[dataEntry.frameState.frameLen].addr,
         dataEntry.recvBuf[pos].addr,
@@ -233,7 +228,6 @@ proc afterRecvWebSocket*(
       )
       dataEntry.frameState.frameLen += payloadLen
 
-    # Remove this frame from the receive buffer
     let frameLen = pos + payloadLen
     if dataEntry.bytesReceived == frameLen:
       dataEntry.bytesReceived = 0
@@ -247,8 +241,6 @@ proc afterRecvWebSocket*(
 
     if fin:
       let frameOpcode = dataEntry.frameState.opcode
-
-      # We have a full message
 
       var message: Message
       message.data = move dataEntry.frameState.buffer

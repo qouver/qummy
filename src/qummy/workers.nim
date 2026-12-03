@@ -193,10 +193,9 @@ proc workerProc*(server: Server) {.raises: [].} =
           # If this websocket has been claimed or if it is not present in
           # the table (which indicates it has been closed), skip this task
           return
-        # Claim this websocket
         server.websocketClaimed[task.websocket] = true
 
-      while true: # Process the entire websocket queue
+      while true:
         var update: Option[WebSocketUpdate]
         withLock server.websocketQueuesLock:
           try:

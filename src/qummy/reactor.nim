@@ -67,8 +67,6 @@ proc afterRecv*(
   dataEntry: DataEntry,
   pendingTasks: var seq[PendingRequest]
 ): bool {.raises: [IOSelectorsException], gcsafe.} =
-  # Have we upgraded this connection to a websocket?
-  # If not, treat incoming bytes as part of HTTP requests.
   if dataEntry.upgradedToWebSocket:
     reactor.afterRecvWebSocket(clientSocket, dataEntry)
   else:
@@ -171,9 +169,8 @@ proc afterSend*(
       frameClientId = outgoingBuffer.clientId
       isCloseFrame = outgoingBuffer.isCloseFrame
       closeConnection = outgoingBuffer.closeConnection
-    # The current outgoing buffer for this socket has been fully sent
-    # Remove it from the outgoing buffer queue, releasing its file body (if
-    # any) exactly once.
+    # Remove the fully sent buffer from the queue, releasing its file body
+    # (if any) exactly once.
     outgoingBuffer.closeOutgoingFile()
     dataEntry.outgoingBuffers.shrink(fromFirst = 1)
     reactor.releaseQueuedBytes(frameSocket, frameClientId, countedBytes)
@@ -188,10 +185,9 @@ proc afterSend*(
     if closeConnection:
       dataEntry.markClose(crAfterSendClose)
       return true
-  # If we don't have any more outgoing buffers, update the selector. A peer
-  # that half-closed its side is owed nothing else: the response has been
-  # flushed, so the connection is closed here instead of arming Read for a
-  # request that will never come.
+  # A peer that half-closed its side is owed nothing else: the response has
+  # been flushed, so the connection is closed here instead of arming Read
+  # for a request that will never come.
   if dataEntry.outgoingBuffers.len == 0:
     reactor.releaseRecvBuf(dataEntry)
     if dataEntry.readClosed:
@@ -370,7 +366,6 @@ proc deliverResponse*(
       server.websocketQueues[websocket] = initDeque[WebSocketUpdate]()
       server.websocketClaimed[websocket] = false
     websocket.postWebSocketUpdate(WebSocketUpdate(event: OpenEvent))
-    # Are there any sends that were waiting for this response?
     if clientDataEntry.sendsWaitingForUpgrade.len > 0:
       for encodedFrame in clientDataEntry.sendsWaitingForUpgrade.mitems:
         if clientDataEntry.closeFrameQueuedAt > 0:
@@ -635,7 +630,6 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
     let passNow = getMonoTime().ticks
     reactor.passNow = passNow
 
-    # Collapse these events into simple flags
     var
       responseQueuedTriggered, sendQueuedTriggered, shutdownTriggered: bool
       incomingTriggered: bool
@@ -681,9 +675,6 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           )
 
     if responseQueuedTriggered or reactor.responseQueueNonEmpty.load(moAcquire):
-      # If we have responses queued move them to the outgoing buffer queue of
-      # the appropriate socket and update the socket selector to include Write
-
       withLock reactor.responseQueueLock:
         if responseQueuedTriggered:
           reactor.responseEventArmed = false
@@ -714,9 +705,6 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
             reactor.clearActiveStream(clientSocket, clientId)
 
     if sendQueuedTriggered or reactor.sendQueueNonEmpty.load(moAcquire):
-      # If we have any sends queued move them to the outgoing buffer queue of
-      # the appropriate socket and update the socket selector to include Write
-
       withLock reactor.sendQueueLock:
         if sendQueuedTriggered:
           reactor.sendEventArmed = false
@@ -759,7 +747,6 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
       if not reactor.draining:
         reactor.beginShutdownDrain()
 
-    # This is the main client socket select loop
     for i in 0 ..< readyCount:
       let readyKey = readyKeys[i]
 
@@ -769,7 +756,6 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           # A drain that began in this same pass already closed and
           # unregistered the listener, but this key was collected before it.
           continue
-        # We should have a new client socket to accept
         if Read in readyKey.events:
           for _ in 0 ..< maxAcceptsPerPass:
             if server.lifecycleState.load(moAcquire) != ssServing.uint8:
@@ -893,7 +879,6 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           # event, and the cap keeps one fast peer from monopolising a pass.
           var drainedBytes = 0
           while true:
-            # Acquire from the idle pool on first read, or expand if full
             if dataEntry.recvBuf.len == 0:
               dataEntry.recvBuf = reactor.acquireRecvBuf()
             elif dataEntry.bytesReceived == dataEntry.recvBuf.len:
