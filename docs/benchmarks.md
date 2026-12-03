@@ -314,6 +314,61 @@ reading quoted from them elsewhere — do not describe the scenarios they
 name. They are kept for history; do not compare their rows with the
 corrected table above.
 
+## Building for performance
+
+The house benchmark build is `nim c -d:release --undef:useMalloc --mm:orc
+--threads:on`. Four candidate flag sets were measured against it on
+`bench/servers/srv_api_qummy.nim` (dispatched mode, `QUMMY_WORKERS=32`,
+scenarios `hello` and `echo` from `bench/api_mix.lua`, `wrk -t4 -c128 -d10s`)
+with `bench/paired_ab.sh`: the two builds alternate within every pair, so the
+per-pair delta cancels the ±15% background-load swing of this host. Every
+candidate passed the curl byte-checks (26-byte `/`, 961-byte `/json`, 4 KiB
+`/echo` round-trip) before benching. Pair-delta medians (B vs baseline;
+`danger`/`lto` pooled over 12 pairs, `arc`/`size` over 6):
+
+| Variant | Flags vs baseline | hello pair-Δ (min..max) | echo pair-Δ (min..max) |
+| --- | --- | ---: | ---: |
+| `-d:danger` | `-d:danger` for `-d:release` | +0.8% (-5.4..+11.5) | +2.4% (-0.5..+15.2) |
+| LTO | + `--passC:-flto --passL:-flto` | +1.5% (-6.6..+5.8) | +1.2% (-1.1..+5.8) |
+| ARC | `--mm:arc` for `--mm:orc` | -0.3% (-2.8..+2.8) | +1.4% (-9.2..+13.3) |
+| size (control) | + `--opt:size` | -4.1% (-8.7..+18.8) | -0.2% (-3.1..+2.0) |
+
+No variant clears the +5%-on-both-scenarios bar, and the `--opt:size` control
+lands negative as expected, so the method does detect direction. **The house
+flags are already right; build servers with the baseline set above.** The
+small positive `danger`/LTO medians (1-2.4%) are within what this noisy
+kqueue host can resolve; if a future variant does win, re-verify on a quiet
+machine before changing the standard. Per-cell data:
+`bench/results/paired-o5-{danger,lto,arc,size}-{hello,echo}*.md`.
+
+## Worker count: throughput vs memory
+
+`serverConfig.workerThreads` defaults to `max(countProcessors() * 10, 1)`
+(80 on this 8-core M2). A lower default was proposed because fewer workers
+are faster and smaller for non-blocking load; the blocking side was measured
+before deciding. Paired A/B (`bench/paired_ab.sh`, 6 pairs per cell, order
+alternating per pair; hello = plain `GET /` at `-t4 -c128`, sleep10 =
+`-d:sleep10` 10 ms blocking handler at `-t10 -c100`, both on
+`bench/servers/srv_qummy.nim`, Apple M2, kqueue host with background load):
+
+| Workers | hello pair-Δ vs w80 | sleep10 pair-Δ vs w80 | Peak RSS hello | Peak RSS sleep10 |
+| ---: | ---: | ---: | ---: | ---: |
+| 80 (default) | — (76.9k req/s) | — (6.7k req/s) | 16.4 MB | 15.2 MB |
+| 64 | +2.6% (0.8..3.1) | -20.0% (-20.4..-19.5) | 14.4 MB | 13.5 MB |
+| 32 | +6.1% (4.7..7.9) | -60.0% (-63.8..-60.0) | 10.5 MB | 9.8 MB |
+
+The tradeoff is real and workload-dependent: for non-blocking handlers, 32
+workers are ~6% faster and ~6 MB smaller; for blocking handlers, throughput
+is capped at roughly `workers / handler-latency` (32 workers × 100 req/s per
+worker = the measured 2.7k, -60%), so the same setting collapses blocking
+capacity. **The default stays `countProcessors() * 10`: it is sized for the
+blocking case, which is the case that cannot be fixed after the fact** —
+non-blocking deployments should set `workerThreads` explicitly (32 here) and
+collect the ~6% and the memory. Per-cell data:
+`bench/results/paired-o7-{hello,sleep10}-w80-w{32,64}*.md` (the first
+sleep10 w64 attempt has one collapsed w80 run — a 10 s wrk run that took
+9.1 min under host load — and is superseded by the `-x` rerun).
+
 ## Linux glibc, Alpine musl, and Allocator Findings
 
 Measured in 4-vCPU arm64 Linux containers (Linux 6.8, 4 GB RAM, `wrk -t4 -c100
