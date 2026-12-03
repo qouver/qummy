@@ -31,8 +31,12 @@ changes.
   median-of-3 statistics, latency percentiles and peak RSS. Committed
   result files for macOS (kqueue) and the Linux container (epoll);
   `BENCH_SUITE=api bench/run_linux_container.sh` reproduces the Linux run.
-  On epoll, qummy inline leads every scenario (366k-439k req/s in the
-  committed file); see `docs/benchmarks.md`.
+  Known issue in the committed 2026-12-03 files: a harness bug (wrk 4.x
+  passes script arguments to `init(args)`, not a global `arg`) made every
+  scenario row measure the hello workload at that row's concurrency, so
+  only the hello rows and the relative server comparisons within a row are
+  valid; the fix and corrected files follow in a patch release. The
+  `ioThreads` figures above rest on hello rows and stand.
 
 ### Fixed
 
