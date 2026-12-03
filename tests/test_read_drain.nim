@@ -10,6 +10,7 @@
 
 import qummy, ./raw_tcp
 import std/nativesockets
+import std/times
 when defined(posix):
   import std/posix
 
@@ -101,9 +102,16 @@ proc requesterProc() =
           "\r\n\r\n" & body
       )
       doAssert shutdown(socket, SHUT_WR) == 0
-      let responses = recvUntilClose(socket)
+      let
+        closeStart = epochTime()
+        responses = recvUntilClose(socket)
       doAssert responseCount(responses) == 1, repr(responses)
       doAssert "[ok 8192]" in responses, repr(responses)
+      # The close must come from the re-reported EOF, not from recvUntilClose
+      # giving up after its 3 s silence timeout; a soft pin here would let a
+      # lost deferred-EOF regression pass.
+      doAssert epochTime() - closeStart < 2.5,
+        "close came from the read timeout, not the re-reported EOF"
       echo "  8 KiB POST then shutdown(SHUT_WR): answered, then closed"
 
   echo "Done, shut down the server"
