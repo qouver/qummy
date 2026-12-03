@@ -14,8 +14,8 @@
 # toolchain; the api suite additionally installs the pinned Zig below. The
 # Nim servers other than qummy and asynchttpserver need their own nimble
 # packages and skip in the container. Honors the same WRK_ARGS, WRK_RUNS,
-# PORT and QUMMY_WORKERS as the suite it runs; BENCH_IMAGE overrides the
-# base image.
+# PORT and QUMMY_WORKERS as the suite it runs, plus the api suite's
+# BENCH_QUMMY_MODE and BENCH_QUMMY_IO; BENCH_IMAGE overrides the base image.
 set -eu
 
 # nimlang/nim publishes no arm64 image for 2.4.x (2.4.0/2.4 are amd64-only),
@@ -65,6 +65,7 @@ docker run --rm \
   -v qummy-bench-nimble:/root/.nimble \
   -e WRK_ARGS="${WRK_ARGS:-}" -e WRK_RUNS="${WRK_RUNS:-}" \
   -e PORT="${PORT:-}" -e QUMMY_WORKERS="${QUMMY_WORKERS:-}" \
+  -e BENCH_QUMMY_MODE="${BENCH_QUMMY_MODE:-}" -e BENCH_QUMMY_IO="${BENCH_QUMMY_IO:-}" \
   -e BENCH_SUITE="$SUITE" -e BENCH_VIRT_NOTE="${BENCH_VIRT_NOTE:-}" \
   "$IMAGE" sh -c '
     set -eu

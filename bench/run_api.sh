@@ -7,7 +7,11 @@
 #
 #   ./bench/run_api.sh
 #
-# Tune with WRK_RUNS, PORT and QUMMY_WORKERS. Results describe one machine at
+# Tune with WRK_RUNS, PORT and QUMMY_WORKERS. BENCH_QUMMY_MODE selects which
+# qummy configuration(s) run: `dispatched` (default, the shipped blocking-safe
+# config), `inline` (QUMMY_INLINE=1, handler on the reactor thread) or `both`
+# (two qummy rows, labeled by mode). BENCH_QUMMY_IO, when set, is passed to
+# every qummy row as QUMMY_IO_THREADS (reactor count). Results describe one machine at
 # one moment over loopback. Do not compare them with measurements from other
 # hardware, and do not compare them with the Linux container table: different
 # kernel, different numbers. BENCH_VIRT_NOTE, when set (bench/
@@ -62,6 +66,18 @@ case $WRK_RUNS in
   ''|*[!0-9]*) die "WRK_RUNS must be a positive integer, got '$WRK_RUNS'" ;;
 esac
 [ "$WRK_RUNS" -ge 1 ] || die "WRK_RUNS must be at least 1"
+
+QUMMY_MODE=${BENCH_QUMMY_MODE:-dispatched}
+case $QUMMY_MODE in
+  dispatched|inline|both) ;;
+  *) die "BENCH_QUMMY_MODE must be dispatched, inline or both, got '$QUMMY_MODE'" ;;
+esac
+if [ -n "${BENCH_QUMMY_IO:-}" ]; then
+  case $BENCH_QUMMY_IO in
+    ''|*[!0-9]*) die "BENCH_QUMMY_IO must be a positive integer, got '$BENCH_QUMMY_IO'" ;;
+  esac
+  [ "$BENCH_QUMMY_IO" -ge 1 ] || die "BENCH_QUMMY_IO must be at least 1"
+fi
 
 command -v wrk >/dev/null 2>&1 || die "wrk not found.
   macOS:         brew install wrk
@@ -332,7 +348,35 @@ if ! build_nim "$dir/srv_api_qummy.nim" api_qummy; then
   cat "$BIN/build.log" >&2 || true
   die "qummy api server failed to build; it is the subject of this suite"
 fi
-measure_server "qummy" "$BIN/api_qummy"
+
+# measure_qummy <label> <inline:yes|no>: one qummy row in the given mode.
+# QUMMY_IO_THREADS is passed through whenever BENCH_QUMMY_IO is set, in both
+# modes, and recorded in the machine table below.
+measure_qummy() {
+  label=$1
+  inline=$2
+  set --
+  if [ "$inline" = yes ]; then
+    set -- "$@" QUMMY_INLINE=1
+  fi
+  if [ -n "${BENCH_QUMMY_IO:-}" ]; then
+    set -- "$@" QUMMY_IO_THREADS="$BENCH_QUMMY_IO"
+  fi
+  if [ "$#" -gt 0 ]; then
+    measure_server "$label" env "$@" "$BIN/api_qummy"
+  else
+    measure_server "$label" "$BIN/api_qummy"
+  fi
+}
+
+case $QUMMY_MODE in
+  dispatched) measure_qummy "qummy (dispatched)" no ;;
+  inline) measure_qummy "qummy (inline)" yes ;;
+  both)
+    measure_qummy "qummy (dispatched)" no
+    measure_qummy "qummy (inline)" yes
+    ;;
+esac
 
 if command -v go >/dev/null 2>&1 &&
    (cd "$ROOT" && go build -o "$BIN/api_go" "$dir/srv_api_go.go") >>"$BIN/build.log" 2>&1; then
@@ -420,7 +464,9 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
   echo "| cargo | $cargo_version |"
   echo "| zig | $zig_version |"
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"
-  echo "| command | PORT=$PORT WRK_RUNS=$WRK_RUNS ./bench/run_api.sh |"
+  echo "| command | PORT=$PORT WRK_RUNS=$WRK_RUNS BENCH_QUMMY_MODE=$QUMMY_MODE${BENCH_QUMMY_IO:+ BENCH_QUMMY_IO=$BENCH_QUMMY_IO} ./bench/run_api.sh |"
+  echo "| qummy mode | $QUMMY_MODE |"
+  [ -z "${BENCH_QUMMY_IO:-}" ] || echo "| qummy io threads | $BENCH_QUMMY_IO |"
   [ -z "${QUMMY_WORKERS:-}" ] || echo "| qummy workers | $QUMMY_WORKERS |"
   echo
   echo "## Method"
