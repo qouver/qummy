@@ -19,11 +19,11 @@ measured performance guidance.
   one pool-wide queue. Blocking capacity stays global: a worker that finds
   its own lane empty steals from the other lanes before sleeping, and idle
   workers re-poll on a bounded 25 ms condvar timeout, so a request never
-  waits behind another lane's busy (e.g. sleeping) workers — the
-  sleep10-class guarantee of the old global pool, restored after the first
-  lanes cut failed `tests/test_sleep.nim` on 4-core CI runners. The
-  `maxQueuedTasks` bound stays global and exact — one compare-exchange
-  reserves each batch's slots on the shared `queuedTasks` counter — so the
+  waits behind another lane's busy (e.g. sleeping) workers. That restores
+  the sleep10-class guarantee of the old global pool; the first lanes cut
+  failed `tests/test_sleep.nim` on 4-core CI runners. The
+  `maxQueuedTasks` bound stays global and exact (one compare-exchange
+  reserves each batch's slots on the shared `queuedTasks` counter), so the
   503 shed path and its counters behave as before, and shutdown wakes and
   drains every lane. Handlers still run on worker threads, one in-flight
   request per connection. Paired interleaved A/B vs 0.11.1 (10 s runs,
@@ -43,7 +43,7 @@ Zero breaking API changes. Read-path fix and corrected benchmark data.
 
 - **CI:** `macos-retry.yml` re-runs a macOS workflow run automatically when
   the hosted scheduler cancels it with zero steps executed (runner never
-  acquired — a fixed ~15-minute platform timeout, actions/runner#4833),
+  acquired: a fixed ~15-minute platform timeout, actions/runner#4833),
   bounded to two attempts. Cancellations that executed steps are left
   alone.
 - **Benchmarks:** `bench/paired_ab.sh`, a paired interleaved A/B harness
@@ -61,8 +61,8 @@ Zero breaking API changes. Read-path fix and corrected benchmark data.
   Read handler now drains all pending bytes per readiness event (bounded
   by a 1 MiB per-event fairness cap, stopping on a short read) instead of
   one 4087-byte recv per pass, growing the buffer as needed. Multi-buffer
-  request bodies previously took one extra event-loop pass per buffer — a
-  4 KiB POST needed three passes — visible as elevated echo latency at
+  request bodies previously took one extra event-loop pass per buffer (a
+  4 KiB POST needed three passes), visible as elevated echo latency at
   low reactor counts. Same-sitting A/B (ioThreads=1, macOS): +3.8% echo
   req/s, -6.7% echo p50; 4 KiB requests now complete in one read event.
   Regression coverage in `tests/test_read_drain.nim`.

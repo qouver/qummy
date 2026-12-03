@@ -21,7 +21,7 @@ All true before the tag exists:
 - The isolated `macos.yml`, `windows.yml` and `bsd-check.yml` workflows are
   green on the commit being tagged. They are not required checks, so a red one
   does not block the merge; look at them deliberately.
-- Upstream `guzba/mummy` is re-checked (`gh api repos/guzba/mummy/commits` —
+- Upstream `guzba/mummy` is re-checked (`gh api repos/guzba/mummy/commits`:
   HEAD still the fork point, or the delta triaged); record the check date in
   `docs/UPSTREAM.md`.
 - `CHANGELOG.md` has a heading for the version being tagged.
