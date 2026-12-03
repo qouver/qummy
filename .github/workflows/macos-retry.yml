@@ -4,7 +4,8 @@ name: macOS retry
 # at a fixed ~15 minutes with zero steps executed, regardless of the job's
 # timeout-minutes (actions/runner#4833). That cancellation is capacity, not a
 # test result, so it is retried automatically here — but only that kind: a
-# cancelled run that executed any step was stopped by the concurrency group
+# cancelled or failure-conclusion run (GitHub records a never-started
+# cancelled job as a run-level failure) that executed any step was stopped
 # or a human and stays cancelled.
 
 on:
@@ -24,7 +25,8 @@ jobs:
   retry:
     name: retry zero-step cancellations
     if: >-
-      github.event.workflow_run.conclusion == 'cancelled' &&
+      (github.event.workflow_run.conclusion == 'cancelled' ||
+      github.event.workflow_run.conclusion == 'failure') &&
       github.event.workflow_run.run_attempt < 3
     runs-on: ubuntu-latest
     timeout-minutes: 5
