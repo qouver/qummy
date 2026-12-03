@@ -85,6 +85,12 @@ let
   workers = parseInt(getEnv("QSOAK_WORKERS", "0"))
   maxConnections = parseInt(getEnv("QSOAK_MAX_CONN", "4096"))
   maxQueuedTasks = parseInt(getEnv("QSOAK_MAX_QUEUE", "4096"))
+  # The soak baselines were all recorded single-reactor, and the accept-cap
+  # phase runs under a 48-fd rlimit that a per-core reactor default (about
+  # 3 fds each for selector and wakeup pipe) would exhaust before the first
+  # connection. Pin ioThreads = 1 so the phases keep measuring what they
+  # always measured; QSOAK_IO overrides for multi-reactor soak runs.
+  ioThreads = parseInt(getEnv("QSOAK_IO", "1"))
   # A held idle socket must not be swept, otherwise the population the sweep
   # scale phase measures against disappears inside its own measurement window.
   noTimeouts = parseInt(getEnv("QSOAK_NO_TIMEOUTS", "0"))
@@ -95,6 +101,7 @@ server =
       wsHandler,
       config = serverConfig(
         workerThreads = workers,
+        ioThreads = ioThreads,
         maxConnections = maxConnections,
         maxQueuedTasks = maxQueuedTasks,
         headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
@@ -107,6 +114,7 @@ server =
       handler,
       wsHandler,
       config = serverConfig(
+        ioThreads = ioThreads,
         maxConnections = maxConnections,
         maxQueuedTasks = maxQueuedTasks,
         headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),

@@ -111,7 +111,7 @@ Qummy appears as two rows, the two canonical configurations:
 
 - **`qummy (dispatched)`** — worker-pool handlers, blocking-safe. This run
   used `ioThreads = 4` (the `BENCH_QUMMY_IO=4` in the file's command row);
-  the shipped default is `ioThreads = 1`.
+  the default at the time of the run was `ioThreads = 1`.
 - **`qummy (inline)`** — `inlineHandler = true` with `ioThreads = 4`:
   handlers run on the reactor threads, no dispatch handoff. Safe only for
   non-blocking handlers.
@@ -189,7 +189,7 @@ Earlier committed API-mix files —
 `bench/results/api-c7782fefa1f2b9b80f603d142dacc21f82956fa5-20261203.md` and
 `bench/results/api-5655eea946477ca5d46fc861523798e045ac1692-20261203.md` —
 are **historical, single-mode**: their qummy rows are the full shipped
-default (`ioThreads = 1`, dispatched). They also show how wide cross-sitting
+default at the time (`ioThreads = 1`, dispatched). They also show how wide cross-sitting
 variance runs on this machine: go's `hello` median moved from 93.4k
 (c7782fef) to 77.9k (936c6ed) on the same host with no go code change. Do
 not compare rows across files; only same-file, same-run comparisons are
@@ -209,7 +209,7 @@ Rust 1.100.1, Zig 0.17.1 — the container toolchains, not the host's), run via
 ./bench/run_linux_container.sh`. As in the macOS table, qummy runs as two
 rows — `qummy (dispatched)` (worker-pool handlers, blocking-safe) and
 `qummy (inline)` (`inlineHandler = true`) — both with `ioThreads = 4`,
-matching the VM's 4 vCPUs; the shipped default is `ioThreads = 1`.
+matching the VM's 4 vCPUs; the default at the time of the run was `ioThreads = 1`.
 
 | Server | Scenario | Median req/s | Min | Max | p50 | p99 | Peak RSS |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -273,7 +273,7 @@ cross-thread accept-handoff concern applies to these numbers.
 The earlier committed Linux file
 (`bench/results/api-b64e72f126d55623b4aad5b98fada13fc9b6bbf0-20261203.md`)
 is **historical, single-mode** (qummy at the full shipped default,
-`ioThreads = 1`, dispatched: 195k-206k req/s); it is kept for history and
+`ioThreads = 1` (the default then), dispatched: 195k-206k req/s); it is kept for history and
 its rows must not be compared row-by-row with the dual-mode table above.
 
 ## Linux glibc, Alpine musl, and Allocator Findings

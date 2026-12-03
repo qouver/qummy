@@ -91,8 +91,10 @@ suite).
   enforcement), and `qummy/helpers` (`respondText`/`Html`/`Json`, `redirect`,
   SSE, `paramInt`/`queryInt`, `bearerToken`, `respondNoContent`, RFC 9457
   `respondProblem`).
-- **Scaling options**: `ioThreads > 1` runs multiple IO reactors (`SO_REUSEPORT`
-  on Linux, round-robin accept distribution elsewhere). `inlineHandler = true`
+- **Scaling**: one IO reactor per core by default (`ioThreads`); on Linux
+  each reactor accepts via `SO_REUSEPORT`, elsewhere reactor 0 accepts and
+  distributes round-robin. Set `ioThreads = 1` to pin a single reactor.
+  `inlineHandler = true`
   is strictly opt-in for fast, non-blocking HTTP handlers executed directly on
   the IO reactor thread — **any blocking I/O, sleep, or slow compute inside an
   inline handler stalls every connection on that reactor**.
@@ -235,8 +237,9 @@ Method, workloads and how to read the rows: [docs/benchmarks.md](docs/benchmarks
 
 - **Default (dispatched):** handlers run on the worker pool, so they may
   block (database calls, `sleep`, blocking I/O) without stalling other
-  connections. This is the shipped default and the safe choice.
-- **Inline:** `serverConfig(inlineHandler = true, ioThreads = N)` runs
+  connections. This is the shipped default and the safe choice. Reactors
+  scale with cores by default (`ioThreads`).
+- **Inline:** `serverConfig(inlineHandler = true)` runs
   handlers on the reactor threads and removes the dispatch handoff — the
   highest-throughput setup, and the one to use for non-blocking handlers.
   Warning: any blocking call inside an inline handler stalls every
