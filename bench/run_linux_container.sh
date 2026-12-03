@@ -50,11 +50,18 @@ export BENCH_VIRT_NOTE
 
 mkdir -p "$ROOT/bench/results"
 
+# In a linked worktree, /work/.git is a file holding an absolute host path
+# (the main checkout's .git/worktrees/<name>); mount the common git dir at
+# that same path so git inside the container resolves the real commit. In a
+# normal checkout this mounts ROOT/.git over itself, which nothing reads.
+GIT_COMMON=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)
+
 # A named volume keeps /root/.nimble between runs so the pinned packages
 # compile once. WRK_ARGS/PORT empty means the suite applies its own defaults;
 # srv_qummy treats an empty QUMMY_WORKERS the same way.
 docker run --rm \
   -v "$ROOT:/src:ro" -v "$ROOT/bench/results:/results" \
+  -v "$GIT_COMMON:$GIT_COMMON:ro" \
   -v qummy-bench-nimble:/root/.nimble \
   -e WRK_ARGS="${WRK_ARGS:-}" -e WRK_RUNS="${WRK_RUNS:-}" \
   -e PORT="${PORT:-}" -e QUMMY_WORKERS="${QUMMY_WORKERS:-}" \
