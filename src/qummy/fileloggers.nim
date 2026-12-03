@@ -173,7 +173,7 @@ proc log*(
       if logger.destroyCalled:
         return
       if logger.maxQueuedLines > 0 and logger.queue.len >= logger.maxQueuedLines:
-        discard logger.droppedLines.fetchAdd(1, moRelaxed) # atomic counter
+        discard logger.droppedLines.fetchAdd(1, moRelaxed)
         warnDrop = not logger.dropWarningReported.exchange(true)
         maxLines = logger.maxQueuedLines
       else:

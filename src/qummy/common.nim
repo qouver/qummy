@@ -88,7 +88,6 @@ proc getOrDefault*(pathParams: PathParams, key, default: string): string =
   if key in pathParams: pathParams[key] else: default
 
 proc echoLogger*(level: LogLevel, args: varargs[string]) =
-  ## This is a simple echo logger.
   if args.len == 1:
     echo args[0]
   else:

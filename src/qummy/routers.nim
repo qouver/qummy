@@ -11,7 +11,7 @@ type
   RequestErrorHandler* = proc(request: Request, e: ref Exception) {.gcsafe.}
 
   Router* = object
-    ## Routes HTTP requests. See `addRoute` for more info.
+    ## See `addRoute` for the routing rules.
     notFoundHandler*: RequestHandler
       ## Called when no routes match the request URI
     methodNotAllowedHandler*: RequestHandler
@@ -41,7 +41,6 @@ type
     middlewares: seq[Middleware]
 
 proc routeCount*(router: Router): int {.inline, raises: [], gcsafe.} =
-  ## Returns the number of routes registered on `router`.
   router.routes.len
 
 proc normalizePrefix(prefix: string): string {.raises: [QummyError], gcsafe.} =
@@ -764,7 +763,7 @@ proc toHandler*(router: Router): RequestHandler =
               route.handler(request)
               return
 
-      if matchedSomeRoute: # We matched a route but not the HTTP method
+      if matchedSomeRoute:
         request.allowMethods = allowed.join(", ")
         methodNotAllowed()
       else:
