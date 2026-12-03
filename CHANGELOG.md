@@ -13,8 +13,11 @@ release.
   default dispatched mode by 24-35% on both kqueue and epoll with no
   regression beyond wider run-to-run spread inside a shared VM; `SO_REUSEPORT`
   keeps the Linux accept path kernel-balanced. Set `ioThreads = 1` to restore
-  the previous single-reactor behavior. See `docs/benchmarks.md` and the
-  dual-mode result files for the numbers.
+  the previous single-reactor behavior. Each reactor costs about three file
+  descriptors at startup (selector plus wakeup pipe), so deployments with a
+  tight `ulimit -n` must size `ioThreads` explicitly; startup fails fast with
+  `Too many open files` otherwise. See `docs/benchmarks.md` and the dual-mode
+  result files for the numbers.
 
 ## 0.10.1 - 2026-12-02
 
