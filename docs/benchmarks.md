@@ -1,6 +1,7 @@
 # Benchmarks
 
-Every table produced by `bench/run.sh` is saved under `bench/results/<commit>.md`
+Every table produced by `bench/run.sh` and `bench/run_api.sh` is saved under
+`bench/results/` (`<commit>.md` and `api-<commit>-<date>.md` respectively)
 alongside the commit, machine, toolchain, `wrk` command, CPU usage, socket
 errors, and raw output. Quote numbers with the file they came from:
 
@@ -86,6 +87,71 @@ no row pins cores; `wrk` shares the machine with the server.
   `CPU, per server and per client` and `Socket errors:` blocks in the result
   file before reading high-concurrency rows (`-c4000` is also bounded by OS
   `somaxconn`, file descriptor caps, and ephemeral ports).
+
+## API-mix suite (macOS)
+
+`bench/run_api.sh` measures representative API traffic instead of the
+26-byte hello-world alone: three endpoints (`GET /`, `GET /json`,
+`POST /echo`) served byte-identically by `bench/servers/srv_api_qummy.nim`,
+`srv_api_go.go` and `srv_api_node.js`, driven through the five scenarios in
+`bench/api_mix.lua`. Every number below is quoted from
+`bench/results/api-5655eea946477ca5d46fc861523798e045ac1692-20261203.md`
+(Apple M2, Darwin arm64, Nim 2.4.2, Go 1.27.4, Node 26.14.0); the fastify
+row was skipped because no `fastify` module resolves from `bench/servers/`
+on that machine.
+
+| Server | Scenario | Median req/s | Min | Max | p50 | p99 | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| qummy | hello | 84,864 | 84,726 | 85,140 | 1.47 ms | 2.04 ms | 17.3 MB |
+| qummy | json | 84,600 | 82,093 | 85,390 | 1.48 ms | 1.99 ms | 17.2 MB |
+| qummy | echo | 83,039 | 83,020 | 83,533 | 1.47 ms | 5.56 ms | 17.2 MB |
+| qummy | mix | 82,667 | 82,240 | 83,510 | 1.49 ms | 3.78 ms | 17.2 MB |
+| qummy | churn | 83,576 | 83,030 | 83,688 | 731 us | 2.02 ms | 17.1 MB |
+| go | hello | 110,331 | 109,434 | 110,818 | 673 us | 8.68 ms | 24.2 MB |
+| go | json | 108,022 | 106,765 | 108,937 | 688 us | 7.45 ms | 22.8 MB |
+| go | echo | 106,591 | 106,086 | 108,360 | 703 us | 8.59 ms | 23.1 MB |
+| go | mix | 101,085 | 100,256 | 106,293 | 738 us | 10.54 ms | 22.4 MB |
+| go | churn | 102,920 | 102,716 | 102,954 | 384 us | 5.10 ms | 21.7 MB |
+| node | hello | 61,402 | 58,444 | 64,035 | 1.94 ms | 9.86 ms | 89.7 MB |
+| node | json | 63,191 | 59,040 | 63,774 | 1.93 ms | 4.33 ms | 90.8 MB |
+| node | echo | 62,527 | 59,921 | 63,601 | 1.94 ms | 4.83 ms | 90.2 MB |
+| node | mix | 64,222 | 61,066 | 65,025 | 1.89 ms | 5.68 ms | 89.6 MB |
+| node | churn | 57,642 | 57,600 | 60,790 | 1.01 ms | 3.08 ms | 88.2 MB |
+
+- **`hello`** (`GET /`, 26-byte body) is the syscall floor: the same payload
+  `bench/run.sh` measures, so it anchors the suite to the historical numbers.
+  Qummy holds ~84.9k req/s, Go leads by ~30%, and node trails at ~61k with a
+  visibly wider min-max spread.
+- **`json`** (`GET /json`, a fixed 961-byte body of 10 user objects) is a
+  typical API read: the body is large enough that response serialization and
+  the write path matter, not just dispatch. All three servers stay within a
+  few percent of their `hello` numbers, so a ~1 KiB body costs little on
+  loopback.
+- **`echo`** (`POST /echo` with a fixed 4 KiB JSON body) exercises request-body
+  framing and the write path: the server must read the full body off the
+  socket before it can answer. Qummy and Go give up only 2-4% against
+  `hello`; the cost shows up in qummy's p99 (5.56 ms against ~2 ms), not in
+  throughput.
+- **`mix`** is realistic weighted traffic: a counter-based (not random, so
+  reproducible) 70/20/10 rotation of `hello`/`json`/`echo` per connection.
+  It is the scenario closest to real API load, and the one where Go's lead
+  over qummy is narrowest (~22% against ~30% on `hello`), while qummy
+  (82.7k req/s) and node (64.2k) hold their relative positions.
+- **`churn`** (`GET /` with `Connection: close`, `-c64`) measures edge
+  connection setup: every request pays for a new TCP connection, so the
+  number reflects accept/close handling rather than steady-state throughput.
+  Qummy and Go hold near their keep-alive rates; node drops ~6% below its
+  `hello` row, the only scenario where it does not beat its own floor.
+
+Method: each scenario starts the server fresh, discards a 2 s warmup run,
+then takes the median of 3 measured runs of `wrk -t4 -c128 -d10s --latency`
+(`-c64` for churn) with p50/p99 and peak RSS (200 ms `ps -o rss=` polling)
+from the median run; the script curls every endpoint and asserts byte counts
+before benchmarking a server. All runs were loopback on one Apple M2 under
+macOS. These numbers are explicitly **not comparable** to the Linux
+container table below: different kernel, different toolchain versions,
+different `wrk` flags. No fastify row exists yet; install fastify where
+`bench/servers/` can resolve it and re-run `./bench/run_api.sh`.
 
 ## Linux glibc, Alpine musl, and Allocator Findings
 
