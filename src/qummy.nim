@@ -48,6 +48,7 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
     broadcast(server.taskQueueCond)
   else:
     server.destroyCalled = true
+  server.signalWorkerLanesShutdown()
   if joinThreads:
     server.closeReactorResources()
     if server.peerLimiter != nil:
@@ -77,7 +78,7 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
         {.gcsafe.}:
           `=destroy`(task.request[])
         deallocShared(task.request)
-    server.queuedTasks.store(0, moRelaxed)
+    server.drainWorkerLanes()
     for i in 0 ..< server.requestPoolLen:
       deallocShared(server.requestPool[i])
     server.requestPoolLen = 0
@@ -86,10 +87,13 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
         continue
       destroyReactor(r)
     server.reactors.setLen(0)
+    if server.laneLocksInitialized:
+      server.deinitWorkerLanes()
     if server.locksInitialized:
       deinitLock(server.taskQueueLock)
       deinitCond(server.taskQueueCond)
       deinitLock(server.websocketQueuesLock)
+      deinitLock(server.requestPoolLock)
     {.gcsafe.}:
       # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
       `=destroy`(server[])
@@ -511,7 +515,13 @@ proc newServer*(
     initLock(result.taskQueueLock)
     initCond(result.taskQueueCond)
     initLock(result.websocketQueuesLock)
+    initLock(result.requestPoolLock)
     result.locksInitialized = true
+    # One lane per reactor, capped by the worker count so no lane is left
+    # without a worker to drain it (a workerless lane would hold requests
+    # forever). With no workers at all (inline-only or qummyNoWorkers) a
+    # single lane keeps the queue indexable.
+    initWorkerLanes(result, max(1, min(ioThreadCount, workerThreads)))
 
     for i in 0 ..< ioThreadCount:
       discard initReactor(result, i.uint16)

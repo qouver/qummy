@@ -119,10 +119,18 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
     request.respond(500, headers)
 
 proc workerProc*(server: Server) {.raises: [].} =
-  # The worker threads run the task queue here
+  # The worker threads run their lane's task queue here
   let server = server
   defer:
     discard server.exitedWorkers.fetchAdd(1, moRelease)
+
+  if server.lanes.len == 0:
+    # A hand-built partially initialized server (see test_partial_init_destroy):
+    # no lane storage exists, so there is nothing this thread could pop.
+    return
+  let lane = addr server.lanes[
+    server.laneAssignCounter.fetchAdd(1, moRelaxed) mod server.lanes.len
+  ]
 
   proc runTask(task: WorkerTask): Request =
     if task.request != nil:
@@ -184,33 +192,37 @@ proc workerProc*(server: Server) {.raises: [].} =
 
   var finishedRequest: Request = nil
   while true:
-    acquire(server.taskQueueLock)
     if finishedRequest != nil:
-      if server.requestPoolLen < server.requestPool.len:
-        server.requestPool[server.requestPoolLen] = finishedRequest
-        inc server.requestPoolLen
+      var pooled = false
+      withLock server.requestPoolLock:
+        if server.requestPoolLen < server.requestPool.len:
+          server.requestPool[server.requestPoolLen] = finishedRequest
+          inc server.requestPoolLen
+          pooled = true
+      if pooled:
         finishedRequest = nil
 
-    while server.taskQueue.len == 0 and not server.destroyCalled:
+    acquire(lane.lock)
+    while lane.queue.len == 0 and not lane.destroyCalled:
       if finishedRequest != nil:
-        release(server.taskQueueLock)
+        release(lane.lock)
         deallocShared(finishedRequest)
         finishedRequest = nil
-        acquire(server.taskQueueLock)
+        acquire(lane.lock)
         continue
-      inc server.waitingWorkers
-      wait(server.taskQueueCond, server.taskQueueLock)
-      dec server.waitingWorkers
+      inc lane.waitingWorkers
+      wait(lane.cond, lane.lock)
+      dec lane.waitingWorkers
 
-    if server.destroyCalled:
-      release(server.taskQueueLock)
+    if lane.destroyCalled:
+      release(lane.lock)
       if finishedRequest != nil:
         deallocShared(finishedRequest)
       return
 
-    let task = server.taskQueue.popFirst()
-    server.queuedTasks.store(server.taskQueue.len, moRelaxed)
-    release(server.taskQueueLock)
+    let task = lane.queue.popFirst()
+    discard server.queuedTasks.fetchSub(1, moRelaxed)
+    release(lane.lock)
 
     if finishedRequest != nil:
       deallocShared(finishedRequest)
@@ -226,20 +238,42 @@ proc workerProc*(server: Server) {.raises: [].} =
         echo "Detected leaked exception: ", getCurrentExceptionMsg()
         loggedExceptionLeak = true
 
+proc reserveQueuedTask*(server: Server): bool {.inline, raises: [].} =
+  ## Atomically reserves one slot against `maxQueuedTasks` across all lanes,
+  ## keeping the 503 bound exact now that no single lock covers every queue.
+  ## The reservation is released by the worker's `fetchSub` when it pops.
+  if server.maxQueuedTasks <= 0:
+    discard server.queuedTasks.fetchAdd(1, moRelaxed)
+    return true
+  var cur = server.queuedTasks.load(moRelaxed)
+  while true:
+    if cur >= server.maxQueuedTasks:
+      return false
+    if server.queuedTasks.compareExchange(
+      cur, cur + 1, moAcquireRelease, moRelaxed
+    ):
+      return true
+
 proc postTask*(server: Server, task: WorkerTask): bool {.raises: [].} =
-  ## Queues a task for a worker thread. Returns false, and queues nothing, when
-  ## the queue already holds `maxQueuedTasks`, so the caller can answer 503
-  ## instead of growing the queue: 5,000 queued requests held 94MB.
+  ## Queues a task for a worker thread on the lane of the reactor that owns
+  ## the connection. Returns false, and queues nothing, when the queues
+  ## already hold `maxQueuedTasks`, so the caller can answer 503 instead of
+  ## growing the queue: 5,000 queued requests held 94MB.
+  if server.lanes.len == 0:
+    return false
+  if not server.reserveQueuedTask():
+    return false
+  let ownerIdx =
+    if task.request != nil: task.request.reactorIdx
+    else: task.websocket.reactorIdx
+  let lane = addr server.lanes[ownerIdx.int mod server.lanes.len]
   var shouldSignal = false
-  withLock server.taskQueueLock:
-    result = server.maxQueuedTasks <= 0 or
-      server.taskQueue.len < server.maxQueuedTasks
-    if result:
-      server.taskQueue.addLast(task)
-      server.queuedTasks.store(server.taskQueue.len, moRelaxed)
-      shouldSignal = server.waitingWorkers > 0
+  withLock lane.lock:
+    lane.queue.addLast(task)
+    shouldSignal = lane.waitingWorkers > 0
   if shouldSignal:
-    signal(server.taskQueueCond)
+    signal(lane.cond)
+  true
 
 proc rejectForCapacity*(
   reactor: Reactor,
@@ -411,7 +445,7 @@ proc forgetAwaitingDispatch*(server: Server, websocket: WebSocket) {.raises: [].
 proc acquireRequest*(reactor: Reactor): Request {.inline, raises: [], gcsafe.} =
   let server = reactor.server
   if reactor.ioRequestPool.len == 0 and not server.inlineHandler:
-    withLock server.taskQueueLock:
+    withLock server.requestPoolLock:
       let take = min(server.requestPoolLen, 64)
       for _ in 0 ..< take:
         dec server.requestPoolLen
@@ -496,47 +530,57 @@ proc flushPendingTasks*(
   reactor: Reactor,
   pendingTasks: var seq[PendingRequest]
 ) {.raises: [], gcsafe.} =
-  ## Enqueues all parsed requests collected in this select pass under a single
-  ## `taskQueueLock` acquire, rejecting any excess past `maxQueuedTasks` with
-  ## 503 and refilling `ioRequestPool` under the same lock.
+  ## Enqueues all parsed requests collected in this select pass into the
+  ## reactor's own lane under a single lane-lock acquire, rejecting any excess
+  ## past the global `maxQueuedTasks` with 503 and refilling `ioRequestPool`
+  ## under the pool lock. One compare-exchange reserves the batch's slots on
+  ## the shared `queuedTasks` counter, so the 503 bound stays exact across
+  ## lanes without a lock every reactor contends on.
   if pendingTasks.len == 0:
     return
   let server = reactor.server
+  let lane = addr server.lanes[reactor.id.int mod server.lanes.len]
+  var admitted = pendingTasks.len
+  if server.maxQueuedTasks > 0:
+    var cur = server.queuedTasks.load(moRelaxed)
+    while true:
+      admitted = min(server.maxQueuedTasks - cur, pendingTasks.len)
+      if admitted <= 0:
+        admitted = 0
+        break
+      if server.queuedTasks.compareExchange(
+        cur, cur + admitted, moAcquireRelease, moRelaxed
+      ):
+        break
+  else:
+    discard server.queuedTasks.fetchAdd(pendingTasks.len, moRelaxed)
   var
-    enqueued = 0
     toSignal = 0
     wakeAllWaiting = false
-    rejectedStart = pendingTasks.len
-  withLock server.taskQueueLock:
-    for i in 0 ..< pendingTasks.len:
-      if server.maxQueuedTasks <= 0 or
-        server.taskQueue.len < server.maxQueuedTasks:
-        server.taskQueue.addLast(WorkerTask(request: pendingTasks[i].request))
-        inc enqueued
-      else:
-        rejectedStart = i
-        break
-    if enqueued > 0:
-      server.queuedTasks.store(server.taskQueue.len, moRelaxed)
-    if enqueued > 0 and server.waitingWorkers > 0:
-      toSignal = min(enqueued, server.waitingWorkers)
-      wakeAllWaiting = toSignal == server.waitingWorkers
-    if reactor.ioRequestPool.len < 64 and server.requestPoolLen > 0:
-      let take = min(server.requestPoolLen, 64 - reactor.ioRequestPool.len)
-      for _ in 0 ..< take:
-        dec server.requestPoolLen
-        reactor.ioRequestPool.add(server.requestPool[server.requestPoolLen])
-  if enqueued > 0:
-    discard server.totalRequests.fetchAdd(enqueued, moRelaxed)
+  withLock lane.lock:
+    for i in 0 ..< admitted:
+      lane.queue.addLast(WorkerTask(request: pendingTasks[i].request))
+    if admitted > 0 and lane.waitingWorkers > 0:
+      toSignal = min(admitted, lane.waitingWorkers)
+      wakeAllWaiting = toSignal == lane.waitingWorkers
+  if admitted > 0:
+    discard server.totalRequests.fetchAdd(admitted, moRelaxed)
   if toSignal == 1:
-    signal(server.taskQueueCond)
+    signal(lane.cond)
   elif toSignal > 1:
     if wakeAllWaiting:
-      broadcast(server.taskQueueCond)
+      broadcast(lane.cond)
     else:
       for _ in 0 ..< toSignal:
-        signal(server.taskQueueCond)
-  for i in rejectedStart ..< pendingTasks.len:
+        signal(lane.cond)
+  if reactor.ioRequestPool.len < 64:
+    withLock server.requestPoolLock:
+      if server.requestPoolLen > 0:
+        let take = min(server.requestPoolLen, 64 - reactor.ioRequestPool.len)
+        for _ in 0 ..< take:
+          dec server.requestPoolLen
+          reactor.ioRequestPool.add(server.requestPool[server.requestPoolLen])
+  for i in admitted ..< pendingTasks.len:
     reactor.rejectTaskRequest(
       pendingTasks[i].clientSocket,
       pendingTasks[i].dataEntry,
@@ -544,3 +588,44 @@ proc flushPendingTasks*(
     )
   pendingTasks.setLen(0)
 
+
+proc initWorkerLanes*(server: Server, laneCount: int) {.raises: [].} =
+  ## Allocates and initializes the per-reactor worker lanes. Called once from
+  ## `newServer` before any worker thread starts; the seq is never resized
+  ## afterwards, so lane pointers stay stable.
+  server.lanes.setLen(laneCount)
+  for lane in server.lanes.mitems:
+    initLock(lane.lock)
+    initCond(lane.cond)
+  server.laneLocksInitialized = true
+
+proc signalWorkerLanesShutdown*(server: Server) {.raises: [].} =
+  ## Marks every lane destroyed and wakes its workers. Each flag is written
+  ## under its own lane lock, so a worker reading it under that lock is
+  ## synchronized without a lock every lane shares.
+  if not server.laneLocksInitialized:
+    return
+  for lane in server.lanes.mitems:
+    withLock lane.lock:
+      lane.destroyCalled = true
+    broadcast(lane.cond)
+
+proc drainWorkerLanes*(server: Server) {.raises: [].} =
+  ## Frees every request still queued in any lane. Runs after the workers
+  ## have joined, so no lock is needed.
+  for lane in server.lanes.mitems:
+    while lane.queue.len > 0:
+      let task = lane.queue.popFirst()
+      if task.request != nil:
+        {.gcsafe.}:
+          `=destroy`(task.request[])
+        deallocShared(task.request)
+  server.queuedTasks.store(0, moRelaxed)
+
+proc deinitWorkerLanes*(server: Server) {.raises: [].} =
+  if not server.laneLocksInitialized:
+    return
+  for lane in server.lanes.mitems:
+    deinitLock(lane.lock)
+    deinitCond(lane.cond)
+  server.laneLocksInitialized = false

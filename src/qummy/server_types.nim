@@ -317,6 +317,23 @@ type
 
   Reactor* = ptr ReactorObj
 
+  WorkerLaneObj* = object
+    ## One worker lane. A reactor dispatches into lane
+    ## `reactorIdx mod lanes.len` and that lane's workers pop from it, so a
+    ## request's cache lines travel reactor-core -> its own lane's worker
+    ## cores and the response returns the same way. Lane count is
+    ## `min(ioThreads, workerThreads)` (1 when no workers run), so with one
+    ## reactor the single lane is the old global queue. The `maxQueuedTasks`
+    ## bound stays global: a slot is reserved on the shared `queuedTasks`
+    ## counter before enqueue, never per lane.
+    lock*: Lock
+    cond*: Cond
+    queue*: Deque[WorkerTask]
+    waitingWorkers*: int
+    destroyCalled*: bool
+
+  WorkerLane* = ptr WorkerLaneObj
+
   # Decision (2026-12-02, API-04): ServerObj stays public. The zero-breaking
   # constraint forbids hiding the 83 exported fields in a patch or minor, and
   # consumers already compile against them. Revisit at 1.0 with a deprecation
@@ -371,7 +388,19 @@ type
     taskQueueLock*: Lock
     taskQueueCond*: Cond
     taskQueue*: Deque[WorkerTask]
+      ## Retained for the public surface and partial-init teardown; live
+      ## queues are the per-reactor `lanes` below.
     waitingWorkers*: int
+      ## Retained for the public surface; the live count is per lane.
+    lanes*: seq[WorkerLaneObj]
+      ## Per-reactor worker lanes, set once in `newServer` and never resized,
+      ## so `addr lanes[i]` is stable for the life of the server.
+    laneLocksInitialized*: bool
+    requestPoolLock*: Lock
+      ## Guards `requestPool`/`requestPoolLen` now that the task queue lock
+      ## is per lane.
+    laneAssignCounter*: Atomic[int]
+      ## Round-robin claim counter handing each spawned worker its lane.
     requestPool*: array[requestPoolCap, Request]
     requestPoolLen*: int
     websocketClaimed*: Table[WebSocket, bool]
