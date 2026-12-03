@@ -19,6 +19,12 @@ app.get('/json', async (req, reply) => {
   return jsonBody
 })
 
+// The suite contract is a verbatim echo, like every other server: take the
+// raw buffer instead of fastify's default JSON parse, which would reject
+// non-JSON bodies and re-serialize (not byte-preserve) valid ones.
+app.addContentTypeParser('application/json', { parseAs: 'buffer' },
+  function (req, body, done) { done(null, body) })
+
 app.post('/echo', async (req, reply) => {
   reply.header('Content-Type', 'application/json')
   return req.body
