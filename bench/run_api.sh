@@ -445,8 +445,13 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
   echo "- \`churn\`: \`GET /\` with \`Connection: close\`. One connection per"
   echo "  request; measures connection setup, not steady-state throughput."
   echo
-  echo "Numbers are loopback on one macOS machine and are not comparable to"
-  echo "the Linux container table in docs/benchmarks.md."
+  if [ -n "${BENCH_VIRT_NOTE:-}" ]; then
+    echo "Numbers are loopback inside a container VM ($BENCH_VIRT_NOTE) and"
+    echo "are not comparable to bare-metal Linux or to the macOS host files."
+  else
+    echo "Numbers are loopback on one macOS machine and are not comparable to"
+    echo "the Linux container table in docs/benchmarks.md."
+  fi
   echo
   echo "## Requests per second"
   cat "$TABLE"

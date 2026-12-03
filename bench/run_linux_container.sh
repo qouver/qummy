@@ -75,7 +75,7 @@ docker run --rm \
       /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends \
-      git wrk nodejs npm golang-go curl ca-certificates xz-utils >/dev/null
+      git wrk nodejs npm golang-go curl ca-certificates xz-utils procps >/dev/null
     git config --global --add safe.directory /work
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
       --default-toolchain stable >/dev/null
