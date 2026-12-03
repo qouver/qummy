@@ -1,40 +1,47 @@
-# Qummy
+<p align="center">
+  <img src="docs/qummy.jpg" alt="Qummy" width="160">
+</p>
 
-Multithreaded HTTP/1.1 and WebSocket server for Nim, forked from
-[Mummy](https://github.com/guzba/mummy). Every socket lives on an IO reactor
-thread and each request or WebSocket event is dispatched to a pool of worker
-threads, so handlers are ordinary blocking Nim code: no `{.async.}`, no
-`Future[]`, no
-[coloured functions](https://journal.stuffwithstuff.com/2015/02/01/what-color-is-your-function/).
-A blocking call holds one worker thread instead of stalling the event loop,
-and an uncaught exception in a handler does not take the server down. Qummy
-targets API servers (REST, JSON, RPC, WebSockets, SSE, HTML from templates),
-memory-light workloads, and is memory-light itself.
+<h1 align="center">Qummy</h1>
 
-## Install
+<p align="center">
+  Multithreaded HTTP/1.1 and WebSocket server for Nim, forked from
+  <a href="https://github.com/guzba/mummy">Mummy</a>.<br>
+  Handlers are ordinary blocking code: no <code>{.async.}</code>, no
+  <code>Future[]</code>, no
+  <a href="https://journal.stuffwithstuff.com/2015/02/01/what-color-is-your-function/">coloured functions</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/qouver/qummy/actions/workflows/ci.yml"><img src="https://github.com/qouver/qummy/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/qouver/qummy/releases/latest"><img src="https://img.shields.io/github/v/release/qouver/qummy" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="License MIT">
+  <img src="https://img.shields.io/badge/nim-%3E%3D%202.2.6-yellow" alt="Nim >= 2.2.6">
+</p>
+
+## Why qummy
+
+- **Blocking handlers, no async coloring.** Every socket lives on an IO
+  reactor thread and each request is dispatched to a worker pool, so a
+  handler may block (database calls, `sleep`, blocking I/O) without stalling
+  other connections, and an uncaught exception in a handler does not take the
+  server down.
+- **Benchmarks.** On the corrected Linux epoll API-mix table the inline
+  configuration leads every scenario and the default dispatched configuration
+  beats go in every keep-alive scenario; method and numbers are in
+  [docs/benchmarks.md](docs/benchmarks.md).
+- **Memory.** Peak RSS on the hello workloads runs 8.4-18.8 MB across the
+  committed result files, depending on configuration and platform.
+- **Fork provenance.** The fork point is recorded in [NOTICE](NOTICE), every
+  upstream backlog item has a per-item decision in
+  [docs/UPSTREAM.md](docs/UPSTREAM.md), and the full change record since the
+  fork is [CHANGELOG.md](CHANGELOG.md).
+
+## Quick start
 
 ```sh
 nimble install qummy
 ```
-
-Or pin a specific release:
-
-```sh
-nimble install qummy@0.11.2
-```
-
-```nim
-import qummy
-```
-
-The `qummy.nimble` dependency floors (`zippy >= 0.10.20`, `webby >= 0.2.1`,
-`crunchy >= 0.1.11`) are minimums; a consumer build resolves the newest
-compatible release. The exact CI-tested pins are listed in
-[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md). Needs Nim 2.2.6 or newer,
-`--threads:on` and `--mm:orc` (or `--mm:arc`). CI tests Nim 2.2.6 and 2.4.2
-on glibc, and 2.2.6 on Alpine/musl, which is what production runs.
-
-## Hello, world
 
 ```nim
 import qummy, qummy/routers
@@ -57,13 +64,20 @@ nim c --threads:on --mm:orc -r examples/basic_router.nim
 curl http://localhost:8080/
 ```
 
-`examples/` has the rest: WebSocket servers, routers with path and query
-parameters, multipart uploads, custom 404 pages, file logging and a database
-handler. Most need only the packages above; `basic_database.nim` also needs
+Needs Nim 2.2.6 or newer, `--threads:on` and `--mm:orc` (or `--mm:arc`). Pin
+a release with `nimble install qummy@0.11.2`. The dependency floors in
+`qummy.nimble` are minimums; the exact CI-tested pins are in
+[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md). CI tests Nim 2.2.6 and 2.4.2 on
+glibc and 2.2.6 on Alpine/musl, the production target.
+
+`examples/` has the rest: WebSocket servers, path and query parameters,
+multipart uploads, custom 404 pages, file logging and a database handler.
+Most need only the packages above; `basic_database.nim` also needs
 `waterpark`, and `advanced_websockets.nim` needs `ready` plus a running Redis
 server.
 
-## Capabilities
+<details>
+<summary><strong>Capabilities</strong></summary>
 
 - HTTP/1.1 and WebSockets: keep-alive, pipelining, RFC 9110 `Accept-Encoding`
   `q`-value gzip/deflate compression with `Vary: Accept-Encoding`, and RFC
@@ -94,6 +108,8 @@ server.
 multi-GB uploads or raw large-file transfers, put a reverse proxy in front of
 that traffic.
 
+</details>
+
 ## Performance
 
 `bench/run.sh` builds every server it can build on the machine it runs on,
@@ -116,7 +132,8 @@ Qummy has two canonical configurations:
   every connection on that reactor until it returns; if a handler can block,
   keep the default.
 
-### Supported platforms
+<details>
+<summary><strong>Supported platforms</strong></summary>
 
 The selector backend is Nim's `selectors` default per OS: epoll on Linux,
 kqueue on macOS and the BSDs, `select` on Windows (no IOCP).
@@ -130,6 +147,8 @@ kqueue on macOS and the BSDs, `select` on Windows (no IOCP).
 | FreeBSD, OpenBSD, NetBSD | kqueue | `bsd-check.yml`: compile gate, no runtime runner yet | static-file containment never executed on a BSD | compile-gated |
 | Linux arm64 | epoll | benchmarks only | no CI job | not gated |
 | 32-bit and big-endian | n/a | none | the pinned musl image digest covers `linux/armv7`; the job runs amd64 only | out of scope |
+
+</details>
 
 ## Documentation
 

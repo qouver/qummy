@@ -2,8 +2,9 @@
 
 Every table produced by `bench/run.sh` and `bench/run_api.sh` is saved under
 `bench/results/` (`<commit>.md` and `api-<commit>-<date>.md` respectively)
-alongside the commit, machine, toolchain, `wrk` command, CPU usage, socket
-errors, and raw output. Quote numbers with the file they came from:
+alongside the commit, machine, toolchain, `wrk` command, socket errors,
+and raw output (`bench/run.sh` files also carry per-run CPU usage). Quote
+numbers with the file they came from:
 
 ```sh
 ls -t bench/results | head -1
@@ -62,7 +63,7 @@ no row pins cores; `wrk` shares the machine with the server.
 
 | Server | Runtime | Concurrency model | Keep-alive | TLS | Logging | Cores pinned |
 | --- | --- | --- | :---: | :---: | --- | :---: |
-| qummy | Nim 2.4.2 (all committed files) | IO reactor threads (`ioThreads`) + worker pool (`QUMMY_WORKERS`); the API-mix table also carries an inline row (handlers on the reactors) | ✓ | — | — | — |
+| qummy | Nim 2.4.2 (2.2.14 in the committed Linux container files) | IO reactor threads (`ioThreads`) + worker pool (`QUMMY_WORKERS`); the API-mix table also carries an inline row (handlers on the reactors) | ✓ | — | — | — |
 | go | Go stdlib `net/http` (1.22.2 in the Linux table below; not recorded in result files) | goroutines, `GOMAXPROCS` = all cores (4 in the Linux table) | ✓ | — | — | — |
 | node | Node stdlib `http` (version not recorded) | single-threaded event loop | ✓ | — | — | — |
 | fastify | Node + Fastify (version not recorded) | single-threaded event loop | ✓ | — | off (`logger: false`) | — |
@@ -96,8 +97,9 @@ no row pins cores; `wrk` shares the machine with the server.
 
 ## API-mix suite (macOS)
 
-> **Validity note (2026-12-03):** the four `api-*.md` files committed on the
-> morning of this date (`5655eea`, `c7782fef`, `936c6ed`, `9e20959`) were
+> **Validity note (2026-12-03):** the five `api-*.md` files committed on the
+> morning of this date (`5655eea`, `c7782fef`, `936c6ed`, `9e20959`,
+> `b64e72f1`) were
 > produced with a harness bug: wrk 4.x hands script arguments to
 > `init(args)`, not a global `arg`, so the scenario selector in
 > `bench/api_mix.lua` silently fell back to `hello` for every row. Their
@@ -150,7 +152,7 @@ Qummy appears as two rows, the two canonical configurations:
 | node | hello | 56,361 | 54,446 | 58,581 | 2.17 ms | 15.71 ms | 79.9 MB |
 | node | json | 57,215 | 57,110 | 57,594 | 2.22 ms | 4.39 ms | 89.4 MB |
 | node | echo | 50,980 | 50,284 | 51,244 | 2.49 ms | 4.99 ms | 106.3 MB |
-| node | mix | 55,510 | 51,426 | 56,482 | 2.28 ms | 4.50 ms | 91.7 MB |
+| node | mix | 55,510 | 51,426 | 56,425 | 2.28 ms | 4.50 ms | 91.7 MB |
 | node | churn | 13,405 | 12,906 | 13,843 | 2.08 ms | 29.51 ms | 68.4 MB |
 | axum | hello | 111,141 | 103,724 | 113,473 | 699 us | 9.20 ms | 8.2 MB |
 | axum | json | 103,950 | 94,914 | 106,122 | 762 us | 14.06 ms | 8.4 MB |
@@ -185,7 +187,7 @@ Qummy appears as two rows, the two canonical configurations:
 - **`churn`** (`GET /` with `Connection: close`, `-c64`) is real
   connection-per-request churn for the first time. The morning files'
   churn rows were keep-alive hello at `-c64`, which is why they read
-  80-100k. Every server now lands in a narrow 12-16k band bounded by the
+  54-103k. Every server now lands in a narrow 12-16k band bounded by the
   host's connection-setup path (ephemeral-port recycling on loopback),
   not by server internals: inline 15.7k, go 15.3k, axum 15.1k, zig
   14.7k, node 13.4k, dispatched 12.2k. Read churn rows as a host ceiling
@@ -193,10 +195,11 @@ Qummy appears as two rows, the two canonical configurations:
 
 Reading the two qummy rows against each other: inline buys 15-35% over
 dispatched depending on the scenario (least on `json`, most on `echo`),
-leads every scenario, and holds p99 under 2.6 ms throughout. The
+leads every scenario, and holds p99 under 2.6 ms on every keep-alive
+scenario. The
 dispatch handoff, not the reactor, is what the 4 KiB body stresses. Peak RSS now separates the configurations as much as the
 runtimes: real bodies in flight push dispatched to 64.6 MB on echo (the
-100-worker pool each holding a 4 KiB request), while inline stays at
+80-worker pool each holding a 4 KiB request), while inline stays at
 15.6 MB; axum (3.4-8.4 MB) and zig (3.0-5.4 MB) remain the memory
 leaders, node the outlier at 68-106 MB.
 
@@ -217,11 +220,11 @@ macOS. These numbers are explicitly **not comparable** to the Linux
 container table below: different kernel, different toolchain versions,
 different `wrk` flags.
 
-The four morning files
+The five morning files
 (`bench/results/api-5655eea946477ca5d46fc861523798e045ac1692-20261203.md`,
 `bench/results/api-c7782fefa1f2b9b80f603d142dacc21f82956fa5-20261203.md`,
 `bench/results/api-936c6ed3660a56d026a23e42e1df670b6d1b70f8-20261203.md`
-and the Linux `api-9e20959…` file) are **historical**: their non-hello
+and the Linux `api-9e20959…` and `api-b64e72f1…` files) are **historical**: their non-hello
 rows measured the wrong workload (see the validity note above). Their
 hello rows and within-row server comparisons stand, including the
 cross-sitting variance lesson (go's hello median moved 93.4k → 77.9k on
@@ -283,8 +286,8 @@ this VM).
 | fastify | mix | 55,220 | 55,121 | 56,122 | 2.20 ms | 13.52 ms | 100.5 MB |
 | fastify | churn | 17,943 | 17,732 | 17,946 | 2.27 ms | 17.92 ms | 120.2 MB |
 
-Qummy inline leads every scenario on epoll (319k-482k), 5-44% above axum,
-the runner-up everywhere; the lead is smallest on body-heavy `echo`
+Qummy inline leads every scenario on epoll (115k-482k), 5-44% above axum,
+the runner-up in every keep-alive scenario; the lead is smallest on body-heavy `echo`
 (319.1k vs 302.9k) and largest on `hello`. Qummy dispatched (209k-278k on
 keep-alive scenarios) beats go in every scenario except `churn` (70.6k vs
 75.3k). On real bodies the margin is largest: echo 209.5k against go's
@@ -300,7 +303,7 @@ against 2.4.2, and `wrk` shares the VM's 4 vCPUs with every server.
 
 Peak RSS tells the same story as on macOS, amplified by epoll's higher
 request rates: real 4 KiB bodies in flight push dispatched to 62.2 MB on
-echo (the 100-worker pool each holding a request) while inline stays at
+echo (the 40-worker pool each holding a request) while inline stays at
 9.1 MB; axum peaks at 9.4 MB, zig at 13.4 MB, go at 15.2 MB, and node and
 fastify at 88-120 MB.
 

@@ -71,7 +71,7 @@ dotfile escape out of the configured root is a vulnerability on every
 supported target, on every one of those paths.
 
 Evidence level for the BSD claim: the containment code is compile-gated for
-FreeBSD via `nim check` (the `bsd-check` workflow, landing in parallel), but
+FreeBSD via `nim check` (the `bsd-check` workflow), but
 no CI job runs on a BSD, so the walk has never executed on one. A runtime BSD
 runner is an open item.
 

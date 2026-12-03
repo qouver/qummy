@@ -34,7 +34,8 @@ All true before the tag exists:
 - The API reference on `gh-pages` has been rebuilt from the commit being
   tagged, one commit for the rebuild, pushed before the tag. The commit
   message is `docs: rebuild API reference for <version>`; `release.yml`
-  greps for exactly that string and refuses the tag without it.
+  greps the 20 most recent `gh-pages` commit subjects for
+  `rebuild API reference for <version>` and refuses the tag without it.
 
 ## Dependencies and advisories
 
