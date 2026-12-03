@@ -18,7 +18,9 @@
 # base image.
 set -eu
 
-IMAGE=${BENCH_IMAGE:-nimlang/nim:2.4.2}
+# nimlang/nim publishes 2.4.0 as the newest 2.4.x image (there is no 2.4.2
+# tag); the exact compiler version lands in the result file header.
+IMAGE=${BENCH_IMAGE:-nimlang/nim:2.4}
 SUITE=${BENCH_SUITE:-hello}
 # shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
