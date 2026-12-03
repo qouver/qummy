@@ -38,7 +38,7 @@ asked not to.
 ## Supported versions
 
 Only the latest minor release gets security fixes: at the time of writing,
-`0.10.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
+`0.11.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
 and earlier are not maintained by us, and upstream is unmaintained.
 
 Last reviewed: 2026-12-02.
@@ -51,7 +51,7 @@ nimble install qummy@0.11.2
 
 ## Scope
 
-In scope: `src/qummy.nim` and every module under `src/qummy/*.nim` — including
+In scope: `src/qummy.nim` and every module under `src/qummy/*.nim`, including
 the server runtime, listener, reactor, worker pool, HTTP/WebSocket connection
 and response I/O (`reactor.nim`, `listener.nim`, `workers.nim`, `http_conn.nim`,
 `ws_conn.nim`, `response_io.nim`, `server_types.nim`, `internal.nim`,
@@ -71,7 +71,7 @@ dotfile escape out of the configured root is a vulnerability on every
 supported target, on every one of those paths.
 
 Evidence level for the BSD claim: the containment code is compile-gated for
-FreeBSD via `nim check` (the `bsd-check` workflow, landing in parallel), but
+FreeBSD via `nim check` (the `bsd-check` workflow), but
 no CI job runs on a BSD, so the walk has never executed on one. A runtime BSD
 runner is an open item.
 

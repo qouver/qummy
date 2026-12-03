@@ -551,7 +551,6 @@ proc respond*(
   encodedResponse.isWebSocketUpgrade = isWsUpgrade
 
   if statusCode < 100 or statusCode >= 200:
-    # Mark that this request has received a non-informational (non-1xx) response
     request.responseStatus = statusCode
     request.responseState = rsResponded
     request.server.countStatusClass(statusCode)
@@ -798,8 +797,6 @@ proc upgradeToWebSocket*(
   let websocketVersion = request.headers["Sec-WebSocket-Version"]
   if websocketVersion != "13":
     raise newException(WebSocketVersionError, "Unsupported Sec-WebSocket-Version: " & websocketVersion)
-
-  # Looks good to upgrade
 
   result = WebSocket(
     server: request.server,

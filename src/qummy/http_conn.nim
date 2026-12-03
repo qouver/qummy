@@ -11,7 +11,7 @@ proc popRequest*(
   clientSocket: SocketHandle,
   dataEntry: DataEntry
 ): Request {.inline, raises: [], gcsafe.} =
-  ## Pops the completed HttpRequest from the socket and resets the parse state.
+  ## Materializes the completed request and resets the parse state.
   result = reactor.acquireRequest()
   result.server = reactor.server
   result.clientSocket = clientSocket
@@ -56,23 +56,21 @@ proc parseRequests*(
     # second TCP segment never races Response 1 or interleaves mid-stream.
     return prWaitForData
 
-  # Have we completed parsing the headers?
   if not dataEntry.requestState.headersParsed:
-    # Not done with headers yet, look for the end of the headers
     let headersEnd = findHeaderEnd(
       dataEntry.recvBuf,
       min(dataEntry.bytesReceived, server.maxHeadersLen) - 1 # Inclusive
     )
-    if headersEnd < 0: # Headers end not found
+    if headersEnd < 0:
       if dataEntry.bytesReceived > server.maxHeadersLen:
         server.log(DebugLevel, "Dropped connection, headers too long")
-        return prClose # Headers too long or malformed, close the connection
-      return prWaitForData # Try again after receiving more bytes
+        return prClose
+      return prWaitForData
 
     if headersEnd == 0:
       return prClose # Empty request line, close the connection
 
-    # We have the headers, now to parse them (avoiding excess allocations)
+    # Parse the header lines in place, avoiding excess allocations.
 
     var lineNum, lineStart: int
     while lineStart < headersEnd:
@@ -108,14 +106,14 @@ proc parseRequests*(
           dataEntry.recvBuf[lineStart + lineLen - 1] in whitespace:
           dec lineLen
 
-      if lineNum == 0: # This is the request line
+      if lineNum == 0:
         let space1 = dataEntry.recvBuf.find(
           ' ',
           lineStart,
           lineStart + lineLen - 1
         )
         if space1 <= lineStart:
-          return prClose # Invalid request line, close the connection
+          return prClose
         # RFC 9110 9.1: method = token = 1*tchar.
         for i in lineStart ..< space1:
           if dataEntry.recvBuf[i] notin tchar:
@@ -131,7 +129,7 @@ proc parseRequests*(
             space1 + 1 + remainingLen - 1
           )
         if space2 == -1:
-          return prClose # Invalid request line, close the connection
+          return prClose
         if space2 <= space1 + 1:
           server.log(DebugLevel, "Dropped connection, empty request target")
           discard reactor.rejectHttp(clientSocket, dataEntry, 400)
@@ -167,16 +165,16 @@ proc parseRequests*(
               "Dropped connection, invalid request URI: " &
               dataEntry.requestState.uri
             )
-            return prClose # Invalid request URI, close the connection
+            return prClose
         if dataEntry.recvBuf.find(
           ' ',
           space2 + 1,
           lineStart + lineLen - 1
         ) != -1:
-          return prClose # Invalid request line, close the connection
+          return prClose
         let httpVersionLen = lineLen - (space2 + 1 - lineStart)
         if httpVersionLen != 8:
-          return prClose # Invalid request line, close the connection
+          return prClose
         {.gcsafe.}:
           if equalMem(
             dataEntry.recvBuf[space2 + 1].addr,
@@ -191,8 +189,8 @@ proc parseRequests*(
           ):
             dataEntry.requestState.httpVersion = Http10
           else:
-            return prClose # Unsupported HTTP version, close the connection
-      else: # This is a header
+            return prClose
+      else:
         let splitAt = dataEntry.recvBuf.find(
           ':',
           lineStart,
@@ -273,8 +271,7 @@ proc parseRequests*(
         hostValue = v
       elif cmpIgnoreCase(k, "Content-Length") == 0:
         if foundContentLength:
-          # This is a second Content-Length header, not valid
-          return prClose # Close the connection
+          return prClose
         foundContentLength = true
         # RFC 9110 8.6: Content-Length is 1*DIGIT (non-negative, leading zeros legal).
         if v.len == 0 or v[0] == '-':
@@ -290,7 +287,7 @@ proc parseRequests*(
         except ValueError:
           # strictParseInt raises ValueError only; a Defect here is our bug and
           # must surface rather than be answered with a closed connection.
-          return prClose # Parsing Content-Length failed, close the connection
+          return prClose
       elif cmpIgnoreCase(k, "Transfer-Encoding") == 0:
         if dataEntry.requestState.httpVersion == Http10:
           # RFC 9112 6.1: HTTP/1.0 does not define Transfer-Encoding.
@@ -301,8 +298,7 @@ proc parseRequests*(
           discard reactor.rejectHttp(clientSocket, dataEntry, 400)
           return prRejected
         if foundTransferEncoding:
-          # This is a second Transfer-Encoding header, not valid
-          return prClose # Close the connection
+          return prClose
         foundTransferEncoding = true
         if not transferEncodingIsChunkedOnly(v):
           # RFC 9112 6.1: reading a coding we do not decode as identity framing
@@ -325,8 +321,7 @@ proc parseRequests*(
           unknownExpect = true
 
     if foundContentLength and foundTransferEncoding:
-      # Found both Transfer-Encoding and Content-Length headers
-      return prClose # Close the connection
+      return prClose
 
     if hostCount > 1 or
       (dataEntry.requestState.httpVersion == Http11 and hostCount == 0):
@@ -345,7 +340,7 @@ proc parseRequests*(
       return prRejected
 
     if dataEntry.requestState.contentLength < 0:
-      return prClose # Invalid Content-Length, close the connection
+      return prClose
 
     if unknownExpect:
       server.log(DebugLevel, "Rejected connection, unsupported Expect header")
@@ -394,14 +389,10 @@ proc parseRequests*(
       cont.buffer1 = "HTTP/1.1 100 Continue\r\n\r\n"
       reactor.enqueueResponse(move cont)
 
-    # Mark that headers have been parsed, must end this block
     dataEntry.requestState.headersParsed = true
     dataEntry.phaseStartedAt = reactor.loopNow()
 
-  # Headers have been parsed, now for the body
-
-  if dataEntry.requestState.chunked: # Chunked request
-    # Process as many chunks as we have
+  if dataEntry.requestState.chunked:
     while true:
       if dataEntry.requestState.inTrailer:
         # The trailer-section after the last-chunk is zero or more field lines
@@ -412,9 +403,9 @@ proc parseRequests*(
           server.maxHeadersLen - dataEntry.requestState.trailerBytes
         if remainingBudget < 2:
           server.log(DebugLevel, "Dropped connection, trailer too long")
-          return prClose # Trailer-section too long, close the connection
+          return prClose
         if dataEntry.bytesReceived < 2:
-          return prWaitForData # Need to receive more bytes
+          return prWaitForData
         let trailerLineEnd = findCrLf(
           dataEntry.recvBuf,
           0,
@@ -423,8 +414,8 @@ proc parseRequests*(
         if trailerLineEnd < 0:
           if dataEntry.bytesReceived >= remainingBudget:
             server.log(DebugLevel, "Dropped connection, trailer too long")
-            return prClose # Trailer-section too long, close the connection
-          return prWaitForData # Try again after receiving more bytes
+            return prClose
+          return prWaitForData
 
         if trailerLineEnd > 0:
           let colon = dataEntry.recvBuf.find(':', 0, trailerLineEnd - 1)
@@ -442,7 +433,7 @@ proc parseRequests*(
                 DebugLevel,
                 "Dropped connection, control character in trailer"
               )
-              return prClose # Control character or bare CR/LF in trailer line
+              return prClose
 
         let
           consumed = trailerLineEnd + 2
@@ -456,13 +447,13 @@ proc parseRequests*(
         dataEntry.bytesReceived = bytesRemaining
         dataEntry.requestState.trailerBytes += consumed
 
-        if trailerLineEnd == 0: # Empty line, the request is complete
+        if trailerLineEnd == 0:
           parsedRequest = reactor.popRequest(clientSocket, dataEntry)
           return prDispatched
         continue
 
       if dataEntry.bytesReceived < 3:
-        return prWaitForData # Need to receive more bytes
+        return prWaitForData
 
       # Look for the end of the chunk-size line. A chunk extension may follow
       # the size, separated by ';', and is skipped (RFC 9112 7.1.1)
@@ -471,13 +462,12 @@ proc parseRequests*(
         0,
         min(dataEntry.bytesReceived - 1, server.maxHeadersLen)
       )
-      if chunkLenEnd < 0: # Chunk length end not found
+      if chunkLenEnd < 0:
         if dataEntry.bytesReceived > server.maxHeadersLen:
           server.log(DebugLevel, "Dropped connection, chunk size line too long")
-          return prClose # We should have found it, close the connection
-        return prWaitForData # Try again after receiving more bytes
+          return prClose
+        return prWaitForData
 
-      # After we know we've seen the end of the chunk length, parse it
       let semiIdx = dataEntry.recvBuf.find(';', 0, chunkLenEnd - 1)
       var sizeEnd: int
       if semiIdx >= 0:
@@ -509,7 +499,7 @@ proc parseRequests*(
           strictParseHex(dataEntry.recvBuf.toOpenArray(sizeStart, sizeEnd - 1))
       except ValueError:
         # strictParseHex raises ValueError only; see the Content-Length case.
-        return prClose # Parsing chunk length failed, close the connection
+        return prClose
 
       if dataEntry.requestState.contentLength > server.maxBodyLen or
         chunkLen > server.maxBodyLen - dataEntry.requestState.contentLength:
@@ -533,16 +523,15 @@ proc parseRequests*(
 
       if dataEntry.bytesReceived - chunkStart < 2 or
         chunkLen > dataEntry.bytesReceived - chunkStart - 2:
-        return prWaitForData # Need to receive more bytes
+        return prWaitForData
 
       # RFC 9112 7.1: every chunk-data is terminated by CRLF. Skipping that
       # check lets a malformed delimiter desynchronise framing with a front-end.
       if dataEntry.recvBuf[chunkStart + chunkLen] != '\r' or
         dataEntry.recvBuf[chunkStart + chunkLen + 1] != '\n':
         server.log(DebugLevel, "Dropped connection, missing CRLF after chunk")
-        return prClose # Invalid chunk termination, close the connection
+        return prClose
 
-      # Make room in the body buffer for this chunk
       let newContentLength = dataEntry.requestState.contentLength + chunkLen
       if dataEntry.requestState.body.len < newContentLength:
         let newLen = max(dataEntry.requestState.body.len * 2, newContentLength)
@@ -555,7 +544,6 @@ proc parseRequests*(
       )
       dataEntry.requestState.contentLength += chunkLen
 
-      # Remove this chunk from the receive buffer
       let
         nextChunkStart = chunkLenEnd + 2 + chunkLen + 2
         bytesRemaining = dataEntry.bytesReceived - nextChunkStart
@@ -573,11 +561,8 @@ proc parseRequests*(
       return prRejected
 
     if dataEntry.bytesReceived < dataEntry.requestState.contentLength:
-      return prWaitForData # Need to receive more bytes
+      return prWaitForData
 
-    # We have the entire request body
-
-    # If this request has a body
     if dataEntry.requestState.contentLength > 0:
       # If the receive buffer only has the body in it, just move it and leave
       # recvBuf empty until the next Read acquires one from the pool
@@ -585,14 +570,12 @@ proc parseRequests*(
         dataEntry.requestState.body = move dataEntry.recvBuf
         dataEntry.bytesReceived = 0
       else:
-        # Copy the body out of the buffer
         dataEntry.requestState.body.setLen(dataEntry.requestState.contentLength)
         copyMem(
           dataEntry.requestState.body[0].addr,
           dataEntry.recvBuf[0].addr,
           dataEntry.requestState.contentLength
         )
-        # Remove this request from the receive buffer
         let bytesRemaining =
           dataEntry.bytesReceived - dataEntry.requestState.contentLength
         moveMem( # overlap-shift-guard

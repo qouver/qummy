@@ -2,8 +2,9 @@
 
 Every table produced by `bench/run.sh` and `bench/run_api.sh` is saved under
 `bench/results/` (`<commit>.md` and `api-<commit>-<date>.md` respectively)
-alongside the commit, machine, toolchain, `wrk` command, CPU usage, socket
-errors, and raw output. Quote numbers with the file they came from:
+alongside the commit, machine, toolchain, `wrk` command, socket errors,
+and raw output (`bench/run.sh` files also carry per-run CPU usage). Quote
+numbers with the file they came from:
 
 ```sh
 ls -t bench/results | head -1
@@ -25,7 +26,7 @@ WRK_ARGS="-t10 -c100 -d30s --latency" WRK_RUNS=5 PORT=9090 QUMMY_WORKERS=16 ./be
 
 Each server in `bench/servers/` is built once per workload (`plain` and
 `-d:sleep10`), driven for `WRK_RUNS` passes (default 3), and reported as median
-req/s (with min–max range), median `p50`/`p99` latency, and peak RSS.
+req/s (with min-max range), median `p50`/`p99` latency, and peak RSS.
 
 For a Linux table from a machine that does not run Linux, or that lacks the
 optional toolchains:
@@ -62,7 +63,7 @@ no row pins cores; `wrk` shares the machine with the server.
 
 | Server | Runtime | Concurrency model | Keep-alive | TLS | Logging | Cores pinned |
 | --- | --- | --- | :---: | :---: | --- | :---: |
-| qummy | Nim 2.4.2 (all committed files) | IO reactor threads (`ioThreads`) + worker pool (`QUMMY_WORKERS`); the API-mix table also carries an inline row (handlers on the reactors) | ✓ | — | — | — |
+| qummy | Nim 2.4.2 (2.2.14 in the committed Linux container files) | IO reactor threads (`ioThreads`) + worker pool (`QUMMY_WORKERS`); the API-mix table also carries an inline row (handlers on the reactors) | ✓ | — | — | — |
 | go | Go stdlib `net/http` (1.22.2 in the Linux table below; not recorded in result files) | goroutines, `GOMAXPROCS` = all cores (4 in the Linux table) | ✓ | — | — | — |
 | node | Node stdlib `http` (version not recorded) | single-threaded event loop | ✓ | — | — | — |
 | fastify | Node + Fastify (version not recorded) | single-threaded event loop | ✓ | — | off (`logger: false`) | — |
@@ -84,7 +85,7 @@ no row pins cores; `wrk` shares the machine with the server.
   older result files carry from the script's boilerplate is stale (the script
   has since been corrected).
 - **Compare on equal footing:** only compare rows from the same hardware, Nim
-  version, and `wrk` flags. A min–max spread wider than the gap between two
+  version, and `wrk` flags. A min-max spread wider than the gap between two
   servers means the difference is noise.
 - **Alternating A/B for code changes:** there is no fixed req/s target across
   sittings. Gate hot-path changes with three alternating runs against a baseline
@@ -96,9 +97,10 @@ no row pins cores; `wrk` shares the machine with the server.
 
 ## API-mix suite (macOS)
 
-> **Validity note (2026-12-03):** the four `api-*.md` files committed on the
-> morning of this date (`5655eea`, `c7782fef`, `936c6ed`, `9e20959`) were
-> produced with a harness bug — wrk 4.x hands script arguments to
+> **Validity note (2026-12-03):** the five `api-*.md` files committed on the
+> morning of this date (`5655eea`, `c7782fef`, `936c6ed`, `9e20959`,
+> `b64e72f1`) were
+> produced with a harness bug: wrk 4.x hands script arguments to
 > `init(args)`, not a global `arg`, so the scenario selector in
 > `bench/api_mix.lua` silently fell back to `hello` for every row. Their
 > non-hello rows are invalid (every row measures the hello workload at the
@@ -123,11 +125,11 @@ resolves from `bench/servers/` on that machine.
 
 Qummy appears as two rows, the two canonical configurations:
 
-- **`qummy (dispatched)`** — worker-pool handlers, blocking-safe. This run
+- **`qummy (dispatched)`**: worker-pool handlers, blocking-safe. This run
   used `ioThreads = 4` (the `BENCH_QUMMY_IO=4` in the file's command row);
   the default at the time of the run was one reactor per core.
-- **`qummy (inline)`** — `inlineHandler = true` with `ioThreads = 4`:
-  handlers run on the reactor threads, no dispatch handoff. Safe only for
+- **`qummy (inline)`**: `inlineHandler = true` with `ioThreads = 4`.
+  Handlers run on the reactor threads, no dispatch handoff. Safe only for
   non-blocking handlers.
 
 | Server | Scenario | Median req/s | Min | Max | p50 | p99 | Peak RSS |
@@ -150,7 +152,7 @@ Qummy appears as two rows, the two canonical configurations:
 | node | hello | 56,361 | 54,446 | 58,581 | 2.17 ms | 15.71 ms | 79.9 MB |
 | node | json | 57,215 | 57,110 | 57,594 | 2.22 ms | 4.39 ms | 89.4 MB |
 | node | echo | 50,980 | 50,284 | 51,244 | 2.49 ms | 4.99 ms | 106.3 MB |
-| node | mix | 55,510 | 51,426 | 56,482 | 2.28 ms | 4.50 ms | 91.7 MB |
+| node | mix | 55,510 | 51,426 | 56,425 | 2.28 ms | 4.50 ms | 91.7 MB |
 | node | churn | 13,405 | 12,906 | 13,843 | 2.08 ms | 29.51 ms | 68.4 MB |
 | axum | hello | 111,141 | 103,724 | 113,473 | 699 us | 9.20 ms | 8.2 MB |
 | axum | json | 103,950 | 94,914 | 106,122 | 762 us | 14.06 ms | 8.4 MB |
@@ -168,11 +170,11 @@ Qummy appears as two rows, the two canonical configurations:
   dispatched (108.2k) and zig (104.0k) sit within each other's spread;
   node trails at 56.4k.
 - **`json`** (`GET /json`, a fixed 961-byte body) keeps the same order:
-  inline 127.6k, then a four-way band — go 111.0k, dispatched 110.6k,
+  inline 127.6k, then a four-way band: go 111.0k, dispatched 110.6k,
   zig 107.1k, axum 104.0k. Dispatched's Min of 81.5k is one collapsed
   run; the other two are 110.6k/111.6k, so the median stands.
 - **`echo`** (`POST /echo` with a fixed 4 KiB body) is the first honest
-  body-heavy measurement this suite has produced — the morning files'
+  body-heavy measurement this suite has produced. The morning files'
   echo rows were hello. Every server drops against its own hello: go
   falls hardest (-47%, to 60.1k, its worst scenario), qummy dispatched
   -23% (83.7k), inline only -14% (113.2k, the row's leader). Dispatched
@@ -183,9 +185,9 @@ Qummy appears as two rows, the two canonical configurations:
   components, as it should: inline 120.6k, axum 107.9k, dispatched
   99.4k, go 93.7k, zig 92.9k, node 55.5k.
 - **`churn`** (`GET /` with `Connection: close`, `-c64`) is real
-  connection-per-request churn for the first time — the morning files'
+  connection-per-request churn for the first time. The morning files'
   churn rows were keep-alive hello at `-c64`, which is why they read
-  80-100k. Every server now lands in a narrow 12-16k band bounded by the
+  54-103k. Every server now lands in a narrow 12-16k band bounded by the
   host's connection-setup path (ephemeral-port recycling on loopback),
   not by server internals: inline 15.7k, go 15.3k, axum 15.1k, zig
   14.7k, node 13.4k, dispatched 12.2k. Read churn rows as a host ceiling
@@ -193,15 +195,16 @@ Qummy appears as two rows, the two canonical configurations:
 
 Reading the two qummy rows against each other: inline buys 15-35% over
 dispatched depending on the scenario (least on `json`, most on `echo`),
-leads every scenario, and holds p99 under 2.6 ms throughout — the
+leads every scenario, and holds p99 under 2.6 ms on every keep-alive
+scenario. The
 dispatch handoff, not the reactor, is what the 4 KiB body stresses. Peak RSS now separates the configurations as much as the
 runtimes: real bodies in flight push dispatched to 64.6 MB on echo (the
-100-worker pool each holding a 4 KiB request), while inline stays at
+80-worker pool each holding a 4 KiB request), while inline stays at
 15.6 MB; axum (3.4-8.4 MB) and zig (3.0-5.4 MB) remain the memory
 leaders, node the outlier at 68-106 MB.
 
 What the read-drain fix changed for echo cannot be read from any previous
-file — their echo rows were hello. The corrected file is the first valid
+file. Their echo rows were hello. The corrected file is the first valid
 echo measurement; the fix's own same-sitting A/B (ioThreads=1, macOS:
 +3.8% echo req/s, -6.7% echo p50, and 3 read events per 4 KiB request
 down to 1) is recorded in the changelog's Unreleased entry.
@@ -217,11 +220,11 @@ macOS. These numbers are explicitly **not comparable** to the Linux
 container table below: different kernel, different toolchain versions,
 different `wrk` flags.
 
-The four morning files —
-`bench/results/api-5655eea946477ca5d46fc861523798e045ac1692-20261203.md`,
+The five morning files
+(`bench/results/api-5655eea946477ca5d46fc861523798e045ac1692-20261203.md`,
 `bench/results/api-c7782fefa1f2b9b80f603d142dacc21f82956fa5-20261203.md`,
 `bench/results/api-936c6ed3660a56d026a23e42e1df670b6d1b70f8-20261203.md`
-and the Linux `api-9e20959…` file — are **historical**: their non-hello
+and the Linux `api-9e20959…` and `api-b64e72f1…` files) are **historical**: their non-hello
 rows measured the wrong workload (see the validity note above). Their
 hello rows and within-row server comparisons stand, including the
 cross-sitting variance lesson (go's hello median moved 93.4k → 77.9k on
@@ -235,13 +238,13 @@ same Apple M2, with `wrk` and the server sharing those 4 vCPUs, so they are
 same-file, same-run comparisons are valid. Every number below is quoted from
 `bench/results/api-18a4ee1e9f6c358491749b54d1fb0159c937c9f2-20261203.md`
 (Debian bookworm, kernel 6.8, epoll; Nim 2.2.14, Go 1.19.8, Node 18.20.4,
-Rust 1.100.1, Zig 0.17.1, wrk 4.1.0 — the container toolchains, not the
+Rust 1.100.1, Zig 0.17.1, wrk 4.1.0: the container toolchains, not the
 host's), run via `BENCH_SUITE=api BENCH_QUMMY_MODE=both BENCH_QUMMY_IO=4
 ./bench/run_linux_container.sh` after the `SCENARIO` harness fix; like the
 macOS file, its raw block shows the scenarios genuinely differ (dispatched
 echo transfers 845 MB/s against hello's 32 MB/s). As in the macOS table,
-qummy runs as two rows — `qummy (dispatched)` (worker-pool handlers,
-blocking-safe) and `qummy (inline)` (`inlineHandler = true`) — both with
+qummy runs as two rows, `qummy (dispatched)` (worker-pool handlers,
+blocking-safe) and `qummy (inline)` (`inlineHandler = true`), both with
 `ioThreads = 4`, matching the VM's 4 vCPUs (also the per-core default on
 this VM).
 
@@ -283,24 +286,24 @@ this VM).
 | fastify | mix | 55,220 | 55,121 | 56,122 | 2.20 ms | 13.52 ms | 100.5 MB |
 | fastify | churn | 17,943 | 17,732 | 17,946 | 2.27 ms | 17.92 ms | 120.2 MB |
 
-Qummy inline leads every scenario on epoll (319k-482k), 5-44% above axum,
-the runner-up everywhere; the lead is smallest on body-heavy `echo`
+Qummy inline leads every scenario on epoll (115k-482k), 5-44% above axum,
+the runner-up in every keep-alive scenario; the lead is smallest on body-heavy `echo`
 (319.1k vs 302.9k) and largest on `hello`. Qummy dispatched (209k-278k on
 keep-alive scenarios) beats go in every scenario except `churn` (70.6k vs
-75.3k) — on real bodies the margin is largest: echo 209.5k against go's
+75.3k). On real bodies the margin is largest: echo 209.5k against go's
 91.5k, because go drops -63% from its own hello while dispatched drops
 -22%. Real churn works on Linux loopback without the macOS settle
 (`tcp_tw_reuse` handles the tuple recycling): inline 115.0k, zig 99.8k,
 axum 98.0k, go 75.3k, dispatched 70.6k, with node and fastify an order of
 magnitude behind at ~18k. Zig's `hello` row is unstable (Min 69.9k, Max
-259.8k — the spread is wider than most inter-server gaps, so read that
+259.8k: the spread is wider than most inter-server gaps, so read that
 row's median with care); its other scenarios are tight. The container
 caveats stand: Go here is 1.19.8 against 1.27.4 on the host, Nim 2.2.14
 against 2.4.2, and `wrk` shares the VM's 4 vCPUs with every server.
 
 Peak RSS tells the same story as on macOS, amplified by epoll's higher
 request rates: real 4 KiB bodies in flight push dispatched to 62.2 MB on
-echo (the 100-worker pool each holding a request) while inline stays at
+echo (the 40-worker pool each holding a request) while inline stays at
 9.1 MB; axum peaks at 9.4 MB, zig at 13.4 MB, go at 15.2 MB, and node and
 fastify at 88-120 MB.
 
@@ -309,8 +312,8 @@ The morning's Linux files
 and `bench/results/api-b64e72f126d55623b4aad5b98fada13fc9b6bbf0-20261203.md`)
 are **historical**: like the macOS morning files, every scenario row in
 them measured the hello workload (see the validity note in the macOS
-section), so their non-hello rows — including the "mix at -8.7% of go"
-reading quoted from them elsewhere — do not describe the scenarios they
+section), so their non-hello rows, including the "mix at -8.7% of go"
+reading quoted from them elsewhere, do not describe the scenarios they
 name. They are kept for history; do not compare their rows with the
 corrected table above.
 
@@ -362,12 +365,12 @@ workers are ~6% faster and ~6 MB smaller; for blocking handlers, throughput
 is capped at roughly `workers / handler-latency` (32 workers × 100 req/s per
 worker = the measured 2.7k, -60%), so the same setting collapses blocking
 capacity. **The default stays `countProcessors() * 10`: it is sized for the
-blocking case, which is the case that cannot be fixed after the fact** —
-non-blocking deployments should set `workerThreads` explicitly (32 here) and
+blocking case, which is the case that cannot be fixed after the fact**.
+Non-blocking deployments should set `workerThreads` explicitly (32 here) and
 collect the ~6% and the memory. Per-cell data:
 `bench/results/paired-o7-{hello,sleep10}-w80-w{32,64}*.md` (the first
-sleep10 w64 attempt has one collapsed w80 run — a 10 s wrk run that took
-9.1 min under host load — and is superseded by the `-x` rerun).
+sleep10 w64 attempt has one collapsed w80 run, a 10 s wrk run that took
+9.1 min under host load, and is superseded by the `-x` rerun).
 
 ## Linux glibc, Alpine musl, and Allocator Findings
 
@@ -404,7 +407,7 @@ numbers as unverified.
 
 **Alpine/musl production takeaway:** avoid shipping multithreaded Alpine/musl
 binaries with `-d:useMalloc` on stock `mallocng` (lock contention caps scaling
-around ~250k req/s and pushes p99 to 12–35 ms). Leave `-d:useMalloc` off to use
+around ~250k req/s and pushes p99 to 12-35 ms). Leave `-d:useMalloc` off to use
 Nim's per-thread TLSF allocator, or preload `mimalloc2`
 (`LD_PRELOAD=libmimalloc.so.2`). Use `inlineHandler = true` only for fast,
 non-blocking handlers.

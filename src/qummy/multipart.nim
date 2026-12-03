@@ -108,7 +108,6 @@ proc formDataValue(
     return none(string)
 
   while pos < contentDisposition.len:
-    # Move past ';' and skip optional whitespace
     inc pos
     while pos < contentDisposition.len and contentDisposition[pos] in ows:
       inc pos
@@ -136,7 +135,6 @@ proc formDataValue(
     let isMatch =
       result.isNone and eqIgnoreCase(contentDisposition, keyStart, keyEnd, name)
 
-    # Move past '=' and skip optional whitespace
     inc pos
     while pos < contentDisposition.len and contentDisposition[pos] in ows:
       inc pos
@@ -253,13 +251,9 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
 
   var i: int
   while true:
-    # Decodes one entry per iteration
-
-    # Ensure we have room for a boundary line
     if i + realBoundary.len + 2 > request.body.len:
       raiseInvalidBody("no room for boundary line")
 
-    # Each entry must start with a boundary
     if not equalMem(
       request.body[i].addr,
       realBoundary.cstring,
@@ -269,22 +263,16 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
 
     i += realBoundary.len
 
-    # Is this the multipart end marker?
     if request.body[i] == '-' and request.body[i + 1] == '-':
       i += 2
-      # We should be at the end of the request body
       if i == request.body.len:
         break
       # If we are not, allow \r\n at the end of the request body
       if request.body.len == i + 2:
         if request.body[i] == '\r' and request.body[i + 1] == '\n':
           break
-      # Something is wrong
       raiseInvalidBody("error with multipart body end marker")
 
-    # This is a multipart entry
-
-    # Ensure the boundary line ends with \r\n
     if request.body[i] != '\r' or request.body[i + 1] != '\n':
       raiseInvalidBody("boundary line does not end with \\r\\n")
 
@@ -317,7 +305,6 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
           raiseInvalidBody("header line does not end with \\r\\n")
 
         if lineEnd == i:
-          # No more headers
           i += 2
           break
 
@@ -337,8 +324,6 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
         entry.headers.addPartHeader(request.body[i ..< lineEnd])
 
         i = lineEnd + 2
-
-    # Entry data here
 
     let nextBoundary =
       if i < request.body.len:

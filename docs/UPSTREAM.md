@@ -16,14 +16,14 @@ against, reason given), `superseded` (answered differently), `out of scope`.
 | Upstream | Title | Decision | Reason |
 | --- | --- | --- | --- |
 | issue #150 | WebSocket compression support | declined | No `Sec-WebSocket-Extensions` handling in `src/`; per-connection compression state is complexity and attack surface the fork does not want. The only open upstream WebSocket-compression request, with zero reactions as of 2026-12-02, so this is not a measured demand. Revisit if demand appears. |
-| PR #149 | Multi address binding | declined | One address per server by design (`qummy.nim:190-193`); run one server per address. "By design" is inferred from the code, not from a recorded upstream discussion. |
-| PR #146 | Streaming operation on the websocket design | superseded | Not taken as proposed. Incremental responses exist as chunked streaming and SSE (`startStream`, `writeChunk`, `finish`, `sendEvent`). |
-| issue #139 | IPv6 support / multiple addresses | implemented in part | IPv6 and dual-stack: `serve(Port(8080), "::")`, `tests/test_ipv6.nim`. Multiple addresses per server: declined, same reason as #149. |
-| PR #130 | Multi routing support | superseded | Answered differently: `router.mount(prefix, subRouter)` composes sub-routers (0.10.0, `tests/test_router_middleware.nim`). |
-| issue #128 | Listen on unix domain socket | implemented | `server.serveUnix` shipped in 0.9.0; `tests/test_unix_socket.nim`. |
-| issue #118 | Custom management of "Invalid request URI" | declined | The server closes the connection on an invalid URI by design (`http_conn.nim:170`, `return prClose`). "By design" is inferred from the code, not from a recorded upstream discussion. |
+| PR #149 | Multi address binding | declined | One address per server by design (`qummy.nim:194-198`); run one server per address. "By design" is inferred from the code, not from a recorded upstream discussion. |
+| PR #146 | Implement streaming operation based on websocket design | superseded | Not taken as proposed. Incremental responses exist as chunked streaming and SSE (`startStream`, `writeChunk`, `finish`, `sendEvent`). |
+| issue #139 | IPv6 Support / Multiple Addresses | implemented in part | IPv6 and dual-stack: `serve(Port(8080), "::")`, `tests/test_ipv6.nim`. Multiple addresses per server: declined, same reason as #149. |
+| PR #130 | Add multi routing support. | superseded | Answered differently: `router.mount(prefix, subRouter)` composes sub-routers (0.10.0, `tests/test_router_middleware.nim`). |
+| issue #128 | Is it possible to listen on unix domain socket? | implemented | `server.serveUnix` shipped in 0.9.0; `tests/test_unix_socket.nim`. |
+| issue #118 | Allow for custom management of "Invalid request URI" | declined | The server closes the connection on an invalid URI by design (`http_conn.nim:168`, `return prClose`). "By design" is inferred from the code, not from a recorded upstream discussion. |
 | issue #113 | Improve support for static files | implemented | `static_files.nim`: `respondFile` (sendfile, ETag/304, Range), `staticDirHandler` with descriptor-based containment and precompressed sidecars. |
-| issue #103 | "Simple server like five-server-vscode" | out of scope | A development-tool server is not a library feature; no answer planned. |
+| issue #103 | [question] Simple server like `five-server-vscode` | out of scope | A development-tool server is not a library feature; no answer planned. |
 
 Timing note: #146 (2026-05-19), #149 (2026-07-22) and #150 (2026-08-01) were
 opened after the fork point on a repository whose HEAD never moved. They are

@@ -542,8 +542,8 @@ proc `$`*(websocket: WebSocket): string =
   "WebSocket " & $cast[uint](hash(websocket))
 
 proc responded*(request: Request): bool {.inline, raises: [], gcsafe.} =
-  ## Check if this request has been responded.
-  ## Informational responses (1xx status codes) do not mark a request responded.
+  ## True once this request has been responded to. Informational responses
+  ## (1xx status codes) do not mark a request responded.
   request.responseState in {rsStreaming, rsResponded}
 
 proc allowedMethods*(request: Request): string {.inline, raises: [], gcsafe.} =
