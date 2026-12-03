@@ -140,8 +140,9 @@
 
 </ul>
 <ul class="simple nested-toc-section">serverConfig
-  <li><a class="reference" href="#serverConfig%2Cint%2Cint%2Cint%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cseq%5Bstring%5D%2Cint%2Cint" title="serverConfig(workerThreads = max(countProcessors() * 10, 1); ioThreads = 1;
-             inlineHandler = false; tcpNoDelay = true; maxHeadersLen = 8 * 1024;
+  <li><a class="reference" href="#serverConfig%2Cint%2Cint%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cseq%5Bstring%5D%2Cint%2Cint" title="serverConfig(workerThreads = max(countProcessors() * 10, 1);
+             ioThreads = max(countProcessors(), 1); inlineHandler = false;
+             tcpNoDelay = true; maxHeadersLen = 8 * 1024;
              maxBodyLen = 1024 * 1024; maxMessageLen = 64 * 1024;
              maxConnections = 4096; maxQueuedTasks = 4096;
              maxQueuedBytes = 4096 * 1024;
@@ -151,8 +152,9 @@
              writeTimeout = 30.0; websocketIdleTimeout = 0.0;
              shutdownDrainTimeout = 10.0; fileTransferTimeout = 300.0;
              trustedProxies: seq[string] = @[]; maxConnectionsPerPeer = 0;
-             overloadRetryAfter = 1): ServerConfig">serverConfig(workerThreads = max(countProcessors() * 10, 1); ioThreads = 1;
-             inlineHandler = false; tcpNoDelay = true; maxHeadersLen = 8 * 1024;
+             overloadRetryAfter = 1): ServerConfig">serverConfig(workerThreads = max(countProcessors() * 10, 1);
+             ioThreads = max(countProcessors(), 1); inlineHandler = false;
+             tcpNoDelay = true; maxHeadersLen = 8 * 1024;
              maxBodyLen = 1024 * 1024; maxMessageLen = 64 * 1024;
              maxConnections = 4096; maxQueuedTasks = 4096;
              maxQueuedBytes = 4096 * 1024;
@@ -424,12 +426,13 @@
 
 </div>
 <div id="serverConfig-procs-all">
-  <div id="serverConfig,int,int,int,float,float,float,float,float,float,float,seq[string],int,int">
-  <dt><pre><span class="Keyword">proc</span> <a href="#serverConfig%2Cint%2Cint%2Cint%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cseq%5Bstring%5D%2Cint%2Cint"><span class="Identifier">serverConfig</span></a><span class="Other">(</span><span class="Identifier">workerThreads</span> <span class="Other">=</span> <span class="Identifier">max</span><span class="Other">(</span><span class="Identifier">countProcessors</span><span class="Other">(</span><span class="Other">)</span> <span class="Operator">*</span> <span class="DecNumber">10</span><span class="Other">,</span> <span class="DecNumber">1</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">ioThreads</span> <span class="Other">=</span> <span class="DecNumber">1</span><span class="Other">;</span>
-                  <span class="Identifier">inlineHandler</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">;</span> <span class="Identifier">tcpNoDelay</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">;</span>
-                  <span class="Identifier">maxHeadersLen</span> <span class="Other">=</span> <span class="DecNumber">8</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span> <span class="Identifier">maxBodyLen</span> <span class="Other">=</span> <span class="DecNumber">1024</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span>
-                  <span class="Identifier">maxMessageLen</span> <span class="Other">=</span> <span class="DecNumber">64</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span> <span class="Identifier">maxConnections</span> <span class="Other">=</span> <span class="DecNumber">4096</span><span class="Other">;</span>
-                  <span class="Identifier">maxQueuedTasks</span> <span class="Other">=</span> <span class="DecNumber">4096</span><span class="Other">;</span> <span class="Identifier">maxQueuedBytes</span> <span class="Other">=</span> <span class="DecNumber">4096</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span>
+  <div id="serverConfig,int,int,float,float,float,float,float,float,float,seq[string],int,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#serverConfig%2Cint%2Cint%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cfloat%2Cseq%5Bstring%5D%2Cint%2Cint"><span class="Identifier">serverConfig</span></a><span class="Other">(</span><span class="Identifier">workerThreads</span> <span class="Other">=</span> <span class="Identifier">max</span><span class="Other">(</span><span class="Identifier">countProcessors</span><span class="Other">(</span><span class="Other">)</span> <span class="Operator">*</span> <span class="DecNumber">10</span><span class="Other">,</span> <span class="DecNumber">1</span><span class="Other">)</span><span class="Other">;</span>
+                  <span class="Identifier">ioThreads</span> <span class="Other">=</span> <span class="Identifier">max</span><span class="Other">(</span><span class="Identifier">countProcessors</span><span class="Other">(</span><span class="Other">)</span><span class="Other">,</span> <span class="DecNumber">1</span><span class="Other">)</span><span class="Other">;</span> <span class="Identifier">inlineHandler</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">;</span>
+                  <span class="Identifier">tcpNoDelay</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">;</span> <span class="Identifier">maxHeadersLen</span> <span class="Other">=</span> <span class="DecNumber">8</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span>
+                  <span class="Identifier">maxBodyLen</span> <span class="Other">=</span> <span class="DecNumber">1024</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span> <span class="Identifier">maxMessageLen</span> <span class="Other">=</span> <span class="DecNumber">64</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span>
+                  <span class="Identifier">maxConnections</span> <span class="Other">=</span> <span class="DecNumber">4096</span><span class="Other">;</span> <span class="Identifier">maxQueuedTasks</span> <span class="Other">=</span> <span class="DecNumber">4096</span><span class="Other">;</span>
+                  <span class="Identifier">maxQueuedBytes</span> <span class="Other">=</span> <span class="DecNumber">4096</span> <span class="Operator">*</span> <span class="DecNumber">1024</span><span class="Other">;</span>
                   <span class="Identifier">maxQueuedEventBytes</span> <span class="Other">=</span> <span class="Identifier">defaultMaxQueuedEventBytes</span><span class="Other">;</span>
                   <span class="Identifier">maxAwaitingDispatch</span> <span class="Other">=</span> <span class="Identifier">defaultMaxAwaitingDispatch</span><span class="Other">;</span>
                   <span class="Identifier">headerTimeout</span> <span class="Other">=</span> <span class="FloatNumber">10.0</span><span class="Other">;</span> <span class="Identifier">bodyTimeout</span> <span class="Other">=</span> <span class="FloatNumber">60.0</span><span class="Other">;</span> <span class="Identifier">idleTimeout</span> <span class="Other">=</span> <span class="FloatNumber">10.0</span><span class="Other">;</span>
@@ -535,7 +538,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-02 15:47:38 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-03 07:30:54 UTC</small>
       </div>
     </div>
   </div>
