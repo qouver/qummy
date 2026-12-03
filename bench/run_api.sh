@@ -10,7 +10,9 @@
 # Tune with WRK_RUNS, PORT and QUMMY_WORKERS. Results describe one machine at
 # one moment over loopback. Do not compare them with measurements from other
 # hardware, and do not compare them with the Linux container table: different
-# kernel, different numbers.
+# kernel, different numbers. BENCH_VIRT_NOTE, when set (bench/
+# run_linux_container.sh sets it), is recorded as a `virtualization` row in
+# the machine table so container numbers cannot be mistaken for bare metal.
 set -eu
 
 WRK_RUNS=${WRK_RUNS:-3}
@@ -411,6 +413,7 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
   echo "| uname | $(uname -srm) |"
   echo "| cpu | $cpu |"
   echo "| cpus | $nproc |"
+  [ -z "${BENCH_VIRT_NOTE:-}" ] || echo "| virtualization | $BENCH_VIRT_NOTE |"
   echo "| nim | $(nim -v 2>/dev/null | head -1) |"
   echo "| go | $go_version |"
   echo "| node | $node_version |"
