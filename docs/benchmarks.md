@@ -184,6 +184,63 @@ sittings with no code change, which is what cross-sitting variance looks
 like on this machine. No fastify row exists yet; install fastify where
 `bench/servers/` can resolve it and re-run `./bench/run_api.sh`.
 
+### API-mix suite (Linux container)
+
+These numbers come from a docker VM (linux/aarch64, 4 vCPU / 8 GB) on the
+same Apple M2, with `wrk` and the server sharing those 4 vCPUs, so they are
+**not comparable** to the macOS host table above or to bare-metal Linux; only
+same-file, same-run comparisons are valid. Every number below is quoted from
+`bench/results/api-b64e72f126d55623b4aad5b98fada13fc9b6bbf0-20261203.md`
+(Debian bookworm, kernel 6.8, epoll; Nim 2.2.14, Go 1.19.8, Node 18.20.4,
+Rust 1.100.1, Zig 0.17.1 — the container toolchains, not the host's), run via
+`BENCH_SUITE=api ./bench/run_linux_container.sh`.
+
+| Server | Scenario | Median req/s | Min | Max | p50 | p99 | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| qummy | hello | 194,598 | 192,622 | 204,851 | 601 us | 8.75 ms | 10.7 MB |
+| qummy | json | 204,023 | 201,203 | 204,419 | 587 us | 4.26 ms | 10.8 MB |
+| qummy | echo | 205,511 | 204,564 | 205,979 | 581 us | 4.39 ms | 10.7 MB |
+| qummy | mix | 206,432 | 205,609 | 206,457 | 581 us | 3.49 ms | 10.7 MB |
+| qummy | churn | 195,740 | 194,349 | 205,726 | 290 us | 8.98 ms | 10.2 MB |
+| go | hello | 239,134 | 237,061 | 241,413 | 430 us | 6.26 ms | 13.7 MB |
+| go | json | 237,323 | 233,236 | 238,163 | 431 us | 6.23 ms | 13.8 MB |
+| go | echo | 234,623 | 233,894 | 234,944 | 432 us | 6.75 ms | 13.9 MB |
+| go | mix | 226,096 | 223,215 | 232,489 | 450 us | 7.16 ms | 13.8 MB |
+| go | churn | 221,706 | 215,952 | 227,423 | 216 us | 5.17 ms | 12.9 MB |
+| node | hello | 63,248 | 63,059 | 63,400 | 1.96 ms | 9.40 ms | 89.0 MB |
+| node | json | 62,753 | 62,374 | 63,502 | 1.98 ms | 9.01 ms | 88.1 MB |
+| node | echo | 63,920 | 63,608 | 65,922 | 1.94 ms | 9.62 ms | 87.7 MB |
+| node | mix | 64,653 | 63,757 | 65,828 | 1.89 ms | 11.28 ms | 90.0 MB |
+| node | churn | 61,637 | 60,548 | 62,914 | 0.97 ms | 13.61 ms | 85.9 MB |
+| axum | hello | 329,317 | 306,184 | 334,854 | 286 us | 4.15 ms | 8.2 MB |
+| axum | json | 314,358 | 291,041 | 323,878 | 304 us | 5.43 ms | 8.9 MB |
+| axum | echo | 303,204 | 293,832 | 309,931 | 315 us | 4.72 ms | 7.4 MB |
+| axum | mix | 283,312 | 282,597 | 293,477 | 336 us | 5.66 ms | 9.0 MB |
+| axum | churn | 259,535 | 251,246 | 259,671 | 198 us | 3.44 ms | 5.2 MB |
+| zig | hello | 249,736 | 235,940 | 295,833 | 287 us | 6.24 ms | 12.6 MB |
+| zig | json | 255,929 | 246,899 | 257,017 | 380 us | 5.34 ms | 12.6 MB |
+| zig | echo | 250,999 | 249,395 | 252,474 | 275 us | 5.34 ms | 12.6 MB |
+| zig | mix | 260,568 | 258,812 | 263,756 | 377 us | 3.91 ms | 12.6 MB |
+| zig | churn | 260,728 | 256,857 | 262,044 | 176 us | 4.97 ms | 11.3 MB |
+| fastify | hello | 65,123 | 60,271 | 66,225 | 1.87 ms | 7.07 ms | 98.1 MB |
+| fastify | json | 62,238 | 59,705 | 63,683 | 1.95 ms | 10.61 ms | 99.0 MB |
+| fastify | echo | 68,465 | 65,895 | 71,145 | 1.77 ms | 11.03 ms | 98.5 MB |
+| fastify | mix | 69,147 | 62,828 | 69,776 | 1.77 ms | 9.08 ms | 100.1 MB |
+| fastify | churn | 70,762 | 69,395 | 71,773 | 848 us | 3.13 ms | 96.7 MB |
+
+Read against the macOS file, qummy's gap to Go narrows on epoll in `echo`
+(-17.2% → -12.4%), `mix` (-15.8% → -8.7%) and `churn` (-17.3% → -11.7%), and
+widens slightly in `hello` (-15.4% → -18.6%) and `json` (-10.9% → -14.0%);
+the five-scenario average moves from -15.3% to -13.1%. That average flatters
+qummy, because the container's Go is 1.19.8 against 1.27.4 on the host (and
+Nim is 2.2.14 against 2.4.2), so the honest claim is narrower: Go still leads
+qummy in every scenario on epoll too, and the body-heavy scenarios (`echo`,
+`mix`) are where qummy runs closest — the macOS ordering is unchanged, not
+reversed. Axum leads four of the five scenarios (259k-329k req/s) with zig
+right behind (and ahead on `churn`); both are compiled servers benefiting
+from the same epoll VM, so their lead over qummy here is the same-shape gap
+as on macOS.
+
 ## Linux glibc, Alpine musl, and Allocator Findings
 
 Measured in 4-vCPU arm64 Linux containers (Linux 6.8, 4 GB RAM, `wrk -t4 -c100
