@@ -101,9 +101,12 @@ docker run --rm \
       PATH=/opt/zig:$PATH
       export PATH
     fi
+    # nimble install must run outside /work: inside the checkout it loads
+    # qummy.nimble and the solver fails on the local package instead of
+    # installing the three pins.
+    nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" >/dev/null
     cp -a /src /work
     cd /work
-    nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" >/dev/null
     # The distro node is 18, so fastify stays on 4.x (5.x wants node 20+).
     npm --prefix bench/servers install --no-audit --no-fund \
       --loglevel=error fastify@4 >/dev/null
