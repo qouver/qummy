@@ -1,0 +1,46 @@
+name: macOS retry
+
+# GitHub's hosted-macOS scheduler cancels a job that never acquires a runner
+# at a fixed ~15 minutes with zero steps executed, regardless of the job's
+# timeout-minutes (actions/runner#4833). That cancellation is capacity, not a
+# test result, so it is retried automatically here — but only that kind: a
+# cancelled run that executed any step was stopped by the concurrency group
+# or a human and stays cancelled.
+
+on:
+  workflow_run:
+    workflows: ["macOS"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: macos-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: retry zero-step cancellations
+    if: >-
+      github.event.workflow_run.conclusion == 'cancelled' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Rerun only when no step ever executed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
+            --jq '[.jobs[].steps | length] | add // 0')
+          if [ "$steps" != "0" ]; then
+            echo "run $RUN_ID executed $steps steps before cancellation; leaving it cancelled"
+            exit 0
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
+          echo "run $RUN_ID had zero executed steps (runner never acquired); rerun kicked, attempt $((ATTEMPT + 1)) of 2"
