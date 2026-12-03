@@ -241,7 +241,7 @@ measure_scenario() {
   if [ "$verify" = yes ]; then
     verify_server "$label"
   fi
-  wrk -t4 -c"$conns" -d2s -s "$LUA" \
+  SCENARIO=$scen wrk -t4 -c"$conns" -d2s -s "$LUA" \
     "http://127.0.0.1:$PORT/" -- "$scen" >"$BIN/warmup.out" 2>&1 ||
     { stop_server; die "wrk warmup failed against $label ($scen)"; }
   run=1
@@ -251,7 +251,7 @@ measure_scenario() {
     printf '%s\n' "$rss_init" > "$rss_file"
     sample_rss "$SERVER_PID" "$rss_file" "$rss_init" &
     RSS_SAMPLER_PID=$!
-    if ! wrk -t4 -c"$conns" -d10s --latency -s "$LUA" \
+    if ! SCENARIO=$scen wrk -t4 -c"$conns" -d10s --latency -s "$LUA" \
          "http://127.0.0.1:$PORT/" -- "$scen" >"$BIN/wrk.out" 2>&1; then
       stop_server
       die "wrk failed against $label ($scen)"

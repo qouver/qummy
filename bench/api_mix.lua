@@ -1,5 +1,8 @@
--- Five API-mix scenarios for bench/run_api.sh. The scenario is arg[1]
--- (`wrk ... -s api_mix.lua -- <scenario>`) or the SCENARIO env var:
+-- Five API-mix scenarios for bench/run_api.sh. The scenario is arg[1] when
+-- the wrk build provides script arguments, else the SCENARIO env var.
+-- wg/wrk 4.x never sets a global `arg` (it hands script args to an
+-- `init(args)` callback instead), so run_api.sh exports SCENARIO and the
+-- env var is the path that works everywhere:
 --
 --   hello  GET /            26-byte body, the syscall floor
 --   json   GET /json        ~1 KiB fixed JSON body, a typical API read
