@@ -4,6 +4,31 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## Unreleased
+
+Zero breaking API changes. Dispatched-mode throughput.
+
+### Changed
+
+- **Per-reactor worker lanes.** The single global task queue is now one
+  lane per reactor (`min(ioThreads, workerThreads)` lanes; a single
+  reactor keeps exactly one lane, so that path is unchanged): a reactor
+  enqueues parsed requests into its own lane's lock+condvar queue, that
+  lane's workers pop from it, and responses return to the owning reactor
+  as before, so a request's cache lines travel reactor-core → its lane's
+  worker cores and back instead of contending on one pool-wide queue. The
+  `maxQueuedTasks` bound stays global and exact — one compare-exchange
+  reserves each batch's slots on the shared `queuedTasks` counter — so the
+  503 shed path and its counters behave as before, and shutdown wakes and
+  drains every lane. Blocking-handler safety is unchanged: handlers still
+  run on worker threads, one in-flight request per connection. Paired
+  interleaved A/B vs 0.11.1 (10 s runs, dispatched, c128): Linux epoll
+  container (4 vCPU, ioThreads=4, default workers) hello +23.3% and mix
+  +21.3% pair-delta median (8 pairs each, worst pair +18.3%); macOS kqueue
+  (M2, ioThreads=8, 32 workers) hello −0.6% median; ioThreads=1 control
+  −0.1% median. Regression coverage in `tests/test_worker_lanes.nim`
+  (lane distribution across reactors, global shed bound with lanes).
+
 ## 0.11.1 - 2026-12-03
 
 Zero breaking API changes. Read-path fix and corrected benchmark data.
