@@ -20,7 +20,7 @@ proc noopLogHandler(level: LogLevel, args: varargs[string]) {.gcsafe.} =
 block:
   let cfg = defaultServerConfig()
   doAssert cfg.workerThreads == max(countProcessors() * 10, 1)
-  doAssert cfg.ioThreads == 1
+  doAssert cfg.ioThreads == max(countProcessors(), 1)
   doAssert not cfg.inlineHandler
   doAssert cfg.tcpNoDelay
   doAssert cfg.maxHeadersLen == 8 * 1024

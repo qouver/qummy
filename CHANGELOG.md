@@ -4,6 +4,18 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## Unreleased
+
+### Changed
+
+- **Default `ioThreads` is now one reactor per core** (`max(countProcessors(), 1)`,
+  previously `1`). Measured on the API-mix suite, four reactors lift the
+  default dispatched mode by 24-35% on both kqueue and epoll with no
+  regression beyond wider run-to-run spread inside a shared VM; `SO_REUSEPORT`
+  keeps the Linux accept path kernel-balanced. Set `ioThreads = 1` to restore
+  the previous single-reactor behavior. See `docs/benchmarks.md` and the
+  dual-mode result files for the numbers.
+
 ## 0.10.1 - 2026-12-02
 
 Zero breaking API changes. Audit remediation: version truth, release gates,

@@ -298,7 +298,7 @@ proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
   ## Returns the default `ServerConfig` with production bounds and deadlines.
   ServerConfig(
     workerThreads: max(countProcessors() * 10, 1),
-    ioThreads: 1,
+    ioThreads: max(countProcessors(), 1),
     inlineHandler: false,
     tcpNoDelay: true,
     maxHeadersLen: 8 * 1024,
@@ -323,7 +323,7 @@ proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
 
 proc serverConfig*(
   workerThreads = max(countProcessors() * 10, 1),
-  ioThreads = 1,
+  ioThreads = max(countProcessors(), 1),
   inlineHandler = false,
   tcpNoDelay = true,
   maxHeadersLen = 8 * 1024,
