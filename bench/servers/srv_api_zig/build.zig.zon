@@ -1,0 +1,15 @@
+.{
+    .name = .srv_api_zig,
+    .version = "0.0.0",
+    .fingerprint = 0xee6402450124da0e,
+    .dependencies = .{
+        // master @ 2026 targets Zig 0.17 (readme: "This is for Zig 0.17.0");
+        // pinned to a commit because http.zig is pre-1.0 and its build API
+        // changes per Zig release.
+        .httpz = .{
+            .url = "https://github.com/karlseguin/http.zig/archive/6270ec583174d3063171e359b3e1f9acf294af5b.tar.gz",
+            .hash = "httpz-0.0.0-PNVzrEOlCQDscfQ0MW-iVLWh6_wdIp0LRG4iKQDNwxCc",
+        },
+    },
+    .paths = .{""},
+}

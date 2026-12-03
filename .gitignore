@@ -35,3 +35,9 @@ docs/internal/
 # Bench build products: cargo writes the lock file next to the manifest on
 # every build; the target dir already lives under $BIN (see bench/run.sh).
 bench/servers/srv_axum/Cargo.lock
+bench/servers/srv_api_axum/Cargo.lock
+# zig 0.17 vendors fetched packages into the project directory on every
+# build, and a plain `zig build` without --prefix/--cache-dir (which
+# bench/run_api.sh always passes) drops these two next to the sources.
+bench/servers/srv_api_zig/zig-pkg/
+bench/servers/srv_api_zig/zig-out/
