@@ -4,9 +4,56 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.11.2 - 2026-12-03
+
+Zero breaking API changes. Dispatched-mode throughput, CI resilience, and
+measured performance guidance.
+
+### Changed
+
+- **Per-reactor worker lanes with work stealing.** The single global task
+  queue is now one lane per reactor (`min(ioThreads, workerThreads)`
+  lanes): a reactor enqueues parsed requests into its own lane's
+  lock+condvar queue, so on the common path a request's cache lines travel
+  reactor-core → its lane's worker cores and back instead of contending on
+  one pool-wide queue. Blocking capacity stays global: a worker that finds
+  its own lane empty steals from the other lanes before sleeping, and idle
+  workers re-poll on a bounded 25 ms condvar timeout, so a request never
+  waits behind another lane's busy (e.g. sleeping) workers — the
+  sleep10-class guarantee of the old global pool, restored after the first
+  lanes cut failed `tests/test_sleep.nim` on 4-core CI runners. The
+  `maxQueuedTasks` bound stays global and exact — one compare-exchange
+  reserves each batch's slots on the shared `queuedTasks` counter — so the
+  503 shed path and its counters behave as before, and shutdown wakes and
+  drains every lane. Handlers still run on worker threads, one in-flight
+  request per connection. Paired interleaved A/B vs 0.11.1 (10 s runs,
+  dispatched, c128): Linux epoll container (4 vCPU, ioThreads=4, default
+  workers) hello +13.3% and mix +16.0% pair-delta median (8 pairs each,
+  every pair positive); macOS kqueue (M2, ioThreads=8, 32 workers) hello
+  −0.6% median; ioThreads=1 control −0.1% median. Regression coverage in
+  `tests/test_worker_lanes.nim` (lane distribution across reactors, global
+  shed bound with lanes) and `tests/test_sleep.nim` (blocking capacity is
+  fungible across lanes).
+
 ## 0.11.1 - 2026-12-03
 
 Zero breaking API changes. Read-path fix and corrected benchmark data.
+
+### Added
+
+- **CI:** `macos-retry.yml` re-runs a macOS workflow run automatically when
+  the hosted scheduler cancels it with zero steps executed (runner never
+  acquired — a fixed ~15-minute platform timeout, actions/runner#4833),
+  bounded to two attempts. Cancellations that executed steps are left
+  alone.
+- **Benchmarks:** `bench/paired_ab.sh`, a paired interleaved A/B harness
+  for noisy hosts, with committed flag-ladder and worker-count studies.
+  `docs/benchmarks.md` gains "Building for performance" (the house flags
+  already win; danger/LTO/arc are within 1-2.4%) and "Worker count:
+  throughput vs memory" (w=32 is +6% and 6 MB smaller for non-blocking
+  load but -60% for blocking sleep-class load, so the
+  `countProcessors() * 10` default stays; set `workerThreads` per workload
+  class).
 
 ### Fixed
 

@@ -10,6 +10,11 @@ randomize()
 
 const iterations = 1000
 
+proc popLaneTask(server: Server): WorkerTask =
+  ## qummyNoWorkers runs no worker threads, so the fuzzer drives the lane
+  ## queue by hand. Single-threaded here, so no lane lock is needed.
+  server.lanes[0].queue.popFirst()
+
 proc randomWhitespace(): string =
   let len = rand(0 ..< 10)
   for i in 0 ..< len:
@@ -130,7 +135,7 @@ block:
           dataEntry
         )
       if not closingConnection and not dataEntry.httpRejected:
-        let request = server.taskQueue.popFirst().request
+        let request = server.popLaneTask().request
         doAssert request.httpMethod == httpMethod
         doAssert request.uri == uri
         doAssert request.headers.len == numHeaders
@@ -181,7 +186,7 @@ block:
           dataEntry
         )
       doAssert not closingConnection
-      let request = server.taskQueue.popFirst().request
+      let request = server.popLaneTask().request
       doAssert request.headers.headerContainsToken(
         "Transfer-Encoding", "chunked"
       )
@@ -219,7 +224,7 @@ block:
             dataEntry
           )
         if not closingConnection:
-          let request = server.taskQueue.popFirst().request
+          let request = server.popLaneTask().request
           doAssert request.headers.headerContainsToken(
             "Content-Length", $body.len
           )
@@ -292,8 +297,8 @@ block:
           dataEntry
         )
       if not closingConnection:
-        if server.taskQueue.len > 0:
-          let websocket = server.taskQueue.popFirst().websocket
+        if server.lanes[0].queue.len > 0:
+          let websocket = server.popLaneTask().websocket
           doAssert websocket.server == server
           doAssert websocket.clientSocket == clientSocket
       server.close()
@@ -361,7 +366,7 @@ block:
 
       # The initial frame + continuations have been received
 
-      let task = server.taskQueue.popFirst()
+      let task = server.popLaneTask()
 
       doAssert task.websocket == websocket
 

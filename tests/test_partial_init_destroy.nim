@@ -39,7 +39,9 @@ block:
   initLock(server.taskQueueLock)
   initCond(server.taskQueueCond)
   initLock(server.websocketQueuesLock)
+  initLock(server.requestPoolLock)
   server.locksInitialized = true
+  initWorkerLanes(server, 1)
   createThread(server.workerThreads[0], workerProc, server)
   inc server.threadsStarted
   server.destroy(true)
