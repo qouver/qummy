@@ -9,15 +9,15 @@ release.
 ### Changed
 
 - **Default `ioThreads` is now one reactor per core** (`max(countProcessors(), 1)`,
-  previously `1`). Measured on the API-mix suite, four reactors lift the
-  default dispatched mode by 24-35% on both kqueue and epoll with no
-  regression beyond wider run-to-run spread inside a shared VM; `SO_REUSEPORT`
-  keeps the Linux accept path kernel-balanced. Set `ioThreads = 1` to restore
+  previously `1`). On the API-mix suite the default dispatched mode gains
+  17-33% on epoll and 4-15% on kqueue at four reactors (cross-sitting
+  comparison; `docs/benchmarks.md` has the files and caveats), and the
+  inline mode gains more. `SO_REUSEPORT` keeps the Linux accept path
+  kernel-balanced. Set `ioThreads = 1` to restore
   the previous single-reactor behavior. Each reactor costs about three file
   descriptors at startup (selector plus wakeup pipe), so deployments with a
   tight `ulimit -n` must size `ioThreads` explicitly; startup fails fast with
-  `Too many open files` otherwise. See `docs/benchmarks.md` and the dual-mode
-  result files for the numbers.
+  `Too many open files` otherwise.
 
 ## 0.10.1 - 2026-12-02
 
