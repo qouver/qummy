@@ -1,5 +1,13 @@
 # Releasing Qummy
 
+## Branch flow
+
+Long-lived branches are `main` and `gh-pages` only. Release work happens on
+a short-lived `release/<version>` branch cut from `main` (scoped feature
+branches merge into it), which is PR'd back to `main` and **deleted after
+the tag ships**. There is no permanent `release` branch; one existed until
+0.11.1 and was removed in favor of this convention.
+
 ## Who cuts a tag
 
 An organization admin. The `0.*` ruleset blocks tag creation for everyone

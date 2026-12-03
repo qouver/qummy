@@ -4,9 +4,10 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
-## Unreleased
+## 0.11.2 - 2026-12-03
 
-Zero breaking API changes. Dispatched-mode throughput.
+Zero breaking API changes. Dispatched-mode throughput, CI resilience, and
+measured performance guidance.
 
 ### Changed
 
@@ -32,6 +33,22 @@ Zero breaking API changes. Dispatched-mode throughput.
 ## 0.11.1 - 2026-12-03
 
 Zero breaking API changes. Read-path fix and corrected benchmark data.
+
+### Added
+
+- **CI:** `macos-retry.yml` re-runs a macOS workflow run automatically when
+  the hosted scheduler cancels it with zero steps executed (runner never
+  acquired — a fixed ~15-minute platform timeout, actions/runner#4833),
+  bounded to two attempts. Cancellations that executed steps are left
+  alone.
+- **Benchmarks:** `bench/paired_ab.sh`, a paired interleaved A/B harness
+  for noisy hosts, with committed flag-ladder and worker-count studies.
+  `docs/benchmarks.md` gains "Building for performance" (the house flags
+  already win; danger/LTO/arc are within 1-2.4%) and "Worker count:
+  throughput vs memory" (w=32 is +6% and 6 MB smaller for non-blocking
+  load but -60% for blocking sleep-class load, so the
+  `countProcessors() * 10` default stays; set `workerThreads` per workload
+  class).
 
 ### Fixed
 
