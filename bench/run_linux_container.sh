@@ -61,6 +61,11 @@ docker run --rm \
   -e BENCH_SUITE="$SUITE" -e BENCH_VIRT_NOTE="${BENCH_VIRT_NOTE:-}" \
   "$IMAGE" sh -c '
     set -eu
+    # deb.debian.org over plain http serves stale/403 pool files through some
+    # CDN edges (seen as apt "Hash Sum mismatch" on bookworm-security debs);
+    # https reaches a consistent edge and the image ships ca-certificates.
+    sed -i "s|http://deb.debian.org|https://deb.debian.org|g" \
+      /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends \
       git wrk nodejs npm golang-go curl ca-certificates xz-utils >/dev/null
