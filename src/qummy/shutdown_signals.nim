@@ -61,23 +61,24 @@ when defined(posix) and not defined(nimdoc):
     var action: Sigaction
     action.sa_handler = onShutdownSignal
     action.sa_flags = SA_RESTART
-    discard sigemptyset(action.sa_mask)
+    discard sigemptyset(action.sa_mask) # cannot fail on a zeroed Sigaction
     let
       termOk = sigaction(SIGTERM, action, result.oldTerm) == 0
       hupOk = sigaction(SIGHUP, action, result.oldHup) == 0
     result.installed = termOk and hupOk
     if not result.installed:
+      # Roll back a partial install; a failed sigaction here is unactionable.
       if termOk:
-        discard sigaction(SIGTERM, result.oldTerm, nil)
+        discard sigaction(SIGTERM, result.oldTerm, nil) # best-effort rollback
       if hupOk:
-        discard sigaction(SIGHUP, result.oldHup, nil)
+        discard sigaction(SIGHUP, result.oldHup, nil) # best-effort rollback
     try:
       createThread(result.thread, watchLoop, result)
       result.threadStarted = true
     except ResourceExhaustedError:
       if result.installed:
-        discard sigaction(SIGTERM, result.oldTerm, nil)
-        discard sigaction(SIGHUP, result.oldHup, nil)
+        discard sigaction(SIGTERM, result.oldTerm, nil) # unactionable here
+        discard sigaction(SIGHUP, result.oldHup, nil) # unactionable here
       deallocShared(result)
       return nil
 
@@ -93,6 +94,6 @@ when defined(posix) and not defined(nimdoc):
     if watch.threadStarted:
       joinThread(watch.thread)
     if watch.installed:
-      discard sigaction(SIGTERM, watch.oldTerm, nil)
-      discard sigaction(SIGHUP, watch.oldHup, nil)
+      discard sigaction(SIGTERM, watch.oldTerm, nil) # restore is best-effort
+      discard sigaction(SIGHUP, watch.oldHup, nil) # restore is best-effort
     deallocShared(watch)
