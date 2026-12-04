@@ -80,6 +80,33 @@ without `--threads:on`, denial of service that requires the operator to disable
 timeouts and size limits we document, and anything that is only reproducible on
 upstream Mummy without Qummy installed.
 
+## Deployment boundary
+
+Qummy is a plaintext HTTP/1.1 + WebSocket server by design: TLS terminates
+at a reverse proxy in front of it. That boundary has security consequences
+worth stating plainly:
+
+- The framework never sees the external scheme, so it cannot set the
+  `Secure` cookie attribute or decide HSTS for you: set `Secure` on
+  session cookies explicitly, and deliver `Strict-Transport-Security`
+  from the proxy or via `securityHeadersMiddleware` (browsers ignore it
+  over plaintext). Redirects must build absolute URLs themselves;
+  `helpers.redirect` deliberately ignores `X-Forwarded-Proto`/`-Host`.
+- Client IP attribution trusts only `X-Forwarded-For`, and only from peers
+  listed in `trustedProxies` (walked right to left against spoofed
+  prepends). The RFC 7239 `Forwarded` header and the PROXY protocol are
+  not implemented — an L4 passthrough topology has no client-IP recovery
+  at all. Without `trustedProxies`, every client collapses into the
+  proxy's address and the per-IP rate limit and connection cap become one
+  global bucket. The config lives in
+  [docs/RUNBOOK.md](docs/RUNBOOK.md#running-behind-a-reverse-proxy).
+- Malformed requests the parser can identify as HTTP get a `400`; capacity
+  rejections get a `503` with `Retry-After`; handler failures get a `500`;
+  requests too malformed to identify (or over `maxHeadersLen`) are closed
+  silently with no response. The silent half is intentional hardening — no
+  oracle for probers — and is logged at Debug level only; the full table
+  is in the runbook section linked above.
+
 ## For maintainers
 
 - The repository is public. Never commit a secret, token, `.env` file or

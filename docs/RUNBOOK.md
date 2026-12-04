@@ -42,6 +42,55 @@ lower `maxBodyLen`, or put a reverse proxy in front of upload routes.
   handler stalls every connection on that reactor until it returns; if a
   handler can block, keep the default.
 
+## Running behind a reverse proxy
+
+Qummy speaks plaintext HTTP/1.1 + WebSocket by design; TLS termination is
+the proxy's job (nginx, HAProxy, a cloud LB). Two consequences an operator
+must configure for:
+
+- **Client IP attribution.** `request.remoteAddress` is always the raw
+  transport peer — behind a proxy, that is the proxy. `clientIp()` honors
+  `X-Forwarded-For` only when the peer is listed in `trustedProxies`, and
+  walks the header right to left so a client cannot prepend a spoofed
+  value. Nothing else is honored: the RFC 7239 `Forwarded` header and the
+  PROXY protocol are not implemented. If `trustedProxies` is not set,
+  every client collapses into the proxy's single address, and the default
+  rate-limit key (`normalizePeerKey(clientIp())`) and
+  `maxConnectionsPerPeer` become one global bucket — a self-DoS under any
+  real load, visible only as rising
+  `qummy_per_peer_connections_rejected_total`. Set the proxy's CIDRs:
+
+  ```nim
+  let server = newServer(handler, serverConfig(
+    trustedProxies = @["10.0.0.0/8", "fd00::/8"] # the proxy's addresses
+  ))
+  ```
+
+- **Scheme-dependent behavior.** Qummy never sees TLS, so it cannot infer
+  the external scheme: build absolute redirect URLs in handlers
+  (`helpers.redirect` deliberately ignores `X-Forwarded-Proto`/`-Host`),
+  set the `Secure` cookie attribute explicitly, and deliver
+  `Strict-Transport-Security` either from the proxy or via
+  `securityHeadersMiddleware` — browsers ignore it over plaintext, so it
+  only takes effect once the proxy serves HTTPS.
+
+**Error taxonomy.** What a client sees when something fails before or
+inside the handler:
+
+| Failure | Client sees |
+| --- | --- |
+| Malformed request the parser identified as HTTP: request-line whitespace, obs-fold, bad field line, bad `Content-Length`/chunked framing, bad `Host`, malformed multipart | `400` with `Connection: close` |
+| Body over `maxBodyLen` (or a route's `bodyLimitMiddleware`) | `413` |
+| `Expect:` other than `100-continue` | `417` |
+| WebSocket version the server does not speak | `426` naming version 13 |
+| Handler raises (any exception, including defects) or returns without responding | `500` |
+| Capacity: accept cap, per-peer cap, dispatch queue full, static-file fd exhaustion | `503` with `Retry-After` |
+| Headers over `maxHeadersLen`, an empty request line, or a connection that goes quiet past its timeout | Silent close, no response (Debug-level log only) |
+
+The silent closes are deliberate — a prober gets no oracle and a slow
+client no free response — but it means malformed-traffic visibility lives
+at Debug log level, not in status-code metrics.
+
 ## Signals and shutdown
 
 On POSIX, `serve` installs SIGTERM and SIGHUP handlers: either signal runs
