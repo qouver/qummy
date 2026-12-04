@@ -47,6 +47,15 @@ All true before the tag exists:
   greps the 20 most recent `gh-pages` commit subjects for
   `rebuild API reference for <version>` and refuses the tag without it.
 
+## 0.12.0 release checklist (one-time)
+
+- After the 0.12.0 push, the release orchestrator flips `api-surface` to a
+  required check on `main` via `gh api` and verifies with a read-back of
+  `.required_status_checks.checks[].context` — branch protection is invisible
+  to CI, so the read-back is the only evidence the flip happened. Until it
+  shows `api-surface`, the workflow is required-ready, not required, and its
+  header in `.github/workflows/api-surface.yml` says so.
+
 ## Dependencies and advisories
 
 The three library floors in `qummy.nimble` (zippy, webby, crunchy) equal the
