@@ -236,6 +236,32 @@ hello rows and within-row server comparisons stand, including the
 cross-sitting variance lesson (go's hello median moved 93.4k → 77.9k on
 the same host with no go code change). Do not compare rows across files.
 
+### Reactor count: `ioThreads` 1 vs 4 (same-sitting, kqueue)
+
+The 0.11.0 default change (one reactor per core) was justified in the
+changelog and migration notes by a cross-sitting comparison (+17-33%
+epoll, +4-15% kqueue at four reactors) that was never committed as a
+result file. The same-sitting measurement is now committed:
+`bench/results/paired-iothreads-hello.md` runs one
+`srv_api_qummy.nim` binary (dispatched mode) with `QUMMY_IO_THREADS=1`
+against `QUMMY_IO_THREADS=4` under `bench/paired_ab.sh` (hello scenario
+from `bench/api_mix.lua`, `wrk -t4 -c128 -d10s`, 6 pairs, order
+alternating), Apple M2 on 2026-12-04 under background load (loadavg
+~12 at end):
+
+| ioThreads | Median req/s | pair-Δ vs io=1 (min..max) | Peak RSS |
+| ---: | ---: | ---: | ---: |
+| 1 | 78,672 | — | 17.3 MB |
+| 4 | 106,305 | +36.2% (+25.9..+38.7) | 18.3 MB |
+
+The fresh same-sitting kqueue figure (+36.2%) sits well above the
+shipped +4-15% kqueue range: that range was assembled across sittings,
+which this document's own reading rules forbid comparing, and it
+understated the reactor effect. The 0.11.0 changelog entry is a
+historical record and stays as shipped; quote the committed file for
+the same-sitting number. There is still no committed epoll measurement
+of this comparison, so the +17-33% epoll figure remains unverified.
+
 ### API-mix suite (Linux container)
 
 These numbers come from a docker VM (linux/aarch64, 4 vCPU / 8 GB) on the
