@@ -4,6 +4,54 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## Unreleased
+
+Zero breaking API changes. Remediation of the 2026-12-04 audit
+(`docs/audits/`): concurrency shutdown semantics, log-escaping hardening,
+graceful signal handling, and gates that now gate.
+
+### Added
+
+- **SIGTERM/SIGHUP graceful shutdown (POSIX):** `serve` installs handlers
+  that run the full `close()` drain when a supervisor stops the process,
+  instead of the default hard terminate. In-flight requests complete within
+  `shutdownDrainTimeout`. See `docs/RUNBOOK.md` for the operations story.
+- **`docs/RUNBOOK.md`:** sizing a deployment (file descriptors, memory,
+  threads), the two canonical configurations, signal behavior, and the
+  observability known-gaps list.
+
+### Fixed
+
+- **No handler dispatch after shutdown deadline:** a worker could pop and
+  run a queued task after the drain deadline had expired, contradicting the
+  documented `close()` contract; leftover tasks are now freed unrun.
+- **JSON log escaping:** the JSON access-log and FileLogger escapers now
+  escape C1 controls (U+0080-U+009F) and DEL like the text format does; a
+  percent-encoded CSI sequence can no longer reach a JSON log line raw.
+- **Read-drain memory bound:** the read loop stops draining a connection
+  once its unparsed bytes exceed `maxHeadersLen`, so header-flooding peers
+  hold ~2 x maxHeadersLen each instead of ~2 MiB.
+- **Steal-poll efficiency:** idle workers gate their cross-lane scan on a
+  global enqueue epoch instead of scanning every 25 ms (measured: 157k to 0
+  foreign-lane lock attempts per 10 s idle at 64 workers); the scan-coverage
+  bug this exposed (every second scan probed nothing at two lanes) is fixed,
+  and lane condvars now use a monotonic clock where the platform allows.
+
+### Changed (CI and gates)
+
+- **api-surface gate hardened and required-ready:** comma-grouped exported
+  fields (26 of 87 `ServerObj` fields were invisible), generic and
+  pragma-annotated headers, and macro exports are now parsed; adding
+  `{.deprecated.}` is reported as non-breaking per the compatibility policy;
+  the gate runs on every PR. Coverage gate gains `workers.nim` and
+  `reactor.nim` with measured per-module floors, and runs on main and
+  release branches.
+- **TSan in CI** now covers the lane, stealing, sleep, queue-bound, and
+  multi-reactor tests.
+- **Soak workflow** gains an ioThreads=4 matrix leg with a calibrated fd
+  limit, and both legs run on schedule and on dispatch.
+- **bsd-check** triggers on any `src/**` change.
+
 ## 0.11.2 - 2026-12-03
 
 Zero breaking API changes. Dispatched-mode throughput, CI resilience, and

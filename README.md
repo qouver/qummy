@@ -164,6 +164,7 @@ kqueue on macOS and the BSDs, `select` on Windows (no IOCP).
 | Document | Contents |
 | --- | --- |
 | [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, workloads, caveats |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) | sizing a deployment: fds, memory, threads, signals |
 | [docs/security-hotspot-review-0.9.md](docs/security-hotspot-review-0.9.md) | 0.9.x security hotspot sign-off |
 | [MIGRATING.md](MIGRATING.md) | moving a project from Mummy to Qummy |
 | [CHANGELOG.md](CHANGELOG.md) | release notes |
