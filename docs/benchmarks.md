@@ -207,7 +207,13 @@ What the read-drain fix changed for echo cannot be read from any previous
 file. Their echo rows were hello. The corrected file is the first valid
 echo measurement; the fix's own same-sitting A/B (ioThreads=1, macOS:
 +3.8% echo req/s, -6.7% echo p50, and 3 read events per 4 KiB request
-down to 1) is recorded in the changelog's Unreleased entry.
+down to 1) is recorded in the changelog's 0.11.1 entry. That A/B
+predates the paired harness, so it had no committed file; a 2026-12-04
+reproduction with `bench/paired_ab.sh` (0.11.0 binary vs main, echo,
+8 pairs, ioThreads=1, macOS, under heavy background load) is committed
+at `bench/results/paired-read-drain-echo.md`: +5.10% req/s pair-delta
+median (-0.56..+21.61) and an echo p50 pair-delta median of about
+-5.7%, the same direction and magnitude class as the shipped claim.
 
 Method: each scenario starts the server fresh, discards a 2 s warmup run,
 then takes the median of 3 measured runs of `wrk -t4 -c128 -d10s --latency`
