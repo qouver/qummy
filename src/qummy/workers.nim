@@ -38,6 +38,18 @@ const workerStealPollMs = 25
   ## all busy is picked up by an idle worker of another lane within this
   ## window, which is what keeps blocking capacity global across lanes.
 
+const
+  workerStealPollMaxMs = 250
+    ## Ceiling for the idle backoff of the steal poll. When the enqueue epoch
+    ## has not moved for `stealPollBackoffAfter` consecutive polls the server
+    ## has been quiet, so the poll doubles toward this ceiling; any enqueue
+    ## bumps the epoch and the next wake resets the poll to
+    ## `workerStealPollMs`. Steal latency under load stays at the 25ms poll;
+    ## only a server that has been quiet pays up to 250ms on the first steal
+    ## after idle, while its idle wake cost drops by an order of magnitude.
+  stealPollBackoffAfter = 8
+    ## Consecutive unchanged-epoch polls before the backoff engages.
+
 proc waitTimed(
   cond: var Cond,
   lock: var Lock,
@@ -276,6 +288,9 @@ proc workerProc*(server: Server) {.raises: [].} =
   var finishedRequest: Request = nil
   var stealCursor = laneIdx
   var scannedEpoch = 0
+  var
+    idlePolls = 0
+    pollMs = workerStealPollMs
   while true:
     if finishedRequest != nil:
       var pooled = false
@@ -322,6 +337,8 @@ proc workerProc*(server: Server) {.raises: [].} =
         # Snapshot before scanning: an enqueue landing mid-scan bumps the
         # epoch again, so the next wake rescans instead of skipping it.
         scannedEpoch = epochNow
+        idlePolls = 0
+        pollMs = workerStealPollMs
         var probed = 0
         while probed < server.lanes.len - 1 and not haveTask:
           inc stealCursor
@@ -343,20 +360,27 @@ proc workerProc*(server: Server) {.raises: [].} =
               task = victim.queue.popFirst()
               haveTask = true
             release(victim.lock)
+      else:
+        # The epoch has not moved, so this wake found nothing by construction.
+        # Consecutive empty polls back off toward workerStealPollMaxMs.
+        inc idlePolls
+        if idlePolls > stealPollBackoffAfter:
+          pollMs = min(pollMs * 2, workerStealPollMaxMs)
       if haveTask:
         break
       # Nothing to steal. Sleep on the own lane's condvar: enqueues into
       # this lane signal it directly, and the bounded timeout is the steal
       # poll, so a task queued into a lane whose workers are all busy is
-      # still picked up within `workerStealPollMs`. With a single lane
-      # every enqueue signals this condvar, so no poll is needed. The
-      # shutdown broadcast wakes every lane condvar, so exit never waits
-      # for the timeout.
+      # still picked up within `pollMs` (25ms under load; up to
+      # `workerStealPollMaxMs` only after the server has been quiet). With
+      # a single lane every enqueue signals this condvar, so no poll is
+      # needed. The shutdown broadcast wakes every lane condvar, so exit
+      # never waits for the timeout.
       acquire(lane.lock)
       if lane.queue.len == 0 and not lane.destroyCalled:
         inc lane.waitingWorkers
         if server.lanes.len > 1:
-          waitTimed(lane.cond, lane.lock, workerStealPollMs)
+          waitTimed(lane.cond, lane.lock, pollMs)
         else:
           wait(lane.cond, lane.lock)
         dec lane.waitingWorkers
