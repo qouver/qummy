@@ -310,16 +310,16 @@ type
     incomingQueue*: seq[IncomingConnection]
     incomingLock*: Lock
     incomingEventArmed*: bool # Protected by incomingLock
-    # One padded slot per Dekker wakeup flag, for the same reason.
-    wakeupPad: array[64, byte]
+    # One 128-byte slot per Dekker wakeup flag, for the same reason.
+    wakeupPad: array[128, byte]
     ioInSelect*: Atomic[bool]
-    ioInSelectPad: array[63, byte]
+    ioInSelectPad: array[127, byte]
     responseQueueNonEmpty*: Atomic[bool]
-    responseQueueNonEmptyPad: array[63, byte]
+    responseQueueNonEmptyPad: array[127, byte]
     sendQueueNonEmpty*: Atomic[bool]
-    sendQueueNonEmptyPad: array[63, byte]
+    sendQueueNonEmptyPad: array[127, byte]
     incomingQueueNonEmpty*: Atomic[bool]
-    incomingQueueNonEmptyPad: array[63, byte]
+    incomingQueueNonEmptyPad: array[127, byte]
     queuedBytes*: Table[WebSocket, int]
     closingWebSockets*: HashSet[WebSocket]
     activeWebSockets*: HashSet[WebSocket]
@@ -432,24 +432,24 @@ type
     awaitingDispatchPending*: Atomic[int]
     queuedEventBytes*: Table[WebSocket, int]
     websocketGoneSince*: Table[WebSocket, float64]
-    # One padded slot per hot counter; their shared line false-shared.
-    countersPad: array[64, byte]
+    # One 128-byte slot per hot counter: Apple M-series lines are 128.
+    countersPad: array[128, byte]
     queuedTasks*: Atomic[int]
-    queuedTasksPad: array[56, byte]
+    queuedTasksPad: array[120, byte]
     busyWorkers*: Atomic[int]
-    busyWorkersPad: array[56, byte]
+    busyWorkersPad: array[120, byte]
     totalRequests*: Atomic[int]
-    totalRequestsPad: array[56, byte]
+    totalRequestsPad: array[120, byte]
     enqueueEpoch*: Atomic[int]
       ## Bumped on every lane enqueue; an idle worker re-woken by the steal
       ## poll re-sleeps on one load when nothing was enqueued anywhere.
-    enqueueEpochPad: array[56, byte]
+    enqueueEpochPad: array[120, byte]
     totalBytesRead*: Atomic[int]
-    totalBytesReadPad: array[56, byte]
+    totalBytesReadPad: array[120, byte]
     totalBytesWritten*: Atomic[int]
-    totalBytesWrittenPad: array[56, byte]
+    totalBytesWrittenPad: array[120, byte]
     acceptFailures*: Atomic[int]
-    acceptFailuresPad: array[56, byte]
+    acceptFailuresPad: array[120, byte]
     # Cold counters share one line of their own, off the hot lines above.
     rejectedConnections*, rejectedTasks*, slowConsumerCloses*: Atomic[int]
     websocketsDropped*, eventBytesDropped*: Atomic[int]
