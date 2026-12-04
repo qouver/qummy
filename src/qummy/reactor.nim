@@ -273,15 +273,17 @@ proc drainPipelinedParse*(
   pendingTasks: var seq[PendingRequest]
 ) {.raises: [IOSelectorsException], gcsafe.} =
   ## Parses requests that were already in `recvBuf` when their connection's
-  ## previous response got queued. Bounded by `maxRequestsPerRecvEvent` per
-  ## pass, and only one request per connection is in flight, so a pipelined
-  ## burst is answered one response cycle at a time, in the order the requests
-  ## arrived.
+  ## previous response got queued. Bounded by `maxRequestsPerRecvEvent` parsed
+  ## requests per pass, and only one request per connection is in flight, so a
+  ## pipelined burst is answered one response cycle at a time, in the order the
+  ## requests arrived. Entries are taken oldest first: with more connections
+  ## holding buffered requests than the per-pass budget, a newest-first pop
+  ## would never reach the front of the queue, and a starved connection has no
+  ## new Read event coming for bytes the kernel already handed over.
   var parsed = 0
   while reactor.pipelinedPending.len > 0 and parsed < maxRequestsPerRecvEvent:
-    inc parsed
-    let (clientSocket, clientId) = reactor.pipelinedPending[^1]
-    reactor.pipelinedPending.setLen(reactor.pipelinedPending.len - 1)
+    let (clientSocket, clientId) = reactor.pipelinedPending[0]
+    reactor.pipelinedPending.delete(0)
     if clientSocket in needClosing or clientSocket notin reactor.selector:
       continue
     let dataEntry = reactor.selector.getData(clientSocket)
@@ -294,6 +296,9 @@ proc drainPipelinedParse*(
     if dataEntry.upgradedToWebSocket or dataEntry.httpRejected or
       dataEntry.requestCounter > 0 or dataEntry.bytesReceived == 0:
       continue
+    # Only an entry that reaches the parse call spends the per-pass budget;
+    # the stale entries dropped above must not crowd out live connections.
+    inc parsed
     let shouldClose =
       if dataEntry.readClosed:
         reactor.closeReadClosedOrParse(clientSocket, dataEntry)
