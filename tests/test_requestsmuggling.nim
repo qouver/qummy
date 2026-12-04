@@ -1,5 +1,5 @@
 import qummy, ./raw_tcp
-import std/nativesockets, std/os
+import std/nativesockets
 
 const port = Port(8081)
 

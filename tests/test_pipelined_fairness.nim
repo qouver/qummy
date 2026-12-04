@@ -19,7 +19,7 @@
 ## served the front of the queue not at all.
 
 import qummy, ./raw_tcp
-import std/nativesockets, std/os
+import std/nativesockets
 
 const
   port = Port(8190)
@@ -86,17 +86,20 @@ proc requesterProc() =
       if not done[i] and responseCount(captures[i]) == requestsPerConn:
         done[i] = true
         inc completed
-        if completed == connCount - 1:
-          # Sixteen connections have every response. Under a newest-first
-          # pop the connection whose entry sat at the front of the pending
-          # queue was never parsed past its arrival head start; a fair queue
-          # has every connection within one drain budget of the rest.
-          for j in 0 ..< connCount:
-            if not done[j]:
-              doAssert responseCount(captures[j]) >= requestsPerConn - 8,
-                "16 connections finished while connection " & $j & " had " &
-                  $responseCount(captures[j]) & " of " & $requestsPerConn &
-                  " responses"
+    # Evaluate only after the whole ready batch is drained: mid-batch, a
+    # connection later in `ready` has unread bytes in this batch and would
+    # read low on a loaded runner.
+    if completed == connCount - 1:
+      # Sixteen connections have every response. Under a newest-first
+      # pop the connection whose entry sat at the front of the pending
+      # queue was never parsed past its arrival head start; a fair queue
+      # has every connection within one drain budget of the rest.
+      for j in 0 ..< connCount:
+        if not done[j]:
+          doAssert responseCount(captures[j]) >= requestsPerConn - 8,
+            "16 connections finished while connection " & $j & " had " &
+              $responseCount(captures[j]) & " of " & $requestsPerConn &
+              " responses"
 
   for i in 0 ..< connCount:
     doAssert responseCount(captures[i]) == requestsPerConn, repr(captures[i])
