@@ -199,7 +199,7 @@ leads every scenario, and holds p99 under 2.6 ms on every keep-alive
 scenario. The
 dispatch handoff, not the reactor, is what the 4 KiB body stresses. Peak RSS now separates the configurations as much as the
 runtimes: real bodies in flight push dispatched to 64.6 MB on echo (the
-80-worker pool each holding a 4 KiB request), while inline stays at
+100-worker pool each holding a 4 KiB request), while inline stays at
 15.6 MB; axum (3.4-8.4 MB) and zig (3.0-5.4 MB) remain the memory
 leaders, node the outlier at 68-106 MB.
 
@@ -207,7 +207,13 @@ What the read-drain fix changed for echo cannot be read from any previous
 file. Their echo rows were hello. The corrected file is the first valid
 echo measurement; the fix's own same-sitting A/B (ioThreads=1, macOS:
 +3.8% echo req/s, -6.7% echo p50, and 3 read events per 4 KiB request
-down to 1) is recorded in the changelog's Unreleased entry.
+down to 1) is recorded in the changelog's 0.11.1 entry. That A/B
+predates the paired harness, so it had no committed file; a 2026-12-04
+reproduction with `bench/paired_ab.sh` (0.11.0 binary vs main, echo,
+8 pairs, ioThreads=1, macOS, under heavy background load) is committed
+at `bench/results/paired-read-drain-echo.md`: +5.10% req/s pair-delta
+median (-0.56..+21.61) and an echo p50 pair-delta median of about
+-5.7%, the same direction and magnitude class as the shipped claim.
 
 Method: each scenario starts the server fresh, discards a 2 s warmup run,
 then takes the median of 3 measured runs of `wrk -t4 -c128 -d10s --latency`
@@ -229,6 +235,32 @@ rows measured the wrong workload (see the validity note above). Their
 hello rows and within-row server comparisons stand, including the
 cross-sitting variance lesson (go's hello median moved 93.4k → 77.9k on
 the same host with no go code change). Do not compare rows across files.
+
+### Reactor count: `ioThreads` 1 vs 4 (same-sitting, kqueue)
+
+The 0.11.0 default change (one reactor per core) was justified in the
+changelog and migration notes by a cross-sitting comparison (+17-33%
+epoll, +4-15% kqueue at four reactors) that was never committed as a
+result file. The same-sitting measurement is now committed:
+`bench/results/paired-iothreads-hello.md` runs one
+`srv_api_qummy.nim` binary (dispatched mode) with `QUMMY_IO_THREADS=1`
+against `QUMMY_IO_THREADS=4` under `bench/paired_ab.sh` (hello scenario
+from `bench/api_mix.lua`, `wrk -t4 -c128 -d10s`, 6 pairs, order
+alternating), Apple M2 on 2026-12-04 under background load (loadavg
+~12 at end):
+
+| ioThreads | Median req/s | pair-Δ vs io=1 (min..max) | Peak RSS |
+| ---: | ---: | ---: | ---: |
+| 1 | 78,672 | — | 17.3 MB |
+| 4 | 106,305 | +36.2% (+25.9..+38.7) | 18.3 MB |
+
+The fresh same-sitting kqueue figure (+36.2%) sits well above the
+shipped +4-15% kqueue range: that range was assembled across sittings,
+which this document's own reading rules forbid comparing, and it
+understated the reactor effect. The 0.11.0 changelog entry is a
+historical record and stays as shipped; quote the committed file for
+the same-sitting number. There is still no committed epoll measurement
+of this comparison, so the +17-33% epoll figure remains unverified.
 
 ### API-mix suite (Linux container)
 
@@ -303,7 +335,7 @@ against 2.4.2, and `wrk` shares the VM's 4 vCPUs with every server.
 
 Peak RSS tells the same story as on macOS, amplified by epoll's higher
 request rates: real 4 KiB bodies in flight push dispatched to 62.2 MB on
-echo (the 40-worker pool each holding a request) while inline stays at
+echo (the 100-worker pool each holding a request) while inline stays at
 9.1 MB; axum peaks at 9.4 MB, zig at 13.4 MB, go at 15.2 MB, and node and
 fastify at 88-120 MB.
 
