@@ -71,16 +71,19 @@ proc cMemchr(
 ): pointer {.importc: "memchr", header: "<string.h>".}
 
 template raiseInvalidContentType() =
-  raise newException(QummyError, "Invalid Content-Type header for multipart")
+  # A client's malformed request, not a server error: BadRequestError maps
+  # to a quiet 400 in executeHttpRequest where a plain QummyError maps to
+  # 500 with a stack-trace log.
+  raise newException(BadRequestError, "Invalid Content-Type header for multipart")
 
 template raiseInvalidBody(extra = "") =
   var msg = "Invalid multipart body"
   if extra != "":
     msg &= ", " & extra
-  raise newException(QummyError, move msg)
+  raise newException(BadRequestError, move msg)
 
 template raiseInvalidContentDisposition() =
-  raise newException(QummyError, "Invalid Content-Disposition header")
+  raise newException(BadRequestError, "Invalid Content-Disposition header")
 
 proc normalizeContentType(contentType, userAgent: string): string =
   result = contentType

@@ -76,7 +76,8 @@ type
 
   BadRequestError* = object of QummyError
     ## A request the library refuses as malformed before a handler can make
-    ## sense of it (multipart bounds today). workerProc answers 400, quietly:
+    ## sense of it (multipart bounds and structure, a bad upgrade request).
+    ## workerProc answers 400, quietly:
     ## a client's broken request is not a server error.
 
   ResponseState* = enum
