@@ -1,4 +1,4 @@
-## O2 (per-reactor worker lanes): two pins.
+## O2 (per-reactor worker lanes): three pins.
 ##
 ## 1. Requests distribute across lanes: with `ioThreads = 2` and
 ##    `workerThreads = 2` each reactor owns a one-worker lane, so sequential
@@ -7,9 +7,13 @@
 ## 2. The global `maxQueuedTasks` bound still sheds with lanes: the bound is
 ##    one shared counter across all lane queues, so a burst past it answers
 ##    503 and every rejection is counted.
+## 3. C01-1: a request queued but never started must NOT run once shutdown
+##    is signalled. `close()` with an expired drain deadline leaves the task
+##    in the lane; `destroy()` then signals the lanes, and the worker that
+##    finishes its in-flight handler must exit without dispatching it.
 
-import qummy, ./raw_tcp
-import std/[atomics, nativesockets, os]
+import qummy, qummy/server_types, ./raw_tcp
+import std/[atomics, nativesockets, os, times]
 
 const port = Port(8187)
 
@@ -41,6 +45,21 @@ proc recordingHandler(request: Request) {.gcsafe.} =
 proc slowHandler(request: Request) {.gcsafe.} =
   sleep(400)
   request.respond(200, body = "ok")
+
+var
+  holdEntered: Atomic[bool]
+  holdRelease: Atomic[bool]
+  queuedRan: Atomic[bool]
+
+proc drainDeadlineHandler(request: Request) {.gcsafe.} =
+  if request.path == "/hold":
+    holdEntered.store(true, moRelease)
+    while not holdRelease.load(moAcquire):
+      sleep(5)
+    request.respond(200, body = "held")
+  else:
+    queuedRan.store(true, moRelease)
+    request.respond(200, body = "queued")
 
 # Part 1: sequential connections land on more than one lane's worker.
 block:
@@ -130,5 +149,57 @@ block:
 
   activeServer.close()
   joinThread(serveThread)
+
+# Part 3: C01-1 - a queued-but-never-started handler must not run after
+# close() with an expired drain deadline.
+block:
+  holdEntered.store(false)
+  holdRelease.store(false)
+  queuedRan.store(false)
+  activeServer = newServer(
+    drainDeadlineHandler,
+    config = serverConfig(
+      workerThreads = 1,
+      ioThreads = 1,
+      shutdownDrainTimeout = 0.3
+    )
+  )
+  createThread(serveThread, serveProc)
+  activeServer.waitUntilReady()
+
+  var deadline: float
+  let held = openTcpSocket(port)
+  sendAll(held, "GET /hold HTTP/1.1\r\nHost: x\r\n\r\n")
+  deadline = epochTime() + 5
+  while not holdEntered.load(moAcquire):
+    doAssert epochTime() < deadline, "the /hold handler never started"
+    sleep(5)
+
+  # The one worker is parked in /hold, so this request waits in the lane.
+  let queued = openTcpSocket(port)
+  sendAll(queued, "GET /queued HTTP/1.1\r\nHost: x\r\n\r\n")
+  deadline = epochTime() + 5
+  while activeServer.queuedTaskCount() == 0:
+    doAssert epochTime() < deadline, "the second request never queued"
+    sleep(5)
+
+  activeServer.close()
+  # The drain waits on the in-flight /hold, expires after 0.3s, and destroy()
+  # stores ssClosed on entry. Release the handler only after that (plus a
+  # margin for the lane broadcast that follows the store), so the worker
+  # loops back with shutdown already signalled.
+  deadline = epochTime() + 5
+  while activeServer.lifecycleState.load(moAcquire) != ssClosed.uint8:
+    doAssert epochTime() < deadline, "destroy() never ran"
+    sleep(5)
+  sleep(50)
+  holdRelease.store(true, moRelease)
+
+  joinThread(serveThread)
+  held.close()
+  queued.close()
+  doAssert not queuedRan.load(moAcquire),
+    "a queued handler ran after close() past the drain deadline (C01-1)"
+  echo "  drain-deadline shutdown: queued handler never dispatched"
 
 echo "Done"
