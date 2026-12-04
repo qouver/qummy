@@ -204,6 +204,8 @@ type
     maxConnections*: int
     maxQueuedTasks*: int
     maxQueuedBytes*: int
+      ## Per-connection cap on queued send bytes (WebSocket frames and HTTP
+      ## stream chunks). Past it the send is refused and the connection closed.
     maxQueuedEventBytes*: int
     maxAwaitingDispatch*: int
     headerTimeout*: float64
@@ -304,9 +306,8 @@ type
     incomingQueue*: seq[IncomingConnection]
     incomingLock*: Lock
     incomingEventArmed*: bool # Protected by incomingLock
-    # The Dekker wakeup flags get one 64-byte line each: packed into adjacent
-    # bytes, a worker's store to responseQueueNonEmpty invalidated the line
-    # the reactor was polling ioInSelect on, and vice versa, on every pass.
+    # One 64-byte line per Dekker wakeup flag: adjacent bytes made a worker's
+    # store to one flag invalidate the line the reactor polls the others on.
     wakeupPad: array[64, byte]
     ioInSelect*: Atomic[bool]
     ioInSelectPad: array[63, byte]
@@ -426,13 +427,9 @@ type
     awaitingDispatchPending*: Atomic[int]
     queuedEventBytes*: Table[WebSocket, int]
     websocketGoneSince*: Table[WebSocket, float64]
-    # The hot counters are padded to one 64-byte line each. Packed together
-    # they shared a single line, and one dispatched request performs several
-    # read-modify-writes on it from the reactor and worker cores, so every
-    # request ping-ponged the line across cores. The unexported pads keep
-    # each counter's line free of neighbors even when this object's base is
-    # not 64-byte aligned (the counters are then exactly 64 bytes apart,
-    # which still puts every pair on different lines).
+    # The hot counters get one 64-byte line each: packed together they shared
+    # one line, and every request's read-modify-writes ping-ponged it across
+    # the reactor and worker cores.
     countersPad: array[64, byte]
     queuedTasks*: Atomic[int]
     queuedTasksPad: array[56, byte]
@@ -441,9 +438,8 @@ type
     totalRequests*: Atomic[int]
     totalRequestsPad: array[56, byte]
     enqueueEpoch*: Atomic[int]
-      ## Bumped on every lane enqueue. An idle worker re-woken by the steal
-      ## poll compares it against the snapshot its last scan took and
-      ## re-sleeps on one atomic load when nothing was enqueued anywhere,
+      ## Bumped on every lane enqueue; an idle worker re-woken by the steal
+      ## poll re-sleeps on one atomic load when nothing was enqueued anywhere,
       ## instead of taking lanes.len - 1 foreign lane locks every 25ms.
     enqueueEpochPad: array[56, byte]
     totalBytesRead*: Atomic[int]
@@ -452,16 +448,9 @@ type
     totalBytesWrittenPad: array[56, byte]
     acceptFailures*: Atomic[int]
     acceptFailuresPad: array[56, byte]
-    rejectedConnections*: Atomic[int]
-    rejectedConnectionsPad: array[56, byte]
-    rejectedTasks*: Atomic[int]
-    rejectedTasksPad: array[56, byte]
-    slowConsumerCloses*: Atomic[int]
-    slowConsumerClosesPad: array[56, byte]
-    websocketsDropped*: Atomic[int]
-    websocketsDroppedPad: array[56, byte]
-    eventBytesDropped*: Atomic[int]
-    eventBytesDroppedPad: array[56, byte]
+    # Cold counters share one line of their own, off the hot lines above.
+    rejectedConnections*, rejectedTasks*, slowConsumerCloses*: Atomic[int]
+    websocketsDropped*, eventBytesDropped*: Atomic[int]
     lastRejectedLogAt*, lastAcceptFailureLogAt*: Atomic[int64] # Monotonic ticks
     logHandlerFailed*: Atomic[bool]
     maxAwaitingDispatch*: int
@@ -820,6 +809,37 @@ proc enqueueStreamBuffer*(
   op: StreamOp
 ): bool {.inline, raises: [], gcsafe.} =
   let key = (stream.clientSocket, stream.clientId)
+  var op = op
+  var refused = false
+  if op == soChunk and not stream.isHead and
+    stream.server.maxQueuedBytes > 0:
+    # Chunk bytes count against `maxQueuedBytes` like WebSocket frames
+    # (released in afterSend). Past the cap the chunk becomes a close marker:
+    # queued bytes flush, the connection closes, writeChunk returns false.
+    let frameLen = encoded.buffer1.len + encoded.buffer2.len
+    withLock reactor.sendQueueLock:
+      let wsKey = reactor.wsHandle(stream.clientSocket, stream.clientId)
+      let queued = reactor.queuedBytes.getOrDefault(wsKey)
+      if queued + frameLen > stream.server.maxQueuedBytes:
+        refused = true
+      else:
+        encoded.countedBytes = frameLen
+        reactor.queuedBytes[wsKey] = queued + frameLen
+    if refused:
+      let count = stream.server.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
+      if shouldLogRateLimited(
+        stream.server.lastRejectedLogAt, getMonoTime().ticks
+      ):
+        stream.server.log(
+          DebugLevel, "Closed HTTP stream, queued bytes past maxQueuedBytes ",
+          $stream.server.maxQueuedBytes,
+          " (", $count, " slow consumers closed so far)"
+        )
+      encoded = OutgoingBuffer(
+        clientSocket: stream.clientSocket, clientId: stream.clientId,
+        isStreamContinuation: true, closeConnection: true
+      )
+      op = soFinish
   var shouldTrigger = false
   withLock reactor.responseQueueLock:
     case op
@@ -844,6 +864,7 @@ proc enqueueStreamBuffer*(
       shouldTrigger = true
   if shouldTrigger:
     reactor.server.trigger(reactor.responseQueued)
+  result = result and not refused
 
 proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.
