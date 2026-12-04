@@ -304,10 +304,18 @@ type
     incomingQueue*: seq[IncomingConnection]
     incomingLock*: Lock
     incomingEventArmed*: bool # Protected by incomingLock
+    # The Dekker wakeup flags get one 64-byte line each: packed into adjacent
+    # bytes, a worker's store to responseQueueNonEmpty invalidated the line
+    # the reactor was polling ioInSelect on, and vice versa, on every pass.
+    wakeupPad: array[64, byte]
     ioInSelect*: Atomic[bool]
+    ioInSelectPad: array[63, byte]
     responseQueueNonEmpty*: Atomic[bool]
+    responseQueueNonEmptyPad: array[63, byte]
     sendQueueNonEmpty*: Atomic[bool]
+    sendQueueNonEmptyPad: array[63, byte]
     incomingQueueNonEmpty*: Atomic[bool]
+    incomingQueueNonEmptyPad: array[63, byte]
     queuedBytes*: Table[WebSocket, int]
     closingWebSockets*: HashSet[WebSocket]
     activeWebSockets*: HashSet[WebSocket]
@@ -409,11 +417,6 @@ type
       ## is per lane.
     laneAssignCounter*: Atomic[int]
       ## Round-robin claim counter handing each spawned worker its lane.
-    enqueueEpoch*: Atomic[int]
-      ## Bumped on every lane enqueue. An idle worker re-woken by the steal
-      ## poll compares it against the snapshot its last scan took and
-      ## re-sleeps on one atomic load when nothing was enqueued anywhere,
-      ## instead of taking lanes.len - 1 foreign lane locks every 25ms.
     requestPool*: array[requestPoolCap, Request]
     requestPoolLen*: int
     websocketClaimed*: Table[WebSocket, bool]
@@ -423,12 +426,42 @@ type
     awaitingDispatchPending*: Atomic[int]
     queuedEventBytes*: Table[WebSocket, int]
     websocketGoneSince*: Table[WebSocket, float64]
-    rejectedConnections*, rejectedTasks*, acceptFailures*: Atomic[int]
+    # The hot counters are padded to one 64-byte line each. Packed together
+    # they shared a single line, and one dispatched request performs several
+    # read-modify-writes on it from the reactor and worker cores, so every
+    # request ping-ponged the line across cores. The unexported pads keep
+    # each counter's line free of neighbors even when this object's base is
+    # not 64-byte aligned (the counters are then exactly 64 bytes apart,
+    # which still puts every pair on different lines).
+    countersPad: array[64, byte]
+    queuedTasks*: Atomic[int]
+    queuedTasksPad: array[56, byte]
+    busyWorkers*: Atomic[int]
+    busyWorkersPad: array[56, byte]
+    totalRequests*: Atomic[int]
+    totalRequestsPad: array[56, byte]
+    enqueueEpoch*: Atomic[int]
+      ## Bumped on every lane enqueue. An idle worker re-woken by the steal
+      ## poll compares it against the snapshot its last scan took and
+      ## re-sleeps on one atomic load when nothing was enqueued anywhere,
+      ## instead of taking lanes.len - 1 foreign lane locks every 25ms.
+    enqueueEpochPad: array[56, byte]
+    totalBytesRead*: Atomic[int]
+    totalBytesReadPad: array[56, byte]
+    totalBytesWritten*: Atomic[int]
+    totalBytesWrittenPad: array[56, byte]
+    acceptFailures*: Atomic[int]
+    acceptFailuresPad: array[56, byte]
+    rejectedConnections*: Atomic[int]
+    rejectedConnectionsPad: array[56, byte]
+    rejectedTasks*: Atomic[int]
+    rejectedTasksPad: array[56, byte]
     slowConsumerCloses*: Atomic[int]
+    slowConsumerClosesPad: array[56, byte]
     websocketsDropped*: Atomic[int]
+    websocketsDroppedPad: array[56, byte]
     eventBytesDropped*: Atomic[int]
-    queuedTasks*, busyWorkers*, totalRequests*: Atomic[int]
-    totalBytesRead*, totalBytesWritten*: Atomic[int]
+    eventBytesDroppedPad: array[56, byte]
     lastRejectedLogAt*, lastAcceptFailureLogAt*: Atomic[int64] # Monotonic ticks
     logHandlerFailed*: Atomic[bool]
     maxAwaitingDispatch*: int
