@@ -12,14 +12,18 @@ name: BSD check
 on:
   push:
     branches: [main]
+    # The typecheck below compiles the full import closure of the facade
+    # (reactor, workers, response_io with its per-OS sendfile branches, ...),
+    # not just the two files a narrow filter once named; any src/ change can
+    # break the FreeBSD target. This also gives every main commit a run, so
+    # the RELEASING.md pre-flight item "bsd-check green on the tagged commit"
+    # is satisfiable.
     paths:
-      - 'src/qummy/static_files.nim'
-      - 'src/qummy.nim'
+      - 'src/**'
       - '.github/workflows/bsd-check.yml'
   pull_request:
     paths:
-      - 'src/qummy/static_files.nim'
-      - 'src/qummy.nim'
+      - 'src/**'
       - '.github/workflows/bsd-check.yml'
   workflow_dispatch:
 
