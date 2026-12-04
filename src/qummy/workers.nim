@@ -274,6 +274,7 @@ proc workerProc*(server: Server) {.raises: [].} =
 
   var finishedRequest: Request = nil
   var stealCursor = laneIdx
+  var scannedEpoch = 0
   while true:
     if finishedRequest != nil:
       var pooled = false
@@ -306,23 +307,41 @@ proc workerProc*(server: Server) {.raises: [].} =
         break
       # The own lane is empty. Blocking capacity is global, not per lane:
       # a request must never wait behind this lane's busy workers while
-      # another lane's worker sits idle, so steal before sleeping.
+      # another lane's worker sits idle, so steal before sleeping. The
+      # scan takes lanes.len - 1 foreign locks, so it runs only when the
+      # enqueue epoch moved since this worker's last scan: an idle worker
+      # re-woken by the 25ms poll on a quiet server re-sleeps after one
+      # atomic load (C01-3).
       release(lane.lock)
       if finishedRequest != nil:
         deallocShared(finishedRequest)
         finishedRequest = nil
-      var probed = 0
-      while probed < server.lanes.len - 1 and not haveTask:
-        inc probed
-        inc stealCursor
-        let victim = addr server.lanes[stealCursor mod server.lanes.len]
-        if tryAcquire(victim.lock):
-          # A shutdown-signalled lane keeps its queue for drainWorkerLanes:
-          # stealing from it would dispatch a handler past close().
-          if victim.queue.len > 0 and not victim.destroyCalled:
-            task = victim.queue.popFirst()
-            haveTask = true
-          release(victim.lock)
+      let epochNow = server.enqueueEpoch.load(moAcquire)
+      if epochNow != scannedEpoch:
+        # Snapshot before scanning: an enqueue landing mid-scan bumps the
+        # epoch again, so the next wake rescans instead of skipping it.
+        scannedEpoch = epochNow
+        var probed = 0
+        while probed < server.lanes.len - 1 and not haveTask:
+          inc stealCursor
+          let victimIdx = stealCursor mod server.lanes.len
+          if victimIdx == laneIdx:
+            # The own lane was already checked under its lock above; it does
+            # not count as a probe. Skipping without counting keeps every
+            # scan covering all lanes.len - 1 foreign lanes, which the epoch
+            # gate relies on: a scan that consumed the epoch but skipped a
+            # foreign lane would strand that lane's tasks until the next
+            # enqueue anywhere.
+            continue
+          inc probed
+          let victim = addr server.lanes[victimIdx]
+          if tryAcquire(victim.lock):
+            # A shutdown-signalled lane keeps its queue for drainWorkerLanes:
+            # stealing from it would dispatch a handler past close().
+            if victim.queue.len > 0 and not victim.destroyCalled:
+              task = victim.queue.popFirst()
+              haveTask = true
+            release(victim.lock)
       if haveTask:
         break
       # Nothing to steal. Sleep on the own lane's condvar: enqueues into
@@ -389,6 +408,7 @@ proc postTask*(server: Server, task: WorkerTask): bool {.raises: [].} =
   withLock lane.lock:
     lane.queue.addLast(task)
     shouldSignal = lane.waitingWorkers > 0
+  discard server.enqueueEpoch.fetchAdd(1, moRelease)
   if shouldSignal:
     signal(lane.cond)
   true
@@ -683,6 +703,7 @@ proc flushPendingTasks*(
       wakeAllWaiting = toSignal == lane.waitingWorkers
   if admitted > 0:
     discard server.totalRequests.fetchAdd(admitted, moRelaxed)
+    discard server.enqueueEpoch.fetchAdd(admitted, moRelease)
   if toSignal == 1:
     signal(lane.cond)
   elif toSignal > 1:

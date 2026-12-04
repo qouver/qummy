@@ -404,6 +404,11 @@ type
       ## is per lane.
     laneAssignCounter*: Atomic[int]
       ## Round-robin claim counter handing each spawned worker its lane.
+    enqueueEpoch*: Atomic[int]
+      ## Bumped on every lane enqueue. An idle worker re-woken by the steal
+      ## poll compares it against the snapshot its last scan took and
+      ## re-sleeps on one atomic load when nothing was enqueued anywhere,
+      ## instead of taking lanes.len - 1 foreign lane locks every 25ms.
     requestPool*: array[requestPoolCap, Request]
     requestPoolLen*: int
     websocketClaimed*: Table[WebSocket, bool]
