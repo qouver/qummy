@@ -178,7 +178,9 @@ tree does not have.
 
 Since 0.6.0 Qummy requires Nim 2.2.6 or newer, `--threads:on` and `--mm:orc`
 (or `--mm:arc`). A project still on Nim 1.6.x cannot install it; raise the
-toolchain first.
+toolchain first. On the 2.4 line use 2.4.2: 2.4.0 has an ORC destructor
+segfault under `-d:release` (nim-lang/Nim#26707, fixed in 2.4.2) and no
+2.4.1 exists.
 
 ## Compatibility policy
 

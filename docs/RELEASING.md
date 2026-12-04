@@ -20,7 +20,13 @@ All true before the tag exists:
 - `main` is green on all five checks.
 - The isolated `macos.yml`, `windows.yml` and `bsd-check.yml` workflows are
   green on the commit being tagged. They are not required checks, so a red one
-  does not block the merge; look at them deliberately.
+  does not block the merge; look at them deliberately. `macos-retry.yml`
+  re-runs a macOS run the hosted scheduler cancelled with zero steps executed
+  (bounded to two attempts), so a retried-then-green macOS run counts.
+- `soak.yml` has been dispatched on the commit being tagged and is green.
+  The workflow accepts `workflow_dispatch` (with an optional chaos-phase
+  duration) exactly so a release can run it on demand; the Monday cron alone
+  does not cover a tag cut mid-week.
 - Upstream `guzba/mummy` is re-checked (`gh api repos/guzba/mummy/commits`:
   HEAD still the fork point, or the delta triaged); record the check date in
   `docs/UPSTREAM.md`.
@@ -52,6 +58,12 @@ lock file to update. The next tag of any of them is the trigger to look.
   2.2.14 hardened `asynchttpserver` and `httpclient` against this server's
   framing class, and those fixes carry no CVE id, so no advisory feed surfaces
   them. `src/` imports neither, but the next release may touch a module we do.
+- **Watch item: `--strings:sso` (Nim 2.4+).** The receive path is built on the
+  raw string-pointer pattern (`moveMem` shifts, `copyMem` header encode) that
+  the 2.4 porting guide flags for migration. It compiles under the switch, but
+  runtime semantics on SSO strings are untested: never enable `--strings:sso`
+  in a release or benchmark build assuming it is free. Port to
+  `beginStore`/`readRawData` only if a consumer asks.
 
 The audit behind those statements is not kept in the repository: it is a dated
 snapshot, and this section is the part that has to stay true.
@@ -93,9 +105,11 @@ installing; we do not tag per merge. A fix that cannot wait may ship the same
 day as its own patch tag (0.9.1 followed 0.9.0 by five hours on 2026-12-02),
 but a same-day patch still goes through the full pre-flight.
 
-`CHANGELOG.md` carries an `## Unreleased` heading below the intro lines.
-Merged work that has no tag yet accumulates there; cutting a release renames
-that heading to the version and date.
+The convention: between releases, `CHANGELOG.md` carries an `## Unreleased`
+heading below the intro lines, and merged work that has no tag yet accumulates
+there; cutting a release renames that heading to the version and date. The
+heading is opened by the first merge that needs it, so it may be absent right
+after a release; its absence is not a missing-release error.
 
 ## A tag is permanent
 

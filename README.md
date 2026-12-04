@@ -65,6 +65,9 @@ curl http://localhost:8080/
 ```
 
 Needs Nim 2.2.6 or newer, `--threads:on` and `--mm:orc` (or `--mm:arc`).
+On the 2.4 line use 2.4.2: 2.4.0 ships an ORC destructor segfault under
+`-d:release` ([nim-lang/Nim#26707](https://github.com/nim-lang/Nim/issues/26707),
+fixed in 2.4.2) and no 2.4.1 exists.
 Pin a specific release:
 
 ```sh
