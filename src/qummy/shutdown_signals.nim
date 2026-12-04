@@ -7,9 +7,10 @@
 ## a watcher thread performs the actual `close()` call, which is documented
 ## safe to call concurrently while the server is running. The previously
 ## installed handlers are restored when `serve` returns. Signals are
-## process-wide, so with several servers in one process the first `serve`
-## to see the signal closes its server; there is still no config reload —
-## restart is the reload story.
+## process-wide and the flag stays set, so one SIGTERM closes *every*
+## watching server in the process — the right behavior for a supervisor
+## stopping the whole process. There is still no config reload — restart
+## is the reload story.
 ##
 ## On Windows this module is empty: the equivalent (`SetConsoleCtrlHandler`)
 ## is out of scope for now, and `close()` from application code remains the
@@ -83,11 +84,13 @@ when defined(posix) and not defined(nimdoc):
       return nil
 
   proc stopShutdownSignalWatch*(
-    watch: ShutdownSignalWatch
+    watch: var ShutdownSignalWatch
   ) {.raises: [], gcsafe.} =
     ## Stops the watcher thread and restores the previously installed signal
-    ## handlers. `serve` defers this, so the watcher never outlives the
-    ## `serve` call that spawned it; a nil watch is a no-op.
+    ## handlers, then nils the handle so a second call is a no-op. `serve`
+    ## stops the watch before the server is destroyed (and defers a stop for
+    ## the error paths), so the watcher can never call `close()` on a freed
+    ## server; a nil watch is a no-op.
     if watch == nil:
       return
     watch.done.store(true, moRelease)
@@ -97,3 +100,27 @@ when defined(posix) and not defined(nimdoc):
       discard sigaction(SIGTERM, watch.oldTerm, nil) # restore is best-effort
       discard sigaction(SIGHUP, watch.oldHup, nil) # restore is best-effort
     deallocShared(watch)
+    watch = nil
+
+else:
+  # Non-POSIX targets (and nimdoc) get inert stubs so `serve`/`serveUnix`
+  # can run the same install/stop sequence on every platform.
+  import ./server_types
+
+  type
+    ShutdownSignalWatch* = ptr ShutdownSignalWatchObj
+      ## Inert stand-in for the POSIX watcher; always nil.
+    ShutdownSignalWatchObj = object
+
+  proc installShutdownSignalWatch*(
+    server: Server,
+    closeProc: proc (server: Server) {.raises: [], gcsafe.}
+  ): ShutdownSignalWatch {.raises: [], gcsafe.} =
+    ## Stub: no signal watch exists on this target. Returns nil.
+    nil
+
+  proc stopShutdownSignalWatch*(
+    watch: var ShutdownSignalWatch
+  ) {.raises: [], gcsafe.} =
+    ## Stub: no-op.
+    watch = nil
