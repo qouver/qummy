@@ -199,7 +199,7 @@ leads every scenario, and holds p99 under 2.6 ms on every keep-alive
 scenario. The
 dispatch handoff, not the reactor, is what the 4 KiB body stresses. Peak RSS now separates the configurations as much as the
 runtimes: real bodies in flight push dispatched to 64.6 MB on echo (the
-80-worker pool each holding a 4 KiB request), while inline stays at
+100-worker pool each holding a 4 KiB request), while inline stays at
 15.6 MB; axum (3.4-8.4 MB) and zig (3.0-5.4 MB) remain the memory
 leaders, node the outlier at 68-106 MB.
 
@@ -303,7 +303,7 @@ against 2.4.2, and `wrk` shares the VM's 4 vCPUs with every server.
 
 Peak RSS tells the same story as on macOS, amplified by epoll's higher
 request rates: real 4 KiB bodies in flight push dispatched to 62.2 MB on
-echo (the 40-worker pool each holding a request) while inline stays at
+echo (the 100-worker pool each holding a request) while inline stays at
 9.1 MB; axum peaks at 9.4 MB, zig at 13.4 MB, go at 15.2 MB, and node and
 fastify at 88-120 MB.
 
