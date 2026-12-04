@@ -105,7 +105,7 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
 
 
 proc waitCloseSignaling(server: Server) {.raises: [].} =
-  ## Ensures any concurrent `close()` that won `ssServing -> ssClosing` has
+  ## Ensures a concurrent `close()` that won `ssServing -> ssClosing` has
   ## finished iterating `server.reactors` before `destroy()` frees them.
   var expected = ssServing.uint8
   if not server.lifecycleState.compareExchange(
@@ -196,15 +196,12 @@ proc serve*(
   port: Port,
   address = "localhost"
 ) {.raises: [QummyError].} =
-  ## The server will serve on the address and port. The default address is
-  ## localhost. Use "0.0.0.0" for IPv4 wildcard or "::" for IPv6/dual-stack
-  ## wildcard (with caution), or "::1" for IPv6 loopback.
-  ## This call does not return unless server.close() is called from another
-  ## thread.
-  ## On POSIX, `serve` installs SIGTERM and SIGHUP handlers that call
-  ## `close()` — the full `shutdownDrainTimeout` drain runs — and restores
-  ## the previous handlers when `serve` returns. There is no config reload;
-  ## restart is the reload story.
+  ## Serves on the address and port (default localhost; use "0.0.0.0" for
+  ## IPv4 wildcard, "::" for IPv6/dual-stack wildcard with caution, or "::1"
+  ## for IPv6 loopback). Does not return unless `close()` is called from
+  ## another thread. On POSIX, SIGTERM and SIGHUP run the full
+  ## `shutdownDrainTimeout` drain via `close()`; the previous handlers are
+  ## restored when `serve` returns. There is no config reload.
 
   var expected = ssInit.uint8
   if not server.lifecycleState.compareExchange(
@@ -243,7 +240,7 @@ proc serve*(
       createThread(server.reactorThreads[i - 1], reactorProc, server.reactors[i])
       inc server.reactorThreadsStarted
   except Exception:
-    # Stop any secondary reactors already spawned before destroying shared state.
+    # Stop secondary reactors already spawned before destroying shared state.
     server.stopStartedReactors()
     server.waitCloseSignaling()
     server.destroy(true)
@@ -264,7 +261,9 @@ proc serveUnix*(
   ## The file is created with `permissions` (default `0o660`). An existing
   ## socket is replaced only when nothing is listening on it; a live socket,
   ## or any regular file at that path, raises `QummyError`. On `close()` the
-  ## file is removed only if this server still owns it.
+  ## file is removed only if this server still owns it. Like `serve`, SIGTERM
+  ## and SIGHUP run the full shutdown drain and the prior handlers are
+  ## restored when `serveUnix` returns.
   when not defined(posix) or defined(nimdoc):
     raise newException(QummyError, "serveUnix requires a POSIX target")
   else:
@@ -303,6 +302,9 @@ proc serveUnix*(
       server.destroy(true)
       raise currentExceptionAsQummyError()
 
+    when defined(posix) and not defined(nimdoc):
+      let signalWatch = installShutdownSignalWatch(server, close)
+      defer: stopShutdownSignalWatch(signalWatch)
     server.runReactors()
 
 proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
@@ -452,9 +454,8 @@ proc newServer*(
   ## Creates a new HTTP/1.1 and WebSocket server.
   ##
   ## Pass `config = serverConfig(...)` to override bounds, thread counts, or
-  ## deadlines from `defaultServerConfig()`. `validate(config)` runs strictly
-  ## fail-closed and raises `QummyError` on any invalid bound or negative
-  ## timeout (`0.0` explicitly disables a timeout).
+  ## deadlines from `defaultServerConfig()`; `validate(config)` runs strictly
+  ## fail-closed on any invalid bound or negative timeout.
   ##
   ## Handlers execute on worker threads unless `config.inlineHandler` is `true`
   ## (strictly opt-in for fast, non-blocking HTTP handlers only; blocking I/O
@@ -528,9 +529,8 @@ proc newServer*(
     initLock(result.requestPoolLock)
     result.locksInitialized = true
     # One lane per reactor, capped by the worker count so no lane is left
-    # without a worker to drain it (a workerless lane would hold requests
-    # forever). With no workers at all (inline-only or qummyNoWorkers) a
-    # single lane keeps the queue indexable.
+    # without a worker to drain it. With no workers at all (inline-only or
+    # qummyNoWorkers) a single lane keeps the queue indexable.
     initWorkerLanes(result, max(1, min(ioThreadCount, workerThreads)))
 
     for i in 0 ..< ioThreadCount:
@@ -540,8 +540,8 @@ proc newServer*(
       createThread(result.workerThreads[i], workerProc, result)
       inc result.threadsStarted
   except Exception:
-    # Defect included: whatever was initialised is torn down before the
-    # failure is reported, so a half-built server is never handed back.
+    # Whatever was initialised is torn down before the failure is
+    # reported: a half-built server is never handed back.
     result.destroy(true)
     raise currentExceptionAsQummyError()
 
