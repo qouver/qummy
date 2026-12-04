@@ -73,7 +73,7 @@ jobs:
       - name: SECURITY.md pins and supported line must match the tag
         # SECURITY.md is the first document a security team reads: its
         # upgrade pin and its "latest minor" claim go false the day a new
-        # minor tags unless they move with it (ENT-01).
+        # minor tags unless they move with it.
         run: |
           pin=$(sed -nE 's/^nimble install qummy@([^[:space:]]+)$/\1/p' SECURITY.md)
           if [ "$pin" != "$GITHUB_REF_NAME" ]; then
