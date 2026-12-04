@@ -2,7 +2,7 @@
 ## flush, `maxQueuedLines` bounding with `droppedLines()` and one-shot stderr
 ## reporting, write-error one-shot stderr reporting, and multithreaded close.
 
-import qummy/common, qummy/fileloggers
+import qummy/common, qummy/fileloggers, qummy/log_escape
 import std/[json, os, osproc, sequtils, strutils, unicode]
 when defined(posix):
   import std/posix
@@ -292,6 +292,34 @@ block:
     "csi\u{009B}31m osc\u{009D}0;t\u{0087} del\u{007F} end caf\u{00E9}",
     repr(obj["msg"].getStr())
   echo "  JSON C1/DEL escaped as \\u00XX"
+
+# 7c. The shared escaper leaf (qummy/log_escape) pins the byte-level contract
+# once for both log producers (DRY-1): the JSON escaper emits the canonical
+# \u00XX form for every C0 control (no \n-style short escapes), \" and \\,
+# \u007f for DEL, \u00XX for C1, U+FFFD per invalid byte, and passes valid
+# UTF-8 >= U+00A0 through; the text escaper keeps its \xNN form.
+block:
+  doAssert log_escape.jsonEscape("plain ascii") == "plain ascii"
+  doAssert log_escape.jsonEscape("quote\"back\\slash") ==
+    "quote\\\"back\\\\slash"
+  doAssert log_escape.jsonEscape("\b\f\n\r\t") ==
+    "\\u0008\\u000c\\u000a\\u000d\\u0009"
+  doAssert log_escape.jsonEscape("\x00\x1f") == "\\u0000\\u001f"
+  doAssert log_escape.jsonEscape("del\x7fhere") == "del\\u007fhere"
+  doAssert log_escape.jsonEscape("csi\xC2\x9B osc\xC2\x9D st\xC2\x9C") ==
+    "csi\\u009b osc\\u009d st\\u009c"
+  doAssert log_escape.jsonEscape("bad\xFFbyte") == "bad\\ufffdbyte"
+  doAssert log_escape.jsonEscape("overlong\xC0\xAF") == "overlong\\ufffd\\ufffd"
+  doAssert log_escape.jsonEscape("surrogate\xED\xA0\x80") ==
+    "surrogate\\ufffd\\ufffd\\ufffd"
+  doAssert log_escape.jsonEscape("caf\xC3\xA9 \xF0\x9F\x98\x80") ==
+    "caf\xC3\xA9 \xF0\x9F\x98\x80"
+  doAssert escapeControlChars("tab\there") == "tab\\x09here"
+  doAssert escapeControlChars("del\x7fhere") == "del\\x7fhere"
+  doAssert escapeControlChars("csi\xC2\x9B31m") == "csi\\xc2\\x9b31m"
+  doAssert escapeControlChars("bad\xFFbyte") == "bad\\xffbyte"
+  doAssert escapeControlChars("caf\xC3\xA9") == "caf\xC3\xA9"
+  echo "  shared log_escape byte-level contract"
 
 # 8. nil FileLogger close/log/droppedLines safety and var FileLogger double-close.
 block:

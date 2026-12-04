@@ -88,6 +88,11 @@ proc getOrDefault*(pathParams: PathParams, key, default: string): string =
   if key in pathParams: pathParams[key] else: default
 
 proc echoLogger*(level: LogLevel, args: varargs[string]) =
+  ## The default `logHandler`: a synchronous write to stdout on whatever
+  ## reactor or worker thread is logging. A stalled stdout (a blocked log
+  ## collector, `docker logs` backpressure) stalls that IO thread mid-pass,
+  ## and no timeout covers it. Production deployments should use
+  ## `newFileLogger` (a queued writer thread) or an async custom handler.
   if args.len == 1:
     echo args[0]
   else:
