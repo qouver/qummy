@@ -183,6 +183,7 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
       clientSocket: request.clientSocket,
       clientId: request.clientId,
       reactorIdx: request.reactorIdx,
+      serial: request.streamSerial,
       request: request,
       inlineDataEntry: request.inlineDataEntry,
       inlineNeedsClose: request.inlineNeedsClose,

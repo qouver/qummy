@@ -13,7 +13,9 @@ import std/[atomics, nativesockets, os]
 
 var
   retained: ResponseStream
+  retainedKA: ResponseStream
   bStarted, finishDone: Atomic[bool]
+  kaStarted, kaDone: Atomic[bool]
 
 proc handler(request: Request) {.gcsafe.} =
   case request.path
@@ -28,6 +30,19 @@ proc handler(request: Request) {.gcsafe.} =
     while not finishDone.load():
       sleep(5)
     doAssert stream.writeChunk("b")
+    stream.finish()
+  of "/kn":
+    # Keep-alive: the stream is finished properly, but a copy is retained.
+    var stream = request.startStream(200)
+    {.cast(gcsafe).}: retainedKA = stream
+    doAssert stream.writeChunk("n")
+    stream.finish()
+  of "/kn1":
+    var stream = request.startStream(200)
+    kaStarted.store(true)
+    while not kaDone.load():
+      sleep(5)
+    doAssert stream.writeChunk("m")
     stream.finish()
   else:
     request.respond(404)
@@ -62,6 +77,35 @@ proc exercise(port: Port, mode: string) =
     doAssert "\r\n0\r\n\r\n" in captureB,
       mode & ": stale finish() on A's stream broke B's stream: " & repr(captureB)
     echo "  ", mode, ": retained stream is inert; B's stream is intact"
+
+  block keepAliveReuse:
+    # The registry key is the connection: on a keep-alive connection a stream
+    # from request N must not validate once request N+1 has started its own
+    # stream. The per-stream serial is what tells them apart.
+    kaStarted.store(false)
+    kaDone.store(false)
+    let socket = openTcpSocket(port)
+    sendAll(socket, "GET /kn HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let first = recvFor(socket, 1000)
+    doAssert "\r\n1\r\nn\r\n" in first and "\r\n0\r\n\r\n" in first,
+      mode & ": " & repr(first)
+    sendAll(socket,
+      "GET /kn1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    while not kaStarted.load():
+      sleep(5)
+    {.cast(gcsafe).}:
+      doAssert not retainedKA.writeChunk("zz"),
+        mode & ": retained stream accepted a chunk beside a live stream"
+      retainedKA.finish()
+    kaDone.store(true)
+    let second = recvUntilClose(socket)
+    socket.close()
+    doAssert "zz" notin second,
+      mode & ": retained stream injected into the next stream: " & repr(second)
+    doAssert "\r\n1\r\nm\r\n" in second, mode & ": " & repr(second)
+    doAssert "\r\n0\r\n\r\n" in second,
+      mode & ": retained finish() broke the next stream: " & repr(second)
+    echo "  ", mode, ": a finished request's retained stream cannot touch the next stream"
 
 let dispatchedServer = newServer(handler, config = serverConfig(
   ioThreads = 1, workerThreads = 1

@@ -274,10 +274,9 @@ proc drainPipelinedParse*(
 ) {.raises: [IOSelectorsException], gcsafe.} =
   ## Parses requests that were already in `recvBuf` when their connection's
   ## previous response got queued. Bounded by `maxRequestsPerRecvEvent` parsed
-  ## requests per pass, one request per connection in flight, so a pipelined
-  ## burst is answered one response cycle at a time, in arrival order. Entries
-  ## are taken oldest first: a newest-first pop never reaches the front of the
-  ## queue once more connections backlog than the budget, and a starved
+  ## requests per pass, one in flight per connection, answered in arrival
+  ## order. Entries are taken oldest first: a newest-first pop never reaches
+  ## the front once more connections backlog than the budget, and a starved
   ## connection has no new Read event coming for bytes already received.
   var parsed = 0
   while reactor.pipelinedPending.len > 0 and parsed < maxRequestsPerRecvEvent:
@@ -1203,6 +1202,7 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
           closeOutgoingFile(addr buf)
         r.responseQueue.setLen(0)
         r.activeStreams.clear()
+        r.activeStreamSerials.clear()
         r.activeStreamsLen.store(0, moRelease)
     for conn in r.incomingQueue:
       conn.clientSocket.close()

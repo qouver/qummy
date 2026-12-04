@@ -113,20 +113,20 @@ type
     allowMethods*: string
     inlineDataEntry*: DataEntry
     inlineNeedsClose*: ptr bool
+    streamSerial*: uint64 ## Serial of the stream this request started (0 = none); copied by the termination fallback.
 
   Request* = ptr RequestObj
 
   ResponseStream* = object
     ## Handle for writing an HTTP/1.1 chunked response incrementally (e.g.
-    ## Server-Sent Events or large streamed payloads) via `startStream`,
-    ## `writeChunk`, and `finish`.
-    ## A stream is valid only until its handler returns: the server terminates
-    ## any stream still open then, and a retained copy is inert (`writeChunk`
-    ## returns false, `finish` does nothing).
+    ## Server-Sent Events) via `startStream`, `writeChunk`, and `finish`.
+    ## Valid only until the handler returns: the server terminates any stream
+    ## still open then, and a retained copy is inert.
     server*: Server
     clientSocket*: SocketHandle
     clientId*: uint64
     reactorIdx*: uint16
+    serial*: uint64 ## Distinguishes this stream from a later one on the same connection.
     request*: Request
     inlineDataEntry*: DataEntry
     inlineNeedsClose*: ptr bool
@@ -207,8 +207,7 @@ type
     maxConnections*: int
     maxQueuedTasks*: int
     maxQueuedBytes*: int
-      ## Cap on one connection's queued send bytes (WebSocket frames and HTTP
-      ## stream chunks); past it the send is refused and the connection closed.
+      ## Cap on one connection's queued send bytes (WS frames, stream chunks).
     maxQueuedEventBytes*: int
     maxAwaitingDispatch*: int
     headerTimeout*: float64
@@ -309,7 +308,7 @@ type
     incomingQueue*: seq[IncomingConnection]
     incomingLock*: Lock
     incomingEventArmed*: bool # Protected by incomingLock
-    # One line per Dekker wakeup flag: adjacent bytes false-shared on every poll.
+    # One padded slot per Dekker wakeup flag, for the same reason.
     wakeupPad: array[64, byte]
     ioInSelect*: Atomic[bool]
     ioInSelectPad: array[63, byte]
@@ -325,6 +324,8 @@ type
     activeWebSocketsLen*: Atomic[int]
     activeStreams*: HashSet[tuple[clientSocket: SocketHandle, clientId: uint64]]
     activeStreamsLen*: Atomic[int]
+    activeStreamSerials*: Table[tuple[clientSocket: SocketHandle, clientId: uint64], uint64]
+    streamSerial*: Atomic[uint64] # Bumped once per started stream
     liveWebSocketCount*: int
     goneEventQueuesPending*: int
     closeDancesPending*: int
@@ -429,8 +430,8 @@ type
     awaitingDispatchPending*: Atomic[int]
     queuedEventBytes*: Table[WebSocket, int]
     websocketGoneSince*: Table[WebSocket, float64]
-    # The hot counters get one 64-byte line each: packed together, every
-    # request's read-modify-writes ping-ponged their shared line across cores.
+    # One padded slot per hot counter: packed together, every request's
+    # read-modify-writes ping-ponged their shared cache line across cores.
     countersPad: array[64, byte]
     queuedTasks*: Atomic[int]
     queuedTasksPad: array[56, byte]
@@ -440,8 +441,7 @@ type
     totalRequestsPad: array[56, byte]
     enqueueEpoch*: Atomic[int]
       ## Bumped on every lane enqueue; an idle worker re-woken by the steal
-      ## poll re-sleeps on one atomic load when nothing was enqueued anywhere,
-      ## instead of taking lanes.len - 1 foreign lane locks every 25ms.
+      ## poll re-sleeps on one load when nothing was enqueued anywhere.
     enqueueEpochPad: array[56, byte]
     totalBytesRead*: Atomic[int]
     totalBytesReadPad: array[56, byte]
@@ -790,69 +790,65 @@ proc clearActiveStream*(
   if reactor.activeStreamsLen.load(moAcquire) > 0:
     withLock reactor.responseQueueLock:
       reactor.activeStreams.excl((clientSocket, clientId))
+      reactor.activeStreamSerials.del((clientSocket, clientId))
       reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
 
 proc streamRegistered*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
-  ## Shared liveness oracle for a stream: present from `startStream` until
-  ## finish, termination, or teardown. Safe after the owning Request is gone.
+  ## Shared liveness oracle for one stream (key → serial): present from
+  ## `startStream` until finish/teardown; a mismatch means an inert copy.
   let reactor = stream.server.owningReactor(stream.reactorIdx)
-  if reactor.activeStreamsLen.load(moAcquire) == 0:
+  if stream.serial == 0 or reactor.activeStreamsLen.load(moAcquire) == 0:
     return false
   withLock reactor.responseQueueLock:
-    result = (stream.clientSocket, stream.clientId) in reactor.activeStreams
+    result = reactor.activeStreamSerials.getOrDefault(
+      (stream.clientSocket, stream.clientId), 0) == stream.serial
 
 proc isStreamAlive*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
   not (stream.closed or stream.isHead or stream.server == nil) and
     streamRegistered(stream)
 
 proc enqueueStreamBuffer*(
-  reactor: Reactor,
-  stream: ResponseStream,
-  encoded: sink OutgoingBuffer,
-  op: StreamOp
+  reactor: Reactor, stream: ResponseStream,
+  encoded: sink OutgoingBuffer, op: StreamOp
 ): bool {.inline, raises: [], gcsafe.} =
   let key = (stream.clientSocket, stream.clientId)
-  var op = op
-  var refused = false
-  if op == soChunk and not stream.isHead and
-    stream.server.maxQueuedBytes > 0:
-    # Chunk bytes count against `maxQueuedBytes` like WebSocket frames
-    # (released in afterSend). Past the cap the chunk becomes a close marker.
-    let frameLen = encoded.buffer1.len + encoded.buffer2.len
-    withLock reactor.sendQueueLock:
-      let wsKey = reactor.wsHandle(stream.clientSocket, stream.clientId)
-      let queued = reactor.queuedBytes.getOrDefault(wsKey)
-      if queued + frameLen > stream.server.maxQueuedBytes:
-        refused = true
-      else:
-        encoded.countedBytes = frameLen
-        reactor.queuedBytes[wsKey] = queued + frameLen
-    if refused:
-      let server = stream.server
-      let count = server.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
-      if shouldLogRateLimited(server.lastRejectedLogAt, getMonoTime().ticks):
-        server.log(
-          DebugLevel, "Closed HTTP stream, queued bytes past maxQueuedBytes ",
-          $server.maxQueuedBytes, " (", $count, " slow consumers closed so far)"
-        )
-      encoded = OutgoingBuffer(
-        clientSocket: stream.clientSocket, clientId: stream.clientId,
-        isStreamContinuation: true, closeConnection: true
-      )
-      op = soFinish
-  var shouldTrigger = false
+  var refused, shouldTrigger = false
   withLock reactor.responseQueueLock:
     case op
     of soStart:
       reactor.activeStreams.incl(key)
+      reactor.activeStreamSerials[key] = stream.serial
       reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
       result = true
     of soChunk:
-      if key notin reactor.activeStreams:
+      # Serial check first: a refused chunk must never have counted bytes,
+      # or a finish/teardown race leaks them into the next stream's budget.
+      if reactor.activeStreamSerials.getOrDefault(key, 0) != stream.serial:
         return false
-      result = true
+      if not stream.isHead and stream.server.maxQueuedBytes > 0:
+        # Chunk bytes count against `maxQueuedBytes` like WebSocket frames
+        # (released in afterSend); past the cap the chunk becomes a close
+        # marker. Lock order: responseQueueLock, then sendQueueLock.
+        let frameLen = encoded.buffer1.len + encoded.buffer2.len
+        withLock reactor.sendQueueLock:
+          let wsKey = reactor.wsHandle(stream.clientSocket, stream.clientId)
+          let queued = reactor.queuedBytes.getOrDefault(wsKey)
+          if queued + frameLen > stream.server.maxQueuedBytes:
+            refused = true
+          else:
+            encoded.countedBytes = frameLen
+            reactor.queuedBytes[wsKey] = queued + frameLen
+        if refused:
+          reactor.activeStreams.excl(key)
+          reactor.activeStreamSerials.del(key)
+          reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+          encoded = OutgoingBuffer(
+            clientSocket: stream.clientSocket, clientId: stream.clientId,
+            isStreamContinuation: true, closeConnection: true)
+      result = not refused
     of soFinish:
       reactor.activeStreams.excl(key)
+      reactor.activeStreamSerials.del(key)
       reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
       result = true
     reactor.responseQueue.add(move encoded)
@@ -861,9 +857,14 @@ proc enqueueStreamBuffer*(
       not reactor.responseEventArmed:
       reactor.responseEventArmed = true
       shouldTrigger = true
+  if refused:
+    let count = stream.server.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
+    if shouldLogRateLimited(stream.server.lastRejectedLogAt, getMonoTime().ticks):
+      stream.server.log(
+        DebugLevel, "Closed HTTP stream, queued bytes past maxQueuedBytes ",
+        $stream.server.maxQueuedBytes, " (", $count, " slow consumers closed)")
   if shouldTrigger:
     reactor.server.trigger(reactor.responseQueued)
-  result = result and not refused
 
 proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.
