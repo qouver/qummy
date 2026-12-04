@@ -908,7 +908,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
               dataEntry.recvBuf.setLen(dataEntry.recvBuf.len * 2)
 
             let requested =
-              (dataEntry.recvBuf.len - dataEntry.bytesReceived).cint
+              syscallLen(dataEntry.recvBuf.len - dataEntry.bytesReceived)
             let bytesReceived = readyKey.fd.SocketHandle.recv(
               dataEntry.recvBuf[dataEntry.bytesReceived].addr,
               requested,

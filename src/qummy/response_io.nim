@@ -87,12 +87,10 @@ proc send*(
   data: sink string,
   kind = TextMessage,
 ) {.raises: [], gcsafe.} =
-  ## Enqueues the message to be sent over the WebSocket connection.
-  ##
-  ## A peer that stops reading cannot make this queue grow without bound: once
-  ## the bytes queued for this connection would pass `maxQueuedBytes`, the
-  ## connection is closed with code 1013 (Try Again Later) instead, and later
-  ## sends are dropped. `server.slowConsumersClosed()` counts those closes.
+  ## Enqueues the message to be sent over the WebSocket connection. A peer
+  ## that stops reading cannot grow this queue without bound: past
+  ## `maxQueuedBytes` the connection is closed with 1013 (Try Again Later)
+  ## and later sends are dropped; `server.slowConsumersClosed()` counts them.
 
   if kind in {Ping, Pong} and data.len > 125:
     # RFC 6455 5.5: control frames must have a payload length of 125 bytes or less.
@@ -742,12 +740,10 @@ proc rejectHttp*(
   dataEntry: DataEntry,
   statusCode: int
 ): bool {.raises: [], gcsafe.} =
-  ## Answers with statusCode and a `Connection: close`, for a request that is
-  ## rejected before or instead of reaching a handler: a request the parser
-  ## refuses (400), a body over `maxBodyLen` (413) and a transfer the server
-  ## has no room for (503). Further bytes on the connection are discarded.
-  ## Returns false: the connection is closed by the select loop once the
-  ## response has been sent.
+  ## Answers with statusCode and a `Connection: close`, for a request
+  ## rejected before or instead of reaching a handler (400/413/503). Further
+  ## bytes on the connection are discarded. Returns false: the select loop
+  ## closes the connection once the response has been sent.
   var headers: HttpHeaders
   headers["Content-Length"] = "0"
   headers["Connection"] = "close"
@@ -841,6 +837,11 @@ proc upgradeToWebSocket*(
   request.respond(101, headers)
 
 
+proc syscallLen*(remaining: int): cint {.inline, raises: [], gcsafe.} =
+  ## One send/recv syscall length, clamped to `cint.high`: the conversion
+  ## wraps negative past 2 GiB, so a larger buffer must go out in steps.
+  cint min(remaining, int cint.high)
+
 proc trySendHead*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -849,8 +850,7 @@ proc trySendHead*(
   ## Sends from the head outgoing buffer without blocking, advancing its
   ## `bytesSent` by exactly what the kernel accepted. Distinguishes progress
   ## (`srSent`), transient backpressure (`srWouldBlock`), and fatal errors
-  ## (`srError`) so the Write-event path retries on EAGAIN/EWOULDBLOCK/EINTR
-  ## and `writeQueuedNow` closes dead sockets immediately.
+  ## (`srError`) so the Write path retries and dead sockets close at once.
   let outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
   # The file body is only reached once both in-memory buffers are on the wire,
   # so a header that spans several sends never interleaves with file bytes.
@@ -888,20 +888,20 @@ proc trySendHead*(
         else:
           clientSocket.send(
             outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
-            (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
+            syscallLen(outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent),
             sendFlags
           ).int
       else:
         clientSocket.send(
           outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
-          (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).cint,
+          syscallLen(outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent),
           sendFlags
         ).int
     else:
       let buffer2Pos = outgoingBuffer.bytesSent - outgoingBuffer.buffer1.len
       clientSocket.send(
         outgoingBuffer.buffer2[buffer2Pos].addr,
-        (outgoingBuffer.buffer2.len - buffer2Pos).cint,
+        syscallLen(outgoingBuffer.buffer2.len - buffer2Pos),
         sendFlags
       ).int
   if bytesSent > 0:
