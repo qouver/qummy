@@ -254,6 +254,16 @@ proc utf8SeqLen(text: string, i: int): int {.raises: [], gcsafe.} =
   else:
     0
 
+proc utf8SeqCp(text: string, i, n: int): uint32 {.raises: [], gcsafe.} =
+  ## Code point of the valid UTF-8 sequence of length `n` starting at `i`.
+  result =
+    case n
+    of 2: uint32(text[i].uint8 and 0x1F)
+    of 3: uint32(text[i].uint8 and 0x0F)
+    else: uint32(text[i].uint8 and 0x07)
+  for j in 1 ..< n:
+    result = (result shl 6) or uint32(text[i + j].uint8 and 0x3F)
+
 proc escapeControlChars(text: string): string {.raises: [], gcsafe.} =
   ## Renders C0 controls, DEL, C1 controls (U+0080..U+009F), and any byte
   ## that is not valid UTF-8 as `\xNN`, so a crafted path, User-Agent, or
@@ -281,13 +291,7 @@ proc escapeControlChars(text: string): string {.raises: [], gcsafe.} =
         result.add hex[b and 0x0F]
         inc i
       else:
-        var cp =
-          case n
-          of 2: uint32(b and 0x1F)
-          of 3: uint32(b and 0x0F)
-          else: uint32(b and 0x07)
-        for j in 1 ..< n:
-          cp = (cp shl 6) or uint32(text[i + j].uint8 and 0x3F)
+        let cp = utf8SeqCp(text, i, n)
         if cp >= 0x80'u32 and cp <= 0x9F'u32:
           for j in i ..< i + n:
             let cb = text[j].uint8
@@ -301,7 +305,9 @@ proc escapeControlChars(text: string): string {.raises: [], gcsafe.} =
 proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
   ## Escapes one string for an RFC 8259 object, matching `fileloggers.nim`: a
   ## byte that is not valid UTF-8 becomes U+FFFD, so one bad byte from a
-  ## client cannot turn the log line into invalid JSON.
+  ## client cannot turn the log line into invalid JSON. DEL and C1 controls
+  ## (U+0080..U+009F) become `\u00XX` for the same reason `escapeControlChars`
+  ## escapes them: a terminal tailing the log must not execute them.
   const hex = "0123456789abcdef"
   result = newStringOfCap(text.len + 8)
   var i = 0
@@ -318,6 +324,9 @@ proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
       result.add hex[b shr 4]
       result.add hex[b and 0x0F]
       inc i
+    elif b == 0x7F:
+      result.add "\\u007f"
+      inc i
     elif b < 0x80:
       result.add char(b)
       inc i
@@ -327,7 +336,13 @@ proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
         result.add "\\ufffd"
         inc i
       else:
-        result.add text[i ..< i + n]
+        let cp = utf8SeqCp(text, i, n)
+        if cp >= 0x80'u32 and cp <= 0x9F'u32:
+          result.add "\\u00"
+          result.add hex[cp shr 4]
+          result.add hex[cp and 0x0F]
+        else:
+          result.add text[i ..< i + n]
         i += n
 
 proc accessLogMiddleware*(

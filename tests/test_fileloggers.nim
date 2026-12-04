@@ -270,6 +270,29 @@ block:
   removeFile(path)
   echo "  JSON RFC 3629 UTF-8 validation (overlong, surrogates, > U+10FFFF)"
 
+# 7b. JSON mode escapes C1 controls and DEL as \u00XX (SEC03-1): a terminal
+# tailing the log must never see them raw; valid UTF-8 >= U+00A0 passes.
+block:
+  let path = tempPath("json-c1-del")
+  removeFile(path)
+  let logger = newFileLogger(path, format = lfJson)
+  logger.info("csi\xC2\x9B31m osc\xC2\x9D0;t\xC2\x87 del\x7F end caf\xC3\xA9")
+  logger.close()
+  let raw = readFile(path)
+  removeFile(path)
+  doAssert "\\u009b" in raw, repr(raw)
+  doAssert "\\u009d" in raw, repr(raw)
+  doAssert "\\u0087" in raw, repr(raw)
+  doAssert "\\u007f" in raw, repr(raw)
+  doAssert "caf\xC3\xA9" in raw, repr(raw)
+  for b in raw:
+    doAssert b.uint8 < 0x80 or b.uint8 > 0x9F, repr(raw)
+  let obj = parseJson(raw.splitLines()[0])
+  doAssert obj["msg"].getStr() ==
+    "csi\u{009B}31m osc\u{009D}0;t\u{0087} del\u{007F} end caf\u{00E9}",
+    repr(obj["msg"].getStr())
+  echo "  JSON C1/DEL escaped as \\u00XX"
+
 # 8. nil FileLogger close/log/droppedLines safety and var FileLogger double-close.
 block:
   FileLogger(nil).close()

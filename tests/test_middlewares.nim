@@ -571,6 +571,31 @@ proc accessLogJsonClientProc() {.thread.} =
     let doc2 = parseJson(line2)
     doAssert doc2["path"].getStr == "/u\u{FFFD}x", repr(doc2["path"].getStr)
 
+  block jsonEscapesC1ControlsAndDel:
+    # SEC03-1: percent-decoded C1 terminal escapes (CSI/OSC/ST) and DEL must
+    # reach the JSON log as \u00XX, never raw for a tailing terminal to
+    # execute; a valid UTF-8 path stays readable.
+    for (payload, escaped) in [
+      ("%c2%9b", "\\u009b"),
+      ("%c2%9d", "\\u009d"),
+      ("%c2%9c", "\\u009c"),
+      ("%7f", "\\u007f"),
+    ]:
+      let raw = askAccessLogJson("GET /inj" & payload & " HTTP/1.1")
+      doAssert raw.contains("404"), raw
+      let line = waitForLine(escaped)
+      doAssert line.len > 0, "no escaped JSON log line for " & payload
+      let doc = parseJson(line)
+      doAssert doc["status"].getInt == 404, line
+      for b in line:
+        doAssert b.uint8 < 0x80 or b.uint8 > 0x9F, repr(line)
+    let csi = waitForLine("\"path\":\"/inj\\u009b\"")
+    doAssert parseJson(csi)["path"].getStr == "/inj\u{009B}", repr(csi)
+    let raw = askAccessLogJson("GET /caf%C3%A9 HTTP/1.1")
+    doAssert raw.contains("404"), raw
+    let cafe = waitForLine("path\":\"/café")
+    doAssert cafe.len > 0, "a valid UTF-8 path was not logged readably"
+
   block jsonExceptionStillLogged:
     let raw = askAccessLogJson("GET /raise HTTP/1.1")
     doAssert raw.contains("500"), raw
