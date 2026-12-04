@@ -114,3 +114,10 @@ shaped to become an issue:
    ~10-100 ms after consecutive accept failures.
 9. Startup fd-exhaustion error context: the bare `Too many open files`
    should name the address/port, `ioThreads`, and the fd formula above.
+10. Inline-mode HTTP streams bypass the `maxQueuedBytes` stream cap: the
+    producer there is the reactor thread itself, so a runaway inline
+    `writeChunk` loop grows `outgoingBuffers` unbounded (dispatched streams
+    are capped). Related residual, covered by contract rather than code:
+    retaining a `Request` past the handler's return is inert by design per
+    the `RequestHandler` doc, but the inline `dispatchEncoded` path still
+    reads the retained request's close flag.

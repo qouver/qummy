@@ -257,6 +257,8 @@ type
     ssClosed = 3'u8
 
   RequestHandler* = proc(request: Request) {.gcsafe.}
+    ## The Request (and any ResponseStream started from it) is valid only
+    ## until the handler returns; retaining either past that is inert by design.
 
   WebSocketHandler* = proc(
     websocket: WebSocket,
@@ -430,8 +432,7 @@ type
     awaitingDispatchPending*: Atomic[int]
     queuedEventBytes*: Table[WebSocket, int]
     websocketGoneSince*: Table[WebSocket, float64]
-    # One padded slot per hot counter: packed together, every request's
-    # read-modify-writes ping-ponged their shared cache line across cores.
+    # One padded slot per hot counter; their shared line false-shared.
     countersPad: array[64, byte]
     queuedTasks*: Atomic[int]
     queuedTasksPad: array[56, byte]
@@ -826,9 +827,8 @@ proc enqueueStreamBuffer*(
       if reactor.activeStreamSerials.getOrDefault(key, 0) != stream.serial:
         return false
       if not stream.isHead and stream.server.maxQueuedBytes > 0:
-        # Chunk bytes count against `maxQueuedBytes` like WebSocket frames
-        # (released in afterSend); past the cap the chunk becomes a close
-        # marker. Lock order: responseQueueLock, then sendQueueLock.
+        # Chunk bytes count against `maxQueuedBytes` like WS frames (released
+        # in afterSend). Lock order: responseQueueLock then sendQueueLock.
         let frameLen = encoded.buffer1.len + encoded.buffer2.len
         withLock reactor.sendQueueLock:
           let wsKey = reactor.wsHandle(stream.clientSocket, stream.clientId)
