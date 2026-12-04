@@ -279,7 +279,7 @@ type
     socket*: SocketHandle
     listenerClosed*: bool # The listening socket is already gone
     draining*: bool # Select loop only
-    drainDeadlineAt*: float64 # epochTime(), valid while draining
+    drainDeadlineAt*: float64 # Monotonic seconds, valid while draining
     pipelinedPending*: seq[tuple[clientSocket: SocketHandle, clientId: uint64]]
     closeReasons*: array[CloseReason, int]
     preDrainCloseReasons*: array[CloseReason, int]

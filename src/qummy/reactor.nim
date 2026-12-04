@@ -4,7 +4,7 @@
 import common, http_conn, ip_limits, listener, response_io, server_types,
   workers, ws_conn,
   std/[atomics, deques, locks, monotimes, nativesockets, os, selectors, sets,
-  tables, times]
+  tables]
 
 when defined(linux):
   when defined(nimdoc):
@@ -181,7 +181,7 @@ proc afterSend*(
       # pending from when the frame was queued (noteCloseQueued) so the sweep
       # can still fire when the frame never leaves.
       dataEntry.closeFrameSent = true
-      dataEntry.closeFrameSentAt = epochTime()
+      dataEntry.closeFrameSentAt = float64(reactor.loopNow()) / 1e9
     if closeConnection:
       dataEntry.markClose(crAfterSendClose)
       return true
@@ -403,19 +403,22 @@ proc sweepTimeouts*(
   let
     server = reactor.server
     now = reactor.loopNow()
+    # The close-dance stamps are monotonic seconds (see noteCloseQueued); a
+    # wall-clock step must not stretch or shrink these deadlines.
+    nowSec = float64(now) / 1e9
   for clientSocket in reactor.clientSockets:
     if clientSocket in needClosing:
       continue
     let dataEntry = reactor.selector.getData(clientSocket)
     if dataEntry.upgradedToWebSocket:
       if dataEntry.closeFrameSentAt > 0 and
-        epochTime() - dataEntry.closeFrameSentAt > webSocketCloseDeadline:
+        nowSec - dataEntry.closeFrameSentAt > webSocketCloseDeadline:
         server.log(DebugLevel, "Closed WebSocket, close deadline")
         dataEntry.markClose(crWebSocketDeadline)
         needClosing.incl(clientSocket)
         continue
       if dataEntry.closeFrameSentAt == 0 and dataEntry.closeFrameQueuedAt > 0 and
-        epochTime() - dataEntry.closeFrameQueuedAt > webSocketCloseDeadline:
+        nowSec - dataEntry.closeFrameQueuedAt > webSocketCloseDeadline:
         server.log(DebugLevel, "Closed WebSocket, close deadline")
         dataEntry.markClose(crWebSocketQueuedClose)
         needClosing.incl(clientSocket)
@@ -499,7 +502,8 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
   # the readiness probe, so the flag is stored here too.
   server.drainingFlag.store(true, moRelease)
   reactor.draining = true
-  reactor.drainDeadlineAt = epochTime() + server.shutdownDrainTimeout
+  reactor.drainDeadlineAt =
+    float64(reactor.loopNow()) / 1e9 + server.shutdownDrainTimeout
   # Snapshot pre-drain close reasons before idle keep-alive connections close
   # as `crDraining`; `destroy()` aggregates all reactors once they exit.
   reactor.preDrainCloseReasons = reactor.closeReasons
@@ -1073,7 +1077,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
         withLock server.websocketQueuesLock:
           if key in server.websocketQueues and
             key notin server.websocketGoneSince:
-            server.websocketGoneSince[key] = epochTime()
+            server.websocketGoneSince[key] = float64(passNow) / 1e9
             inc reactor.goneEventQueuesPending
         if not dataEntry.closeFrameSent:
           var error = WebSocketUpdate(event: ErrorEvent)
@@ -1086,7 +1090,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
     if reactor.draining:
       if reactor.clientSockets.len == 0:
         return
-      if epochTime() >= reactor.drainDeadlineAt:
+      if float64(passNow) / 1e9 >= reactor.drainDeadlineAt:
         server.log(
           InfoLevel,
           "Shutdown drain deadline reached, closing ",
