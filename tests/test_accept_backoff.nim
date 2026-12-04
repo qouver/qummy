@@ -5,6 +5,11 @@
 ## above the ones already open: two connections are accepted (consuming
 ## both), later ones fail. POSIX only.
 ##
+## The listener is an AF_UNIX socket: the accept/backoff code is the same
+## as for TCP, but a private socket path makes the two-descriptor window
+## immune to stray connections from other processes on a shared machine
+## (observed as flaky failures when a foreign connect consumed a slot).
+##
 ## Platform note: Linux keeps a connection queued across a failed accept
 ## (and re-reports the listener, which is what spun pre-fix); macOS drops
 ## it and never re-reports. The backoff handles both — deregister for
@@ -17,7 +22,7 @@ when defined(posix):
   import ./raw_tcp
   import std/[nativesockets, os, posix]
 
-  const port = Port(8282)
+  const socketPath = "/tmp/qummy_test_accept_backoff.sock"
 
   proc handler(request: Request) {.gcsafe.} =
     request.respond(200, body = "ok")
@@ -32,24 +37,19 @@ when defined(posix):
       handler, nil, nil,
       serverConfig(ioThreads = 1, workerThreads = 2)
     )
-    var serverThread: Thread[tuple[server: Server, port: Port]]
-    proc serveThread(arg: tuple[server: Server, port: Port]) {.thread.} =
-      arg.server.serve(arg.port)
-    createThread(serverThread, serveThread, (server, port))
+    var serverThread: Thread[tuple[server: Server, path: string]]
+    proc serveThread(arg: tuple[server: Server, path: string]) {.thread.} =
+      arg.server.serveUnix(arg.path)
+    createThread(serverThread, serveThread, (server, socketPath))
     server.waitUntilReady()
 
     # Client sockets created before the limit drops: connect() needs no new
     # descriptor, so the client side keeps working while the server's accept
     # is the call that hits EMFILE.
-    let ai = getAddrInfo(
-      "localhost", port, Domain.AF_INET, SockType.SOCK_STREAM,
-      Protocol.IPPROTO_TCP
-    )
-    var clients: array[9, SocketHandle]
+    var listenerAddr = makeUnixAddr(socketPath)
+    var clients: array[8, SocketHandle]
     for client in clients.mitems:
-      client = createNativeSocket(
-        Domain.AF_INET, SockType.SOCK_STREAM, Protocol.IPPROTO_TCP, false
-      )
+      client = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
       doAssert client != osInvalidSocket
 
     var lim: RLimit
@@ -59,8 +59,10 @@ when defined(posix):
     doAssert setrlimit(RLIMIT_NOFILE, lim) == 0
 
     proc connectClient(client: SocketHandle) =
-      doAssert client.connect(ai.ai_addr, ai.ai_addrlen.SockLen) == 0,
-        osErrorMsg(osLastError())
+      doAssert posix.connect(
+        client, cast[ptr SockAddr](addr listenerAddr),
+        sizeof(Sockaddr_un).SockLen
+      ) == 0, osErrorMsg(osLastError())
 
     # Two connections fill the two free descriptors; the server holds one
     # accepted socket per connection (keep-alive, nothing closed yet).
@@ -97,19 +99,20 @@ when defined(posix):
 
     # Free descriptors: the next connection must be served again, through
     # the re-registered listener or the backoff-expiry probe.
-    for i in [0, 1, 2, 3, 4, 5, 6, 7]:
+    for i in 0 ..< 8:
       clients[i].close()
-    connectClient(clients[8])
+    clients[7] = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
+    doAssert clients[7] != osInvalidSocket
+    connectClient(clients[7])
     sendAll(
-      clients[8], "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+      clients[7], "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
     )
-    let recovered = recvUntilClose(clients[8])
+    let recovered = recvUntilClose(clients[7])
     doAssert recovered.contains("200") and recovered.contains("ok"), recovered
 
     lim.rlim_cur = originalSoft
     doAssert setrlimit(RLIMIT_NOFILE, lim) == 0
-    freeAddrInfo(ai)
-    clients[8].close()
+    clients[7].close()
     server.close()
     joinThread(serverThread)
 
