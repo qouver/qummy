@@ -64,8 +64,14 @@ nim c --threads:on --mm:orc -r examples/basic_router.nim
 curl http://localhost:8080/
 ```
 
-Needs Nim 2.2.6 or newer, `--threads:on` and `--mm:orc` (or `--mm:arc`). Pin
-a release with `nimble install qummy@0.11.2`. The dependency floors in
+Needs Nim 2.2.6 or newer, `--threads:on` and `--mm:orc` (or `--mm:arc`).
+Pin a specific release:
+
+```sh
+nimble install qummy@0.11.2
+```
+
+The dependency floors in
 `qummy.nimble` are minimums; the exact CI-tested pins are in
 [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md). CI tests Nim 2.2.6 and 2.4.2 on
 glibc and 2.2.6 on Alpine/musl, the production target.
