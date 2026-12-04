@@ -17,7 +17,7 @@ when defined(posix):
   import ./raw_tcp
   import std/[nativesockets, os, posix]
 
-  const port = Port(8194)
+  const port = Port(8282)
 
   proc handler(request: Request) {.gcsafe.} =
     request.respond(200, body = "ok")
@@ -66,10 +66,16 @@ when defined(posix):
     # accepted socket per connection (keep-alive, nothing closed yet).
     connectClient(clients[0])
     connectClient(clients[1])
+    var waitedMs = 0
+    while server.activeConnections() < 2 and waitedMs < 5000:
+      sleep(25)
+      inc waitedMs, 25
+    doAssert server.activeConnections() == 2,
+      "the two pre-limit connections were not accepted"
     sendAll(clients[0], "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-    doAssert recvFor(clients[0], 2000).contains("200")
+    doAssert recvFor(clients[0], 3000).contains("200")
     sendAll(clients[1], "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-    doAssert recvFor(clients[1], 2000).contains("200")
+    doAssert recvFor(clients[1], 3000).contains("200")
 
     # Every accept while the descriptor table is full fails EMFILE.
     for i in 2 ..< 8:

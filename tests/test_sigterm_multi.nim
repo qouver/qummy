@@ -27,7 +27,7 @@ when defined(posix):
         handler, nil, nil,
         serverConfig(ioThreads = 1, workerThreads = 2)
       )
-      createThread(threads[i], serveOne, (servers[i], Port(8195 + i), i))
+      createThread(threads[i], serveOne, (servers[i], Port(8283 + i), i))
     for server in servers:
       server.waitUntilReady()
 

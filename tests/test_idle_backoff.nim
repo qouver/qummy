@@ -9,7 +9,7 @@ import qummy
 import ./raw_tcp
 import std/[monotimes, os, times]
 
-const port = Port(8193)
+const port = Port(8281)
 
 proc handler(request: Request) {.gcsafe.} =
   request.respond(200, body = "ok")
