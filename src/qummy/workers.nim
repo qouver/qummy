@@ -255,16 +255,21 @@ proc workerProc*(server: Server) {.raises: [].} =
     var haveTask = false
     acquire(lane.lock)
     while not haveTask:
+      if lane.destroyCalled:
+        # Shutdown was signalled: no further handler calls are dispatched,
+        # even for tasks already queued (`close()`'s documented contract).
+        # Whatever is still in the lanes is freed unrun by drainWorkerLanes
+        # after the workers join. A task already popped keeps running: the
+        # graceful drain waits for in-flight work before destroy is reached.
+        release(lane.lock)
+        if finishedRequest != nil:
+          deallocShared(finishedRequest)
+        return
       if lane.queue.len > 0:
         task = lane.queue.popFirst()
         release(lane.lock)
         haveTask = true
         break
-      if lane.destroyCalled:
-        release(lane.lock)
-        if finishedRequest != nil:
-          deallocShared(finishedRequest)
-        return
       # The own lane is empty. Blocking capacity is global, not per lane:
       # a request must never wait behind this lane's busy workers while
       # another lane's worker sits idle, so steal before sleeping.
@@ -278,7 +283,9 @@ proc workerProc*(server: Server) {.raises: [].} =
         inc stealCursor
         let victim = addr server.lanes[stealCursor mod server.lanes.len]
         if tryAcquire(victim.lock):
-          if victim.queue.len > 0:
+          # A shutdown-signalled lane keeps its queue for drainWorkerLanes:
+          # stealing from it would dispatch a handler past close().
+          if victim.queue.len > 0 and not victim.destroyCalled:
             task = victim.queue.popFirst()
             haveTask = true
           release(victim.lock)
