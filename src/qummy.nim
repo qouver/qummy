@@ -351,6 +351,10 @@ proc serverConfig*(
 ): ServerConfig {.raises: [], gcsafe.} =
   ## Convenience constructor for `ServerConfig` allowing callers to override
   ## only the fields they need while keeping production defaults for the rest.
+  ##
+  ## `inlineHandler = true` runs handlers on the reactor threads: any
+  ## blocking call inside an inline handler stalls every connection on that
+  ## reactor until it returns. If a handler can block, keep the default.
   ServerConfig(
     workerThreads: workerThreads,
     ioThreads: ioThreads,

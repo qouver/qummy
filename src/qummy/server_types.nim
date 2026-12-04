@@ -192,6 +192,10 @@ type
     workerThreads*: int
     ioThreads*: int
     inlineHandler*: bool
+      ## Runs handlers on the reactor threads instead of the worker pool.
+      ## Any blocking call inside an inline handler stalls every connection
+      ## on that reactor until it returns; if a handler can block, keep the
+      ## default (`false`).
     tcpNoDelay*: bool
     maxHeadersLen*: int
     maxBodyLen*: int
