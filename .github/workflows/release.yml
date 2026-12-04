@@ -70,6 +70,21 @@ jobs:
             echo "README.md pins 'nimble install qummy@$pin', tag is '$GITHUB_REF_NAME'" >&2
             exit 1
           fi
+      - name: SECURITY.md pins and supported line must match the tag
+        # SECURITY.md is the first document a security team reads: its
+        # upgrade pin and its "latest minor" claim go false the day a new
+        # minor tags unless they move with it (ENT-01).
+        run: |
+          pin=$(sed -nE 's/^nimble install qummy@([^[:space:]]+)$/\1/p' SECURITY.md)
+          if [ "$pin" != "$GITHUB_REF_NAME" ]; then
+            echo "SECURITY.md pins 'nimble install qummy@$pin', tag is '$GITHUB_REF_NAME'" >&2
+            exit 1
+          fi
+          minor=$(sed -nE 's/^`([0-9]+\.[0-9]+)\.x`\. .*$/\1/p' SECURITY.md)
+          if [ "$minor" != "${GITHUB_REF_NAME%.*}" ]; then
+            echo "SECURITY.md supports '$minor.x', tag is '$GITHUB_REF_NAME'" >&2
+            exit 1
+          fi
       - name: CHANGELOG must have a heading for the tag
         run: |
           if ! grep -q "^## $GITHUB_REF_NAME - " CHANGELOG.md; then
