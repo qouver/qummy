@@ -9,10 +9,28 @@ when defined(windows):
     cond: var Cond, lock: var Lock, ms: int32
   ): int32 {.stdcall, noSideEffect, dynlib: "kernel32",
     importc: "SleepConditionVariableCS".}
+elif defined(macosx):
+  from std/posix import Pthread_cond, Pthread_mutex, Timespec
+
+  proc pthread_cond_timedwait_relative_np(
+    cond: ptr Pthread_cond,
+    mutex: ptr Pthread_mutex,
+    relTimeout: ptr Timespec
+  ): cint {.importc, header: "<pthread.h>".}
+    ## macOS has no pthread_condattr_setclock, but this relative timed wait
+    ## needs no clock at all, so a wall-clock step cannot stretch the poll.
 elif defined(posix):
   from std/posix import
-    CLOCK_REALTIME, Pthread_cond, Pthread_mutex, Timespec, clock_gettime,
-    pthread_cond_timedwait
+    CLOCK_MONOTONIC, CLOCK_REALTIME, Pthread_cond, Pthread_condattr,
+    Pthread_mutex, Timespec, clock_gettime, pthread_cond_init,
+    pthread_cond_timedwait, pthread_condattr_destroy, pthread_condattr_init,
+    pthread_condattr_setclock
+
+when defined(posix) and not defined(macosx):
+  var laneCondRealtimeFallback: Atomic[bool]
+    ## Set when a lane condvar could not be created on CLOCK_MONOTONIC (not
+    ## observed on any supported platform); `waitTimed` then computes its
+    ## deadline from CLOCK_REALTIME to match the condvar's clock.
 
 const workerStealPollMs = 25
   ## Bounded condvar wait for an idle worker whose own lane is empty. The
@@ -27,12 +45,28 @@ proc waitTimed(
 ) {.raises: [].} =
   ## `wait` with a bounded timeout; std/locks has no timed wait, so this
   ## calls the platform primitive directly. The lock is held on return
-  ## whether the wait was signalled or timed out.
+  ## whether the wait was signalled or timed out. The timeout never depends
+  ## on the wall clock: Windows and macOS take a relative timeout, elsewhere
+  ## the deadline is computed from CLOCK_MONOTONIC, matching the lane
+  ## condvars (`initLaneCond`), so a wall-clock step cannot stretch or
+  ## shrink the steal poll.
   when defined(windows):
     discard sleepConditionVariableCS(cond, lock, ms.int32)
+  elif defined(macosx):
+    var rel: Timespec
+    rel.tv_sec = cast[typeof(rel.tv_sec)](ms div 1000)
+    rel.tv_nsec = cast[typeof(rel.tv_nsec)]((ms mod 1000) * 1_000_000)
+    discard pthread_cond_timedwait_relative_np(
+      cast[ptr Pthread_cond](addr cond),
+      cast[ptr Pthread_mutex](addr lock),
+      addr rel
+    )
   elif defined(posix):
     var deadline: Timespec
-    if clock_gettime(CLOCK_REALTIME, deadline) == 0:
+    let clock =
+      if laneCondRealtimeFallback.load(moRelaxed): CLOCK_REALTIME
+      else: CLOCK_MONOTONIC
+    if clock_gettime(clock, deadline) == 0:
       var nsec = deadline.tv_nsec + (ms mod 1000) * 1_000_000
       var secInc = ms div 1000
       if nsec >= 1_000_000_000:
@@ -240,6 +274,7 @@ proc workerProc*(server: Server) {.raises: [].} =
 
   var finishedRequest: Request = nil
   var stealCursor = laneIdx
+  var scannedEpoch = 0
   while true:
     if finishedRequest != nil:
       var pooled = false
@@ -255,33 +290,58 @@ proc workerProc*(server: Server) {.raises: [].} =
     var haveTask = false
     acquire(lane.lock)
     while not haveTask:
+      if lane.destroyCalled:
+        # Shutdown was signalled: no further handler calls are dispatched,
+        # even for tasks already queued (`close()`'s documented contract).
+        # Whatever is still in the lanes is freed unrun by drainWorkerLanes
+        # after the workers join. A task already popped keeps running: the
+        # graceful drain waits for in-flight work before destroy is reached.
+        release(lane.lock)
+        if finishedRequest != nil:
+          deallocShared(finishedRequest)
+        return
       if lane.queue.len > 0:
         task = lane.queue.popFirst()
         release(lane.lock)
         haveTask = true
         break
-      if lane.destroyCalled:
-        release(lane.lock)
-        if finishedRequest != nil:
-          deallocShared(finishedRequest)
-        return
       # The own lane is empty. Blocking capacity is global, not per lane:
       # a request must never wait behind this lane's busy workers while
-      # another lane's worker sits idle, so steal before sleeping.
+      # another lane's worker sits idle, so steal before sleeping. The
+      # scan takes lanes.len - 1 foreign locks, so it runs only when the
+      # enqueue epoch moved since this worker's last scan: an idle worker
+      # re-woken by the 25ms poll on a quiet server re-sleeps after one
+      # atomic load (C01-3).
       release(lane.lock)
       if finishedRequest != nil:
         deallocShared(finishedRequest)
         finishedRequest = nil
-      var probed = 0
-      while probed < server.lanes.len - 1 and not haveTask:
-        inc probed
-        inc stealCursor
-        let victim = addr server.lanes[stealCursor mod server.lanes.len]
-        if tryAcquire(victim.lock):
-          if victim.queue.len > 0:
-            task = victim.queue.popFirst()
-            haveTask = true
-          release(victim.lock)
+      let epochNow = server.enqueueEpoch.load(moAcquire)
+      if epochNow != scannedEpoch:
+        # Snapshot before scanning: an enqueue landing mid-scan bumps the
+        # epoch again, so the next wake rescans instead of skipping it.
+        scannedEpoch = epochNow
+        var probed = 0
+        while probed < server.lanes.len - 1 and not haveTask:
+          inc stealCursor
+          let victimIdx = stealCursor mod server.lanes.len
+          if victimIdx == laneIdx:
+            # The own lane was already checked under its lock above; it does
+            # not count as a probe. Skipping without counting keeps every
+            # scan covering all lanes.len - 1 foreign lanes, which the epoch
+            # gate relies on: a scan that consumed the epoch but skipped a
+            # foreign lane would strand that lane's tasks until the next
+            # enqueue anywhere.
+            continue
+          inc probed
+          let victim = addr server.lanes[victimIdx]
+          if tryAcquire(victim.lock):
+            # A shutdown-signalled lane keeps its queue for drainWorkerLanes:
+            # stealing from it would dispatch a handler past close().
+            if victim.queue.len > 0 and not victim.destroyCalled:
+              task = victim.queue.popFirst()
+              haveTask = true
+            release(victim.lock)
       if haveTask:
         break
       # Nothing to steal. Sleep on the own lane's condvar: enqueues into
@@ -348,6 +408,7 @@ proc postTask*(server: Server, task: WorkerTask): bool {.raises: [].} =
   withLock lane.lock:
     lane.queue.addLast(task)
     shouldSignal = lane.waitingWorkers > 0
+  discard server.enqueueEpoch.fetchAdd(1, moRelease)
   if shouldSignal:
     signal(lane.cond)
   true
@@ -642,6 +703,7 @@ proc flushPendingTasks*(
       wakeAllWaiting = toSignal == lane.waitingWorkers
   if admitted > 0:
     discard server.totalRequests.fetchAdd(admitted, moRelaxed)
+    discard server.enqueueEpoch.fetchAdd(admitted, moRelease)
   if toSignal == 1:
     signal(lane.cond)
   elif toSignal > 1:
@@ -666,6 +728,31 @@ proc flushPendingTasks*(
   pendingTasks.setLen(0)
 
 
+proc initLaneCond(cond: var Cond) {.raises: [].} =
+  ## Initializes a lane condvar whose timed wait cannot be stretched by a
+  ## wall-clock step (C01-4): a backward NTP or VM-resume step on a
+  ## CLOCK_REALTIME condvar would extend every in-flight 25ms steal poll by
+  ## the step size and stall cross-lane stealing. Where POSIX allows a
+  ## condvar clock (pthread_condattr_setclock), the condvar is created on
+  ## CLOCK_MONOTONIC via a direct `pthread_cond_init` (std/locks offers no
+  ## clock choice); if the platform refuses it, the condvar falls back to
+  ## the default realtime clock and `waitTimed` matches it via
+  ## `laneCondRealtimeFallback`. macOS has no condattr clock but `waitTimed`
+  ## uses its relative timed wait, and Windows' SleepConditionVariableCS is
+  ## already relative, so both keep the plain std/locks condvar.
+  when defined(posix) and not defined(macosx):
+    var attr {.noinit.}: Pthread_condattr
+    if pthread_condattr_init(addr attr) == 0:
+      if pthread_condattr_setclock(addr attr, CLOCK_MONOTONIC) == 0 and
+        pthread_cond_init(cast[ptr Pthread_cond](addr cond), addr attr) == 0:
+        discard pthread_condattr_destroy(addr attr)
+        return
+      discard pthread_condattr_destroy(addr attr)
+    laneCondRealtimeFallback.store(true, moRelaxed)
+    initCond(cond)
+  else:
+    initCond(cond)
+
 proc initWorkerLanes*(server: Server, laneCount: int) {.raises: [].} =
   ## Allocates and initializes the per-reactor worker lanes. Called once from
   ## `newServer` before any worker thread starts; the seq is never resized
@@ -673,7 +760,7 @@ proc initWorkerLanes*(server: Server, laneCount: int) {.raises: [].} =
   server.lanes.setLen(laneCount)
   for lane in server.lanes.mitems:
     initLock(lane.lock)
-    initCond(lane.cond)
+    initLaneCond(lane.cond)
   server.laneLocksInitialized = true
 
 proc signalWorkerLanesShutdown*(server: Server) {.raises: [].} =
