@@ -217,7 +217,7 @@ block ipv4MappedIpv6CidrHandling:
   doAssert matchesCidr("8.8.8.8", mappedAllV4)
 
   # A mapped literal with prefix 0..32 is the IPv4 prefix of its v4 range
-  # (SEC4-09): every mapped peer normalizes to IPv4 before matching, so an
+  # Every mapped peer normalizes to IPv4 before matching, so an
   # IPv6 block here could never match the peers it was written for.
   let mappedSlash0 = @[parseCidr("::ffff:10.0.0.1/0")]
   doAssert matchesCidr("8.8.8.8", mappedSlash0)

@@ -7,7 +7,7 @@
 ## 2. The global `maxQueuedTasks` bound still sheds with lanes: the bound is
 ##    one shared counter across all lane queues, so a burst past it answers
 ##    503 and every rejection is counted.
-## 3. C01-1: a request queued but never started must NOT run once shutdown
+## 3. a request queued but never started must NOT run once shutdown
 ##    is signalled. `close()` with an expired drain deadline leaves the task
 ##    in the lane; `destroy()` then signals the lanes, and the worker that
 ##    finishes its in-flight handler must exit without dispatching it.

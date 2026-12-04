@@ -93,7 +93,7 @@ at Debug log level, not in status-code metrics.
 
 ## Signals and shutdown
 
-On POSIX, `serve` installs SIGTERM and SIGHUP handlers: either signal runs
+On POSIX, `serve` and `serveUnix` install SIGTERM and SIGHUP handlers: either signal runs
 the full `close()` drain — in-flight handlers finish, readiness flips to
 503 the moment the drain begins, connections still open after
 `shutdownDrainTimeout` are closed, and workers stuck past a further 1 s

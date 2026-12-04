@@ -25,8 +25,8 @@ registry lists one row per requirement actually cited, in every family.
   likewise different.
 - **ID-less tests are intentional.** Tests for planned work carry an ID;
   opportunistic regression tests carry none (TRC-04). Under the all-family
-  count, 37 of 95 `test_*.nim` files carry an ID and 58 carry none; under the
-  plan-family-only count the split is 24 and 71. Both figures are stated
+  count, 37 of 105 `test_*.nim` files carry an ID and 68 carry none; under the
+  plan-family-only count the split is 24 and 81. Both figures are stated
   because the totals are definition-dependent. (Re-derived 2026-12-04 for
   0.12.0: the six wave-0 test files and the two failure-diagnostic tests
   added since 0.11.2 cite no registry ID, so the ID-bearing counts are

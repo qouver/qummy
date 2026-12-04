@@ -1,4 +1,4 @@
-## SEC4-09: an IPv4-mapped IPv6 CIDR literal (`::ffff:a.b.c.d/n`) must match
+## An IPv4-mapped IPv6 CIDR literal (`::ffff:a.b.c.d/n`) must match
 ## the IPv4 range it names. Every mapped peer normalizes to IPv4 before
 ## matching, so the pre-fix behavior — building an IPv6 block for n in
 ## 0..95 — could never match the peers the operator wrote it for: XFF was

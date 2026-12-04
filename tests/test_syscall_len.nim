@@ -1,4 +1,4 @@
-## SEC4-06: `syscallLen` bounds every send/recv syscall length so the `.cint`
+## `syscallLen` bounds every send/recv syscall length so the `.cint`
 ## conversion cannot wrap negative for buffers past 2 GiB (maxBodyLen and
 ## handler response bodies are not capped below that). The wrapped conversion
 ## failed the syscall and closed the connection, looking like a network

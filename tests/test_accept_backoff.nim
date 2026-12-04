@@ -1,4 +1,4 @@
-## SR-06 / under fd exhaustion the accept path must back off
+## Under fd exhaustion the accept path must back off
 ## instead of spinning a core per reactor, the failure counter must actually
 ## count, and the server must recover as soon as descriptors free up. The
 ## test drives real EMFILE by dropping RLIMIT_NOFILE to two descriptors

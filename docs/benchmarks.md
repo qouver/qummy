@@ -77,7 +77,7 @@ no row pins cores; `wrk` shares the machine with the server.
 - **`sleep10`** sleeps 10 ms per request (ceiling `10,000 req/s` at `-c100`).
   It is a regression net for scheduling fairness, with no observed finding to
   date. Do not read its rows as converging on the ceiling: recorded medians
-  span 6,909-8,705 req/s across the nine committed result files, and Go leads
+  span 6,909-8,079 req/s across the nine committed result files (Go's rows reach 8,705), and Go leads
   qummy by 7.7-16.7% in every one of them (for example
   `bench/results/455499c69dc38f99a6126625e230f3467572e15c.md`,
   `bench/results/3f7247cfd3487845c95616ce5f6fa9c4eb9c5453.md`). That spread is
@@ -289,7 +289,7 @@ against the same source built at tag 0.11.2, `QUMMY_IO_THREADS=8
 QUMMY_WORKERS=32` (the configuration the changelog's macOS figure names),
 hello and mix scenarios from `bench/api_mix.lua`, `wrk -t4 -c128 -d10s`,
 6 pairs each, Apple M2 on 2026-12-04. One caveat on what this measures:
-0.11.2 shipped the steal-poll epoch fix in the same tag as the lanes, so
+0.11.2 shipped the work-stealing restore in the same tag as the lanes, so
 the comparison is **lanes plus the stealing fix vs pre-lanes**, not lanes
 alone. Both runs started at loadavg < 4:
 
@@ -297,6 +297,11 @@ alone. Both runs started at loadavg < 4:
 | --- | ---: | ---: | --- | --- | --- |
 | hello | 102,660 | 104,123 | +1.19% (−2.27..+14.42) | 11.8 / 11.8 MB | `bench/results/paired-lanes-hello.md` |
 | mix | 97,738 | 96,093 | −0.82% (−10.33..+7.05) | 13.9 / 13.9 MB | `bench/results/paired-lanes-mix.md` |
+
+The paired run of tag 0.11.2 against the 0.12.0 pre-release tree
+(`paired-bb86136b3c2ba2468111d74c23db1041242f3c73-20261204-29082.md`, hello,
+pair-delta median -1.96% with a spread straddling zero) is the no-regression
+evidence for the 0.12.0 correctness wave.
 
 Both spreads straddle zero, so on this host the honest reading is the
 changelog's own macOS reading: lanes are throughput-neutral on kqueue at

@@ -194,7 +194,7 @@ proc parseCidr*(cidr: string): CidrBlock {.raises: [ValueError], gcsafe.} =
       if not hasSlash: 32
       elif prefix in 96..128: prefix - 96
       elif prefix in 0..32: prefix
-      else: raise newException(ValueError, "Invalid IPv6 prefix length: " & cidr)
+      else: raise newException(ValueError, "Invalid IPv4-mapped prefix length: " & cidr)
     result.v4Mask = if bits == 0: 0'u32 else: high(uint32) shl (32 - bits)
     result.v4Net = v4 and result.v4Mask
   else:

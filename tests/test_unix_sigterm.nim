@@ -1,4 +1,4 @@
-## SEC4-05: `serveUnix` installs the same SIGTERM/SIGHUP watch as `serve`,
+## `serveUnix` installs the same SIGTERM/SIGHUP watch as `serve`,
 ## so a unix-socket deployment under a supervisor gets the graceful drain
 ## `docker stop` was the motivation for. One SIGTERM must run the drain and
 ## let `serveUnix` return; the owned socket file is removed on the way out.

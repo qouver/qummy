@@ -1,4 +1,4 @@
-## SR-07: signals are process-wide and the shutdown flag stays set, so one
+## Signals are process-wide and the shutdown flag stays set, so one
 ## SIGTERM closes *every* watching server in the process — the documented
 ## contract for a supervisor stopping the whole process. Two servers serve
 ## concurrently here; a single SIGTERM must run both drains and return both

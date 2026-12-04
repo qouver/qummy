@@ -1,4 +1,4 @@
-## SEC4-08: a RouteGroup borrows its Router by pointer and is valid only
+## A RouteGroup borrows its Router by pointer and is valid only
 ## inside the `group` body callback. The compiler already rejects capturing
 ## the callback's group by reference (verified below by the shape of this
 ## test: a closure over `g` does not compile), and the group is detached

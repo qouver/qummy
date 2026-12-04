@@ -294,7 +294,7 @@ block:
   echo "  JSON C1/DEL escaped as \\u00XX"
 
 # 7c. The shared escaper leaf (qummy/log_escape) pins the byte-level contract
-# once for both log producers (DRY-1): the JSON escaper emits the canonical
+# once for both log producers : the JSON escaper emits the canonical
 # \u00XX form for every C0 control (no \n-style short escapes), \" and \\,
 # \u007f for DEL, \u00XX for C1, U+FFFD per invalid byte, and passes valid
 # UTF-8 >= U+00A0 through; the text escaper keeps its \xNN form.

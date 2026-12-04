@@ -70,6 +70,42 @@ graceful signal handling, and gates that now gate.
   documented on `ResponseStream` and `RequestHandler` and enforced through
   the shared stream registry in both worker and inline modes.
 
+- **Idle workers back off the steal poll instead of waking every 25 ms:** a
+  worker whose lane stays empty while the global enqueue epoch is unchanged
+  doubles its poll timeout toward a 250 ms ceiling; any enqueue bumps the
+  epoch and resets the poll, so steal latency under load stays at 25 ms and
+  only a server that has been quiet pays up to 250 ms on the first request
+  after idle.
+- **The accept path backs off under fd exhaustion instead of spinning:** a
+  failing accept (EMFILE/ENFILE) deregisters the listener for 100 ms and
+  probes on expiry, with each failure counted; previously every reactor
+  retried the failing accept on every pass, pinning a core per reactor for
+  as long as the descriptor table stayed full. The server recovers on its
+  own once descriptors free up.
+- **`serveUnix` runs the SIGTERM/SIGHUP graceful drain:** the unix-socket
+  entry point installs the same signal watch as `serve`, so a supervisor
+  stopping a unix-socket deployment gets the full `close()` drain and the
+  owned socket file is removed on the way out.
+- **The shutdown signal watch is stopped before the server is destroyed:** a
+  signal landing between reactor teardown and the deferred watch stop called
+  `close()` on freed memory; the watch is now stopped and joined first, and
+  the `Server` doc states the handle is invalid once `close` or `serve`
+  returns. One SIGTERM closes every watching server in the process.
+- **Send and receive syscall lengths clamp at `cint.high`:** a buffer past
+  2 GiB wrapped the `.cint` length conversion negative, failing the syscall
+  and closing the connection mid-response; lengths now go out in `cint.high`
+  steps.
+- **IPv4-mapped trusted-proxy CIDRs match their IPv4 range:**
+  `::ffff:10.0.0.0/8` built an IPv6 block no normalized peer could ever
+  match, silently disabling X-Forwarded-For trust, per-client rate limiting,
+  and per-peer caps for that spelling. A mapped literal with prefix 0..32
+  now means the IPv4 prefix directly; the meaningless 33..95 range raises
+  `ValueError` at startup.
+- **The `RouteGroup` lifetime contract is defined and enforced:** a group
+  borrows its Router and is valid only inside the `group` body; a detached
+  or default-constructed group raises a defined error instead of
+  dereferencing a dangling Router pointer.
+
 ### Changed
 
 - **Hot counters padded to one cache line each:** eight `ServerObj` counters
@@ -77,6 +113,14 @@ graceful signal handling, and gates that now gate.
   bytes, so every request ping-ponged them across cores. Each hot counter
   and wakeup flag now has its own 128-byte slot (Apple M-series line width),
   grouped by writer; field names and types are unchanged.
+- **JSON log lines emit C0 controls as canonical `\u00XX`:** the
+  access-log and FileLogger escapers share one `log_escape` leaf and write
+  `\u000a` where FileLogger previously wrote `\n` (likewise `\b \f \r
+  \t`). Both forms decode to the same string, so JSON consumers are
+  unaffected; only byte-level comparisons of log output see a difference.
+- **One IMF-fixdate formatter:** the `Date` and `Last-Modified` header
+  formatters share one core; `Last-Modified` years are now always four
+  digits, as RFC 9110 requires.
 
 ### Changed (CI and gates)
 
