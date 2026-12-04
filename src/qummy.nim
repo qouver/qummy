@@ -7,12 +7,12 @@ when not compileOption("threads"):
 
 import qummy/common, qummy/health, qummy/internal, qummy/ip_limits,
     qummy/listener, qummy/metrics, qummy/reactor, qummy/response_io,
-    qummy/server_types, qummy/trusted_proxy, qummy/workers,
-    std/[atomics, cpuinfo, deques, locks, monotimes, nativesockets, os,
-    selectors, times], webby/[httpheaders, queryparams]
+    qummy/server_types, qummy/shutdown_signals, qummy/trusted_proxy,
+    qummy/workers, std/[atomics, cpuinfo, deques, locks, monotimes,
+    nativesockets, os, selectors, times], webby/[httpheaders, queryparams]
 
 when defined(posix) and not defined(nimdoc):
-  import qummy/shutdown_signals, std/posix
+  import std/posix
 
 export Port, common, httpheaders, queryparams, ip_limits.normalizePeerKey
 export trusted_proxy.clientIp, trusted_proxy.validateOrigin,
@@ -105,7 +105,7 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
 
 
 proc waitCloseSignaling(server: Server) {.raises: [].} =
-  ## Ensures any concurrent `close()` that won `ssServing -> ssClosing` has
+  ## Ensures a concurrent `close()` that won `ssServing -> ssClosing` has
   ## finished iterating `server.reactors` before `destroy()` frees them.
   var expected = ssServing.uint8
   if not server.lifecycleState.compareExchange(
@@ -118,15 +118,17 @@ proc waitCloseSignaling(server: Server) {.raises: [].} =
 proc isDraining*(server: Server): bool {.raises: [], gcsafe.} =
   ## True once `close()` has begun shutting the server down: the flag is
   ## stored before the drain wait starts, so a readiness probe flips to 503
-  ## while in-flight requests are still being answered. A nil server reports
-  ## true (fail closed). Lock-free: one atomic load.
+  ## while in-flight requests are still being answered. A nil server
+  ## reports true (fail closed). Lock-free: one atomic load.
   server == nil or server.drainingFlag.load(moAcquire)
 
 proc close*(server: Server) {.raises: [], gcsafe.} =
   ## Cleanly stops and deallocates the server.
   ## In-flight request handler calls will be allowed to finish.
   ## No additional handler calls will be dispatched even if they are queued.
-  ## Safe to call concurrently from multiple threads while the server is running.
+  ## Safe to call concurrently from multiple threads while the server is
+  ## running. Once `close` or `serve` has returned the handle is invalid —
+  ## do not call `close` again on it.
   # Before any state transition: a readiness probe must see the drain the
   # moment shutdown begins, not after the reactors wind down.
   server.drainingFlag.store(true, moRelease)
@@ -156,7 +158,10 @@ proc stopStartedReactors(server: Server) {.raises: [].} =
   for i in 0 ..< server.reactorThreadsStarted:
     joinThread(server.reactorThreads[i])
 
-proc runReactors(server: Server) {.raises: [QummyError].} =
+proc runReactors(
+  server: Server,
+  signalWatch: var ShutdownSignalWatch
+) {.raises: [QummyError].} =
   when defined(linux) and not defined(nimdoc):
     discard posix.signal(SIGPIPE, SIG_IGN)
   server.serving.store(true, moRelease)
@@ -179,6 +184,9 @@ proc runReactors(server: Server) {.raises: [QummyError].} =
       for i in 0 ..< server.reactorThreadsStarted:
         joinThread(server.reactorThreads[i])
     server.waitCloseSignaling()
+    # Stop (and join) the watcher before destroying the server it would
+    # close, or a signal landing in the gap calls into freed memory.
+    stopShutdownSignalWatch(signalWatch)
     server.destroy(false)
     raise currentExceptionAsQummyError()
 
@@ -186,6 +194,7 @@ proc runReactors(server: Server) {.raises: [QummyError].} =
     for i in 0 ..< server.reactorThreadsStarted:
       joinThread(server.reactorThreads[i])
     server.waitCloseSignaling()
+    stopShutdownSignalWatch(signalWatch)
     if server.reactorFailed.load(moAcquire):
       server.destroy(false)
       raise newException(QummyError, "Reactor loop failed")
@@ -196,15 +205,12 @@ proc serve*(
   port: Port,
   address = "localhost"
 ) {.raises: [QummyError].} =
-  ## The server will serve on the address and port. The default address is
-  ## localhost. Use "0.0.0.0" for IPv4 wildcard or "::" for IPv6/dual-stack
-  ## wildcard (with caution), or "::1" for IPv6 loopback.
-  ## This call does not return unless server.close() is called from another
-  ## thread.
-  ## On POSIX, `serve` installs SIGTERM and SIGHUP handlers that call
-  ## `close()` — the full `shutdownDrainTimeout` drain runs — and restores
-  ## the previous handlers when `serve` returns. There is no config reload;
-  ## restart is the reload story.
+  ## Serves on the address and port (default localhost; use "0.0.0.0" for
+  ## IPv4 wildcard, "::" for IPv6/dual-stack wildcard with caution, or "::1"
+  ## for IPv6 loopback). Does not return unless `close()` is called from
+  ## another thread. On POSIX, SIGTERM and SIGHUP run the full
+  ## `shutdownDrainTimeout` drain via `close()`; the previous handlers are
+  ## restored when `serve` returns. There is no config reload.
 
   var expected = ssInit.uint8
   if not server.lifecycleState.compareExchange(
@@ -243,16 +249,15 @@ proc serve*(
       createThread(server.reactorThreads[i - 1], reactorProc, server.reactors[i])
       inc server.reactorThreadsStarted
   except Exception:
-    # Stop any secondary reactors already spawned before destroying shared state.
+    # Stop secondary reactors already spawned before destroying shared state.
     server.stopStartedReactors()
     server.waitCloseSignaling()
     server.destroy(true)
     raise currentExceptionAsQummyError()
 
-  when defined(posix) and not defined(nimdoc):
-    let signalWatch = installShutdownSignalWatch(server, close)
-    defer: stopShutdownSignalWatch(signalWatch)
-  server.runReactors()
+  var signalWatch = installShutdownSignalWatch(server, close)
+  defer: stopShutdownSignalWatch(signalWatch)
+  server.runReactors(signalWatch)
 
 proc serveUnix*(
   server: Server,
@@ -264,7 +269,9 @@ proc serveUnix*(
   ## The file is created with `permissions` (default `0o660`). An existing
   ## socket is replaced only when nothing is listening on it; a live socket,
   ## or any regular file at that path, raises `QummyError`. On `close()` the
-  ## file is removed only if this server still owns it.
+  ## file is removed only if this server still owns it. Like `serve`, SIGTERM
+  ## and SIGHUP run the full shutdown drain and the prior handlers are
+  ## restored when `serveUnix` returns.
   when not defined(posix) or defined(nimdoc):
     raise newException(QummyError, "serveUnix requires a POSIX target")
   else:
@@ -303,7 +310,9 @@ proc serveUnix*(
       server.destroy(true)
       raise currentExceptionAsQummyError()
 
-    server.runReactors()
+    var signalWatch = installShutdownSignalWatch(server, close)
+    defer: stopShutdownSignalWatch(signalWatch)
+    server.runReactors(signalWatch)
 
 proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
   ## Returns the default `ServerConfig` with production bounds and deadlines.
@@ -356,8 +365,7 @@ proc serverConfig*(
   maxConnectionsPerPeer = 0,
   overloadRetryAfter = 1
 ): ServerConfig {.raises: [], gcsafe.} =
-  ## Convenience constructor for `ServerConfig` allowing callers to override
-  ## only the fields they need while keeping production defaults for the rest.
+  ## Convenience constructor: unset fields keep production defaults.
   ##
   ## `inlineHandler = true` runs handlers on the reactor threads: any
   ## blocking call inside an inline handler stalls every connection on that
@@ -392,9 +400,8 @@ proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsaf
     raise newException(QummyError, name & " must be finite and >= 0.0 (0.0 disables it)")
 
 proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
-  ## Strictly validates a `ServerConfig`, failing closed with `QummyError` on
-  ## any negative timeout or invalid bound. `0.0` explicitly disables a timeout;
-  ## negative timeouts are always rejected rather than silently clamped to 0.
+  ## Strictly validates a `ServerConfig`, failing closed with `QummyError`
+  ## on any negative timeout or invalid bound; `0.0` disables a timeout.
   if config.maxHeadersLen <= 0:
     raise newException(QummyError, "maxHeadersLen must be > 0")
   if config.maxBodyLen < 0:
@@ -452,14 +459,13 @@ proc newServer*(
   ## Creates a new HTTP/1.1 and WebSocket server.
   ##
   ## Pass `config = serverConfig(...)` to override bounds, thread counts, or
-  ## deadlines from `defaultServerConfig()`. `validate(config)` runs strictly
-  ## fail-closed and raises `QummyError` on any invalid bound or negative
-  ## timeout (`0.0` explicitly disables a timeout).
+  ## deadlines from `defaultServerConfig()`; `validate(config)` runs strictly
+  ## fail-closed on any invalid bound or negative timeout.
   ##
-  ## Handlers execute on worker threads unless `config.inlineHandler` is `true`
-  ## (strictly opt-in for fast, non-blocking HTTP handlers only; blocking I/O
-  ## inside an inline handler stalls all connections on that reactor).
-  ## WebSocket events always run serially per connection on worker threads.
+  ## Handlers execute on worker threads unless `config.inlineHandler` is
+  ## `true` (opt-in for fast, non-blocking handlers only; blocking I/O in an
+  ## inline handler stalls that reactor). WebSocket events always run
+  ## serially per connection on worker threads.
   ## `config.ioThreads` configures independent IO reactors (`SO_REUSEPORT` on
   ## Linux, round-robin accept distribution elsewhere) sharing a global
   ## `maxConnections` cap.
@@ -528,9 +534,8 @@ proc newServer*(
     initLock(result.requestPoolLock)
     result.locksInitialized = true
     # One lane per reactor, capped by the worker count so no lane is left
-    # without a worker to drain it (a workerless lane would hold requests
-    # forever). With no workers at all (inline-only or qummyNoWorkers) a
-    # single lane keeps the queue indexable.
+    # without a worker to drain it. With no workers at all (inline-only or
+    # qummyNoWorkers) a single lane keeps the queue indexable.
     initWorkerLanes(result, max(1, min(ioThreadCount, workerThreads)))
 
     for i in 0 ..< ioThreadCount:
@@ -540,8 +545,8 @@ proc newServer*(
       createThread(result.workerThreads[i], workerProc, result)
       inc result.threadsStarted
   except Exception:
-    # Defect included: whatever was initialised is torn down before the
-    # failure is reported, so a half-built server is never handed back.
+    # Whatever was initialised is torn down before the failure is
+    # reported: a half-built server is never handed back.
     result.destroy(true)
     raise currentExceptionAsQummyError()
 
@@ -567,37 +572,34 @@ proc tasksRejected*(server: Server): int =
   server.rejectedTasks.load(moRelaxed)
 
 proc acceptFailureCount*(server: Server): int =
-  ## Calls to `accept` that failed, usually because the process was out of file
-  ## descriptors. There is no socket to answer on this path, so the counter and
-  ## one rate-limited log line are the whole record of it.
+  ## Calls to `accept` that failed, usually from fd exhaustion. There is no
+  ## socket to answer on this path: the counter and one rate-limited log
+  ## line are the whole record of it.
   server.acceptFailures.load(moRelaxed)
 
 proc slowConsumersClosed*(server: Server): int =
-  ## WebSocket connections closed because they stopped consuming: their peer
-  ## left more than `maxQueuedBytes` queued for it, or kept sending past
-  ## `maxQueuedEventBytes` while no worker could take the events. Each one was
-  ## sent close code 1013.
+  ## WebSocket connections closed because they stopped consuming: past
+  ## `maxQueuedBytes` queued, or sending past `maxQueuedEventBytes` with no
+  ## worker free. Each one was sent close code 1013.
   server.slowConsumerCloses.load(moRelaxed)
 
 proc websocketsDropped*(server: Server): int =
-  ## WebSocket connections whose queued events were dropped instead of being
-  ## delivered: the retry set was full, or the connection was gone and its
-  ## events outlived the retry deadline. Bounded memory at the cost of an
-  ## `onClose` that no worker could deliver.
+  ## WebSocket connections whose queued events were dropped: the retry set
+  ## was full, or the connection was gone and its events outlived the retry
+  ## deadline. Bounded memory at the cost of an undelivered `onClose`.
   server.websocketsDropped.load(moRelaxed)
 
 proc retainedEventBytes*(server: Server): int =
-  ## Payload bytes of incoming WebSocket events that are queued and not yet
-  ## handed to the handler. Bounded by `maxQueuedEventBytes` per connection.
-  ## This reaches 0 once every connection's events have been delivered or
-  ## dropped; a high RSS after that is allocator high-water, not retained state.
-  ## Lock-free: the counter is atomic, so `metrics()` can read it too.
+  ## Payload bytes of incoming WebSocket events queued and not yet handed
+  ## to the handler, bounded by `maxQueuedEventBytes` per connection. It
+  ## returns to 0 once events are delivered or dropped; a high RSS after
+  ## that is allocator high-water. Lock-free, so `metrics()` reads it too.
   server.retainedEventBytes.load(moRelaxed)
 
 proc eventBytesDropped*(server: Server): int =
-  ## Payload bytes of incoming WebSocket events dropped instead of delivered:
-  ## past `maxQueuedEventBytes`, past `maxAwaitingDispatch`, or for a connection
-  ## that was gone past the retry deadline.
+  ## Payload bytes of incoming WebSocket events dropped instead of
+  ## delivered: past `maxQueuedEventBytes`, past `maxAwaitingDispatch`, or
+  ## for a connection gone past the retry deadline.
   server.eventBytesDropped.load(moRelaxed)
 
 proc activeConnections*(server: Server): int {.raises: [], gcsafe.} =
@@ -625,11 +627,9 @@ proc bytesWritten*(server: Server): int {.raises: [], gcsafe.} =
   server.totalBytesWritten.load(moRelaxed)
 
 proc waitUntilReady*(server: Server, timeout: float = 10) =
-  ## This proc blocks until the server is ready to receive requests or
-  ## the timeout has passed. The timeout is in floating point seconds.
-  ## This is useful when writing tests, where you need to know
-  ## the server is ready before you begin sending requests.
-  ## If the server is already ready this returns immediately.
+  ## Blocks until the server is ready to receive requests or the timeout
+  ## (in seconds) has passed — useful in tests that must know the server is
+  ## ready before sending requests. Returns immediately if already ready.
   let start = getMonoTime()
   while true:
     if server.serving.load(moAcquire):

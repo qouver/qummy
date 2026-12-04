@@ -277,13 +277,13 @@ type
 
   ReactorObj* = object
     ## Owns one independent IO event loop: selector, client socket table,
-    ## response/send queues, Dekker wakeup flags, and per-reactor pools.
-    ## Multiple reactors run concurrently with zero shared per-request locking
-    ## on the IO hot path.
+    ## response/send queues, Dekker wakeup flags, and per-reactor pools,
+    ## with zero shared per-request locking on the IO hot path.
     server*: Server
     id*: uint16
     socket*: SocketHandle
     listenerClosed*: bool # The listening socket is already gone
+    acceptRetryAt*: int64 # Monotonic ticks; nonzero while the accept backoff has the listener deregistered
     draining*: bool # Select loop only
     drainDeadlineAt*: float64 # Monotonic seconds, valid while draining
     pipelinedPending*: seq[tuple[clientSocket: SocketHandle, clientId: uint64]]
