@@ -22,7 +22,8 @@ Phases, in run order:
                  sockets; measures how many the server is still holding after
                  --idle-wait seconds (stability row 1: no idle/read timeout)
   3 accept-cap   two runs, because the two halves of row 2 are reached at
-                 different times: 200 keep-alive clients under a 48 fd limit,
+                 different times: 200 keep-alive clients under a 48 fd limit
+                 (QSOAK_ACCEPT_FD_LIMIT; multi-reactor legs raise it),
                  which measures whether an accept-failure line reached the log
                  and that the server recovers; then clients past a live
                  maxConnections of 20, which measures how many got 503 and
@@ -86,7 +87,14 @@ CHURN_FD_SLACK = 4  # measured clean is 0 net fds
 IDLE_CONNECTIONS = 250
 IDLE_KEEPALIVE = 5
 ACCEPT_CLIENTS = 200
-ACCEPT_FD_LIMIT = 48
+# Calibrated for one reactor: the listener, the selector and the wakeup
+# events leave ~45 connection slots under 48 fds, so 200 keep-alive clients
+# reach EMFILE. Every extra reactor holds its own listener, selector and
+# wakeup events, so a multi-reactor leg (QSOAK_IO > 1) must raise the limit
+# proportionally or the server exhausts the rlimit before the first
+# connection; the ioThreads=4 CI leg runs with 64. The phase stays
+# meaningful as long as the limit leaves fewer slots than ACCEPT_CLIENTS.
+ACCEPT_FD_LIMIT = int(os.environ.get("QSOAK_ACCEPT_FD_LIMIT", "48"))
 # The connection cap the accept-cap phase runs with. It has to be below what the
 # fd limit allows to be reached at all: at 48 fds the server accepts about 45
 # connections, so a cap of 4096 would never answer 503 in this phase.
