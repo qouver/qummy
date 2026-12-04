@@ -7,7 +7,14 @@ import qummy, qummy/routers, qummy/multipart
 ## curl -v -F upload=@<FILE_PATH> http://localhost:8080/multipart
 
 proc multipartHandler(request: Request) =
-  let multipartEntries = request.decodeMultipart()
+  var multipartEntries: seq[MultipartEntry]
+  try:
+    multipartEntries = request.decodeMultipart()
+  except BadRequestError:
+    # A malformed multipart body is the client's error. Uncaught, it already
+    # maps to a plain 400; catch it only to customize the answer.
+    request.respond(400, body = "Malformed multipart body")
+    return
   for entry in multipartEntries:
     echo entry.name, ", has data? ", entry.data.isSome
     # If the entry has data:

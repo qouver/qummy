@@ -37,11 +37,24 @@ All true before the tag exists:
   0.9.2 (see Tag incidents); the 0.7.1 through 0.9.1 practice is restored, and
   the unsigned 0.9.2 and 0.10.0 tags are historical, not re-cut.
 - The `nimble install` line in `README.md` names the version being tagged.
+- `SECURITY.md` moved with the release: the `nimble install qummy@<version>`
+  upgrade pin names the tag, and the supported-versions line names the tag's
+  minor (`0.12.x` for a `0.12.0` tag). `release.yml` refuses the tag
+  otherwise; update "Last reviewed" while there.
 - The API reference on `gh-pages` has been rebuilt from the commit being
   tagged, one commit for the rebuild, pushed before the tag. The commit
   message is `docs: rebuild API reference for <version>`; `release.yml`
   greps the 20 most recent `gh-pages` commit subjects for
   `rebuild API reference for <version>` and refuses the tag without it.
+
+## 0.12.0 release checklist (one-time)
+
+- After the 0.12.0 push, the release orchestrator flips `api-surface` to a
+  required check on `main` via `gh api` and verifies with a read-back of
+  `.required_status_checks.checks[].context` — branch protection is invisible
+  to CI, so the read-back is the only evidence the flip happened. Until it
+  shows `api-surface`, the workflow is required-ready, not required, and its
+  header in `.github/workflows/api-surface.yml` says so.
 
 ## Dependencies and advisories
 

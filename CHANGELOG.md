@@ -36,6 +36,47 @@ graceful signal handling, and gates that now gate.
   foreign-lane lock attempts per 10 s idle at 64 workers); the scan-coverage
   bug this exposed (every second scan probed nothing at two lanes) is fixed,
   and lane condvars now use a monotonic clock where the platform allows.
+- **Pipelined fairness across connections:** buffered pipelined requests
+  were parsed newest-first with a 16-per-pass cap, so with 17 or more
+  backlogged connections the oldest was never reached and its connection
+  closed on the header timeout with legal requests unanswered. Entries are
+  now taken oldest-first, and stale entries no longer spend the per-pass
+  budget.
+- **Malformed multipart answers 400, not 500:** structural multipart errors
+  (truncated body, bad boundary framing, bad Content-Disposition, wrong
+  Content-Type) raised plain `QummyError` and became a 500 with a
+  stack-trace log counted in `responses5xxTotal`; they now raise
+  `BadRequestError` (still a `QummyError`, so existing catches keep working)
+  and get the quiet 400 the bounds errors already had.
+- **Shutdown and close deadlines run on the monotonic clock:** the drain
+  deadline, both WebSocket close-dance deadlines, the awaiting-dispatch
+  retry window, and the gone-event retention were stamped with wall-clock
+  time; a backward NTP step during `close()` could stall the drain past
+  `shutdownDrainTimeout` into a SIGKILL, and a forward step closed every
+  in-flight close dance at once.
+- **HTTP streaming is byte-bounded per connection:** a handler pumping
+  `writeChunk` to a client that reads a byte at a time grew the send queue
+  until OOM with no metric covering it. Chunk bytes now count against the
+  connection's `maxQueuedBytes` exactly like WebSocket frames; past the cap
+  the write is refused (`writeChunk` returns false) and the connection
+  closes once queued bytes flush, counted in `slowConsumersClosedTotal`.
+  Stream liveness is keyed by a per-stream serial, so a stream retained from
+  one request can never touch a later stream on the same keep-alive
+  connection, and a refused chunk never leaks counted bytes.
+- **A `ResponseStream` retained past the handler's return is inert:** its
+  `finish` read response state out of a pooled request slot (stamping
+  whatever request reused it), and in inline mode it could drive response
+  bytes through a stale connection entry. The handler-scoped lifetime is now
+  documented on `ResponseStream` and `RequestHandler` and enforced through
+  the shared stream registry in both worker and inline modes.
+
+### Changed
+
+- **Hot counters padded to one cache line each:** eight `ServerObj` counters
+  shared a single 64-byte line and the reactor wakeup flags sat in adjacent
+  bytes, so every request ping-ponged them across cores. Each hot counter
+  and wakeup flag now has its own 128-byte slot (Apple M-series line width),
+  grouped by writer; field names and types are unchanged.
 
 ### Changed (CI and gates)
 
@@ -51,6 +92,17 @@ graceful signal handling, and gates that now gate.
 - **Soak workflow** gains an ioThreads=4 matrix leg with a calibrated fd
   limit, and both legs run on schedule and on dispatch.
 - **bsd-check** triggers on any `src/**` change.
+- **SECURITY.md is gated at tag time:** the release verify job checks its
+  `nimble install qummy@<version>` upgrade pin and its supported-minor line
+  against the tag, using the same anchored pattern as the README pin, and
+  the RELEASING pre-flight names the file.
+- **api-surface gate parses indented `type` sections:** a ptr-alias export
+  inside a `when` block (the `shutdown_signals` shape) now classifies as an
+  alias instead of tripping the fail-closed net, so the gate exits clean on
+  the 0.12.0 line. The workflow header no longer claims the required-check
+  promotion happened: the check is required-ready as of 2026-12-04, and the
+  branch-protection flip is a recorded manual release step with a read-back
+  verification.
 
 ## 0.11.2 - 2026-12-03
 

@@ -53,7 +53,7 @@ ROUTINE = re.compile(
     r"^\s*(proc|func|template|iterator|converter|method|macro)\s+"
     r"([A-Za-z_][A-Za-z0-9_]*)\*(?![A-Za-z0-9_])"
 )
-SECTION = re.compile(r"^(type|const|var|let)\s*(?:#.*)?$")
+SECTION = re.compile(r"^(\s*)(type|const|var|let)\s*(?:#.*)?$")
 INLINE_VALUE = re.compile(
     r"^(const|var|let)\s+([A-Za-z_][A-Za-z0-9_]*)\*(?=\s*[:=])"
 )
@@ -275,15 +275,21 @@ def parse_module(text: str) -> Surface:
                 i = j
                 offset = sum(len(ln) + 1 for ln in lines[:i])
                 continue
-            if SECTION.match(line):
-                section = line.strip()
+            section_match = SECTION.match(line)
+            if section_match:
+                # Sections may be indented (inside `when defined(...)`
+                # blocks); members are lines indented deeper than the
+                # keyword, and the section ends at the first line back at
+                # the keyword's indent or shallower.
+                section = section_match.group(2)
+                section_indent = len(section_match.group(1))
                 j = i + 1
                 while j < len(lines):
                     member_line = lines[j]
                     if not member_line.strip():
                         j += 1
                         continue
-                    if member_line[0] not in " \t":
+                    if len(member_line) - len(member_line.lstrip()) <= section_indent:
                         break
                     member = MEMBER.match(member_line)
                     if member is None:
@@ -303,7 +309,7 @@ def parse_module(text: str) -> Surface:
                             k += 1
                             continue
                         indent = len(nxt) - len(nxt.lstrip())
-                        if indent == 0:
+                        if indent <= section_indent:
                             break
                         if indent <= member_indent and MEMBER.match(nxt):
                             break
@@ -628,6 +634,35 @@ def self_test() -> int:
     # by a `when` block) is reported, not silently invisible.
     guarded = parse_module("when defined(posix):\n  const hidden* = 1\n")
     check(guarded.unknown == ["hidden"], "when-guarded const is flagged")
+
+    # A ptr alias inside an indented `type` section (the `when defined(posix)`
+    # shape shutdown_signals.nim uses) is a classified alias, not an unknown
+    # export shape; a retype of it still fails the gate.
+    watch = parse_module(
+        "when defined(posix):\n"
+        "  type\n"
+        "    Watch* = ptr WatchObj\n"
+        "      ## doc line\n"
+        "    WatchObj = object\n"
+        "      x: int\n"
+    )
+    check(
+        "Watch" in watch.types and watch.types["Watch"].kind == "alias",
+        "indented ptr alias is classified as a type alias",
+    )
+    check(not watch.unknown, "indented ptr alias is not flagged unknown")
+    watch_retyped = parse_module(
+        "when defined(posix):\n  type\n    Watch* = ref WatchObj\n"
+        "    WatchObj = object\n      x: int\n"
+    )
+    f, _, _, _ = diff_module("m.nim", watch, watch_retyped)
+    check(any("type changed Watch" in line for line in f),
+          "retyped ptr alias fails the gate")
+    top_alias = parse_module("type\n  Handle* = ptr HandleObj\n")
+    check(
+        "Handle" in top_alias.types and not top_alias.unknown,
+        "top-level ptr alias is classified",
+    )
 
     # Macros and generic types are part of the surface.
     shapes = parse_module(

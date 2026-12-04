@@ -76,7 +76,8 @@ type
 
   BadRequestError* = object of QummyError
     ## A request the library refuses as malformed before a handler can make
-    ## sense of it (multipart bounds today). workerProc answers 400, quietly:
+    ## sense of it (multipart bounds and structure, a bad upgrade request).
+    ## workerProc answers 400, quietly:
     ## a client's broken request is not a server error.
 
   ResponseState* = enum
@@ -112,17 +113,20 @@ type
     allowMethods*: string
     inlineDataEntry*: DataEntry
     inlineNeedsClose*: ptr bool
+    streamSerial*: uint64 ## Serial of the stream this request started (0 = none); copied by the termination fallback.
 
   Request* = ptr RequestObj
 
   ResponseStream* = object
     ## Handle for writing an HTTP/1.1 chunked response incrementally (e.g.
-    ## Server-Sent Events or large streamed payloads) via `startStream`,
-    ## `writeChunk`, and `finish`.
+    ## Server-Sent Events) via `startStream`, `writeChunk`, and `finish`.
+    ## Valid only until the handler returns: the server terminates any stream
+    ## still open then, and a retained copy is inert.
     server*: Server
     clientSocket*: SocketHandle
     clientId*: uint64
     reactorIdx*: uint16
+    serial*: uint64 ## Distinguishes this stream from a later one on the same connection.
     request*: Request
     inlineDataEntry*: DataEntry
     inlineNeedsClose*: ptr bool
@@ -203,6 +207,7 @@ type
     maxConnections*: int
     maxQueuedTasks*: int
     maxQueuedBytes*: int
+      ## Cap on one connection's queued send bytes (WS frames, stream chunks).
     maxQueuedEventBytes*: int
     maxAwaitingDispatch*: int
     headerTimeout*: float64
@@ -252,6 +257,8 @@ type
     ssClosed = 3'u8
 
   RequestHandler* = proc(request: Request) {.gcsafe.}
+    ## The Request (and any ResponseStream started from it) is valid only
+    ## until the handler returns; retaining either past that is inert by design.
 
   WebSocketHandler* = proc(
     websocket: WebSocket,
@@ -278,7 +285,7 @@ type
     socket*: SocketHandle
     listenerClosed*: bool # The listening socket is already gone
     draining*: bool # Select loop only
-    drainDeadlineAt*: float64 # epochTime(), valid while draining
+    drainDeadlineAt*: float64 # Monotonic seconds, valid while draining
     pipelinedPending*: seq[tuple[clientSocket: SocketHandle, clientId: uint64]]
     closeReasons*: array[CloseReason, int]
     preDrainCloseReasons*: array[CloseReason, int]
@@ -303,16 +310,24 @@ type
     incomingQueue*: seq[IncomingConnection]
     incomingLock*: Lock
     incomingEventArmed*: bool # Protected by incomingLock
+    # One 128-byte slot per Dekker wakeup flag, for the same reason.
+    wakeupPad: array[128, byte]
     ioInSelect*: Atomic[bool]
+    ioInSelectPad: array[127, byte]
     responseQueueNonEmpty*: Atomic[bool]
+    responseQueueNonEmptyPad: array[127, byte]
     sendQueueNonEmpty*: Atomic[bool]
+    sendQueueNonEmptyPad: array[127, byte]
     incomingQueueNonEmpty*: Atomic[bool]
+    incomingQueueNonEmptyPad: array[127, byte]
     queuedBytes*: Table[WebSocket, int]
     closingWebSockets*: HashSet[WebSocket]
     activeWebSockets*: HashSet[WebSocket]
     activeWebSocketsLen*: Atomic[int]
     activeStreams*: HashSet[tuple[clientSocket: SocketHandle, clientId: uint64]]
     activeStreamsLen*: Atomic[int]
+    activeStreamSerials*: Table[tuple[clientSocket: SocketHandle, clientId: uint64], uint64]
+    streamSerial*: Atomic[uint64] # Bumped once per started stream
     liveWebSocketCount*: int
     goneEventQueuesPending*: int
     closeDancesPending*: int
@@ -408,11 +423,6 @@ type
       ## is per lane.
     laneAssignCounter*: Atomic[int]
       ## Round-robin claim counter handing each spawned worker its lane.
-    enqueueEpoch*: Atomic[int]
-      ## Bumped on every lane enqueue. An idle worker re-woken by the steal
-      ## poll compares it against the snapshot its last scan took and
-      ## re-sleeps on one atomic load when nothing was enqueued anywhere,
-      ## instead of taking lanes.len - 1 foreign lane locks every 25ms.
     requestPool*: array[requestPoolCap, Request]
     requestPoolLen*: int
     websocketClaimed*: Table[WebSocket, bool]
@@ -422,12 +432,27 @@ type
     awaitingDispatchPending*: Atomic[int]
     queuedEventBytes*: Table[WebSocket, int]
     websocketGoneSince*: Table[WebSocket, float64]
-    rejectedConnections*, rejectedTasks*, acceptFailures*: Atomic[int]
-    slowConsumerCloses*: Atomic[int]
-    websocketsDropped*: Atomic[int]
-    eventBytesDropped*: Atomic[int]
-    queuedTasks*, busyWorkers*, totalRequests*: Atomic[int]
-    totalBytesRead*, totalBytesWritten*: Atomic[int]
+    # One 128-byte slot per hot counter: Apple M-series lines are 128.
+    countersPad: array[128, byte]
+    queuedTasks*: Atomic[int]
+    queuedTasksPad: array[120, byte]
+    busyWorkers*: Atomic[int]
+    busyWorkersPad: array[120, byte]
+    totalRequests*: Atomic[int]
+    totalRequestsPad: array[120, byte]
+    enqueueEpoch*: Atomic[int]
+      ## Bumped on every lane enqueue; an idle worker re-woken by the steal
+      ## poll re-sleeps on one load when nothing was enqueued anywhere.
+    enqueueEpochPad: array[120, byte]
+    totalBytesRead*: Atomic[int]
+    totalBytesReadPad: array[120, byte]
+    totalBytesWritten*: Atomic[int]
+    totalBytesWrittenPad: array[120, byte]
+    acceptFailures*: Atomic[int]
+    acceptFailuresPad: array[120, byte]
+    # Cold counters share one line of their own, off the hot lines above.
+    rejectedConnections*, rejectedTasks*, slowConsumerCloses*: Atomic[int]
+    websocketsDropped*, eventBytesDropped*: Atomic[int]
     lastRejectedLogAt*, lastAcceptFailureLogAt*: Atomic[int64] # Monotonic ticks
     logHandlerFailed*: Atomic[bool]
     maxAwaitingDispatch*: int
@@ -766,40 +791,64 @@ proc clearActiveStream*(
   if reactor.activeStreamsLen.load(moAcquire) > 0:
     withLock reactor.responseQueueLock:
       reactor.activeStreams.excl((clientSocket, clientId))
+      reactor.activeStreamSerials.del((clientSocket, clientId))
       reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
 
-proc isStreamAlive*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
-  if stream.closed or stream.isHead or stream.server == nil:
-    return false
-  if stream.inlineNeedsClose != nil:
-    return not stream.inlineNeedsClose[]
+proc streamRegistered*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
+  ## Shared liveness oracle for one stream (key → serial): present from
+  ## `startStream` until finish/teardown; a mismatch means an inert copy.
   let reactor = stream.server.owningReactor(stream.reactorIdx)
-  if reactor.activeStreamsLen.load(moAcquire) == 0:
+  if stream.serial == 0 or reactor.activeStreamsLen.load(moAcquire) == 0:
     return false
   withLock reactor.responseQueueLock:
-    result = (stream.clientSocket, stream.clientId) in reactor.activeStreams
+    result = reactor.activeStreamSerials.getOrDefault(
+      (stream.clientSocket, stream.clientId), 0) == stream.serial
+
+proc isStreamAlive*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
+  not (stream.closed or stream.isHead or stream.server == nil) and
+    streamRegistered(stream)
 
 proc enqueueStreamBuffer*(
-  reactor: Reactor,
-  stream: ResponseStream,
-  encoded: sink OutgoingBuffer,
-  op: StreamOp
+  reactor: Reactor, stream: ResponseStream,
+  encoded: sink OutgoingBuffer, op: StreamOp
 ): bool {.inline, raises: [], gcsafe.} =
   let key = (stream.clientSocket, stream.clientId)
-  var shouldTrigger = false
+  var refused, shouldTrigger = false
   withLock reactor.responseQueueLock:
     case op
     of soStart:
-      if not stream.isHead:
-        reactor.activeStreams.incl(key)
-        reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+      reactor.activeStreams.incl(key)
+      reactor.activeStreamSerials[key] = stream.serial
+      reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
       result = true
     of soChunk:
-      if key notin reactor.activeStreams:
+      # Serial check first: a refused chunk must never have counted bytes,
+      # or a finish/teardown race leaks them into the next stream's budget.
+      if reactor.activeStreamSerials.getOrDefault(key, 0) != stream.serial:
         return false
-      result = true
+      if not stream.isHead and stream.server.maxQueuedBytes > 0:
+        # Chunk bytes count against `maxQueuedBytes` like WS frames (released
+        # in afterSend). Lock order: responseQueueLock then sendQueueLock.
+        let frameLen = encoded.buffer1.len + encoded.buffer2.len
+        withLock reactor.sendQueueLock:
+          let wsKey = reactor.wsHandle(stream.clientSocket, stream.clientId)
+          let queued = reactor.queuedBytes.getOrDefault(wsKey)
+          if queued + frameLen > stream.server.maxQueuedBytes:
+            refused = true
+          else:
+            encoded.countedBytes = frameLen
+            reactor.queuedBytes[wsKey] = queued + frameLen
+        if refused:
+          reactor.activeStreams.excl(key)
+          reactor.activeStreamSerials.del(key)
+          reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+          encoded = OutgoingBuffer(
+            clientSocket: stream.clientSocket, clientId: stream.clientId,
+            isStreamContinuation: true, closeConnection: true)
+      result = not refused
     of soFinish:
       reactor.activeStreams.excl(key)
+      reactor.activeStreamSerials.del(key)
       reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
       result = true
     reactor.responseQueue.add(move encoded)
@@ -808,6 +857,12 @@ proc enqueueStreamBuffer*(
       not reactor.responseEventArmed:
       reactor.responseEventArmed = true
       shouldTrigger = true
+  if refused:
+    let count = stream.server.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
+    if shouldLogRateLimited(stream.server.lastRejectedLogAt, getMonoTime().ticks):
+      stream.server.log(
+        DebugLevel, "Closed HTTP stream, queued bytes past maxQueuedBytes ",
+        $stream.server.maxQueuedBytes, " (", $count, " slow consumers closed)")
   if shouldTrigger:
     reactor.server.trigger(reactor.responseQueued)
 

@@ -1,7 +1,7 @@
 ## Internal worker pool, RequestObj pooling, task dispatch, and inline execution.
 
 import common, response_io, server_types, std/[
-  atomics, deques, locks, monotimes, nativesockets, options, sets, tables, times
+  atomics, deques, locks, monotimes, nativesockets, options, sets, tables
 ], webby/httpheaders
 
 when defined(windows):
@@ -183,6 +183,7 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
       clientSocket: request.clientSocket,
       clientId: request.clientId,
       reactorIdx: request.reactorIdx,
+      serial: request.streamSerial,
       request: request,
       inlineDataEntry: request.inlineDataEntry,
       inlineNeedsClose: request.inlineNeedsClose,
@@ -516,7 +517,10 @@ proc postWebSocketUpdate*(
           websocket.server.maxAwaitingDispatch:
         retained = true
         if websocket notin websocket.server.websocketsAwaitingDispatch:
-          websocket.server.websocketsAwaitingDispatch[websocket] = epochTime()
+          # Monotonic seconds, matching the retry-deadline check in
+          # dispatchPendingWebSockets.
+          websocket.server.websocketsAwaitingDispatch[websocket] =
+            float64(getMonoTime().ticks) / 1e9
           websocket.server.awaitingDispatchPending.store(
             websocket.server.websocketsAwaitingDispatch.len, moRelaxed
           )

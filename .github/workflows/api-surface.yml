@@ -11,13 +11,16 @@ name: API surface
 # removing a deprecated symbol stays breaking. This is the enforcement half
 # of that policy.
 #
-# REQUIRED CHECK: promoted 2026-12-04 with the 0.12.0 line. The promotion
-# rule that stood here ("promote to required after this workflow has run
-# green for one full release cycle") was satisfied by the 0.11.x cycle —
-# green since 84a77bb (2026-12-03) across releases 0.11.0, 0.11.1, 0.11.2.
-# The branch-protection flip itself is a repository setting the release
-# orchestrator applies via gh api; this workflow is required-ready as of
-# this change. The api-surface context name is unchanged by the promotion.
+# REQUIRED-CHECK CANDIDATE: required-ready as of 2026-12-04 with the 0.12.0
+# line, but NOT yet required. The promotion rule that stood here ("promote to
+# required after this workflow has run green for one full release cycle") was
+# satisfied by the 0.11.x cycle — green since 84a77bb (2026-12-03) across
+# releases 0.11.0, 0.11.1, 0.11.2. The branch-protection flip is a repository
+# setting, invisible to CI, and is a pending manual step recorded in the
+# 0.12.0 release checklist: the release orchestrator applies it via gh api
+# after the push and verifies with a read-back of the required contexts.
+# Until that read-back shows api-surface among them, this check is advisory.
+# The api-surface context name is unchanged by the promotion.
 #
 # No path filter on pull_request: a gate that only runs when it expects to
 # matter is a gate with gaps (docs-only PRs are cheap here — the diff is a

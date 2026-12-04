@@ -4,7 +4,7 @@
 import common, http_conn, ip_limits, listener, response_io, server_types,
   workers, ws_conn,
   std/[atomics, deques, locks, monotimes, nativesockets, os, selectors, sets,
-  tables, times]
+  tables]
 
 when defined(linux):
   when defined(nimdoc):
@@ -181,7 +181,7 @@ proc afterSend*(
       # pending from when the frame was queued (noteCloseQueued) so the sweep
       # can still fire when the frame never leaves.
       dataEntry.closeFrameSent = true
-      dataEntry.closeFrameSentAt = epochTime()
+      dataEntry.closeFrameSentAt = float64(reactor.loopNow()) / 1e9
     if closeConnection:
       dataEntry.markClose(crAfterSendClose)
       return true
@@ -273,15 +273,15 @@ proc drainPipelinedParse*(
   pendingTasks: var seq[PendingRequest]
 ) {.raises: [IOSelectorsException], gcsafe.} =
   ## Parses requests that were already in `recvBuf` when their connection's
-  ## previous response got queued. Bounded by `maxRequestsPerRecvEvent` per
-  ## pass, and only one request per connection is in flight, so a pipelined
-  ## burst is answered one response cycle at a time, in the order the requests
-  ## arrived.
+  ## previous response got queued. Bounded by `maxRequestsPerRecvEvent` parsed
+  ## requests per pass, one in flight per connection, answered in arrival
+  ## order. Entries are taken oldest first: a newest-first pop never reaches
+  ## the front once more connections backlog than the budget, and a starved
+  ## connection has no new Read event coming for bytes already received.
   var parsed = 0
   while reactor.pipelinedPending.len > 0 and parsed < maxRequestsPerRecvEvent:
-    inc parsed
-    let (clientSocket, clientId) = reactor.pipelinedPending[^1]
-    reactor.pipelinedPending.setLen(reactor.pipelinedPending.len - 1)
+    let (clientSocket, clientId) = reactor.pipelinedPending[0]
+    reactor.pipelinedPending.delete(0)
     if clientSocket in needClosing or clientSocket notin reactor.selector:
       continue
     let dataEntry = reactor.selector.getData(clientSocket)
@@ -294,6 +294,9 @@ proc drainPipelinedParse*(
     if dataEntry.upgradedToWebSocket or dataEntry.httpRejected or
       dataEntry.requestCounter > 0 or dataEntry.bytesReceived == 0:
       continue
+    # Only an entry that reaches the parse call spends the per-pass budget;
+    # the stale entries dropped above must not crowd out live connections.
+    inc parsed
     let shouldClose =
       if dataEntry.readClosed:
         reactor.closeReadClosedOrParse(clientSocket, dataEntry)
@@ -398,19 +401,22 @@ proc sweepTimeouts*(
   let
     server = reactor.server
     now = reactor.loopNow()
+    # The close-dance stamps are monotonic seconds (see noteCloseQueued); a
+    # wall-clock step must not stretch or shrink these deadlines.
+    nowSec = float64(now) / 1e9
   for clientSocket in reactor.clientSockets:
     if clientSocket in needClosing:
       continue
     let dataEntry = reactor.selector.getData(clientSocket)
     if dataEntry.upgradedToWebSocket:
       if dataEntry.closeFrameSentAt > 0 and
-        epochTime() - dataEntry.closeFrameSentAt > webSocketCloseDeadline:
+        nowSec - dataEntry.closeFrameSentAt > webSocketCloseDeadline:
         server.log(DebugLevel, "Closed WebSocket, close deadline")
         dataEntry.markClose(crWebSocketDeadline)
         needClosing.incl(clientSocket)
         continue
       if dataEntry.closeFrameSentAt == 0 and dataEntry.closeFrameQueuedAt > 0 and
-        epochTime() - dataEntry.closeFrameQueuedAt > webSocketCloseDeadline:
+        nowSec - dataEntry.closeFrameQueuedAt > webSocketCloseDeadline:
         server.log(DebugLevel, "Closed WebSocket, close deadline")
         dataEntry.markClose(crWebSocketQueuedClose)
         needClosing.incl(clientSocket)
@@ -494,7 +500,8 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
   # the readiness probe, so the flag is stored here too.
   server.drainingFlag.store(true, moRelease)
   reactor.draining = true
-  reactor.drainDeadlineAt = epochTime() + server.shutdownDrainTimeout
+  reactor.drainDeadlineAt =
+    float64(reactor.loopNow()) / 1e9 + server.shutdownDrainTimeout
   # Snapshot pre-drain close reasons before idle keep-alive connections close
   # as `crDraining`; `destroy()` aggregates all reactors once they exit.
   reactor.preDrainCloseReasons = reactor.closeReasons
@@ -700,6 +707,8 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
               needClosing.incl(clientSocket)
         if not delivered:
           server.log(DebugLevel, "Dropped response to disconnected client")
+          # A counted chunk dropped here never reaches afterSend's release.
+          reactor.forgetQueuedBytes(encodedResponse)
           closeOutgoingFile(addr encodedResponse)
           if encodedResponse.isStreamContinuation:
             reactor.clearActiveStream(clientSocket, clientId)
@@ -1068,7 +1077,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
         withLock server.websocketQueuesLock:
           if key in server.websocketQueues and
             key notin server.websocketGoneSince:
-            server.websocketGoneSince[key] = epochTime()
+            server.websocketGoneSince[key] = float64(passNow) / 1e9
             inc reactor.goneEventQueuesPending
         if not dataEntry.closeFrameSent:
           var error = WebSocketUpdate(event: ErrorEvent)
@@ -1081,7 +1090,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
     if reactor.draining:
       if reactor.clientSockets.len == 0:
         return
-      if epochTime() >= reactor.drainDeadlineAt:
+      if float64(passNow) / 1e9 >= reactor.drainDeadlineAt:
         server.log(
           InfoLevel,
           "Shutdown drain deadline reached, closing ",
@@ -1193,6 +1202,7 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
           closeOutgoingFile(addr buf)
         r.responseQueue.setLen(0)
         r.activeStreams.clear()
+        r.activeStreamSerials.clear()
         r.activeStreamsLen.store(0, moRelease)
     for conn in r.incomingQueue:
       conn.clientSocket.close()
