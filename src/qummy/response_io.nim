@@ -568,13 +568,25 @@ proc dispatchStreamBuffer(
 ): bool {.inline, raises: [], gcsafe.} =
   let reactor = stream.server.owningReactor(stream.reactorIdx)
   if stream.inlineDataEntry != nil:
-    if stream.inlineNeedsClose != nil and stream.inlineNeedsClose[]:
+    # Inline streams are validated against the shared registry like the queued
+    # path: a stream retained past its handler's return is inert, not a driver
+    # of bytes through a stale DataEntry into a reused connection.
+    let key = (stream.clientSocket, stream.clientId)
+    if op == soStart:
+      withLock reactor.responseQueueLock:
+        reactor.activeStreams.incl(key)
+        reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+    elif not streamRegistered(stream) or
+      stream.inlineDataEntry.clientId != stream.clientId:
       return false
     doAssert reactor.deliverInline != nil
     try:
-      if reactor.deliverInline(
+      let mustClose = reactor.deliverInline(
         reactor, stream.clientSocket, stream.inlineDataEntry, move encoded
-      ):
+      )
+      if mustClose or op == soFinish:
+        reactor.clearActiveStream(stream.clientSocket, stream.clientId)
+      if mustClose:
         if stream.inlineNeedsClose != nil:
           stream.inlineNeedsClose[] = true
         return false
@@ -583,6 +595,7 @@ proc dispatchStreamBuffer(
       stream.inlineDataEntry.markClose(crSelectorError)
       if stream.inlineNeedsClose != nil:
         stream.inlineNeedsClose[] = true
+      reactor.clearActiveStream(stream.clientSocket, stream.clientId)
       return false
   else:
     reactor.enqueueStreamBuffer(stream, move encoded, op)
@@ -595,6 +608,7 @@ proc startStream*(
   ## Begins a chunked HTTP/1.1 streaming response (such as Server-Sent Events)
   ## by queuing the status line and headers with `Transfer-Encoding: chunked`.
   ## Write chunks with `writeChunk` and end the response with `finish`.
+  ## The stream is valid only until the handler returns; see `ResponseStream`.
   if request.responseState != rsFresh:
     request.server.log(
       InfoLevel,
@@ -702,11 +716,15 @@ proc writeChunk*(
 proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   ## Terminates the chunked stream (idempotent), releases the in-flight request
   ## slot on the owning reactor, and closes or resumes keep-alive as negotiated.
-  if stream.closed or
-    (stream.request != nil and stream.request.responseState != rsStreaming):
-    stream.closed = true
+  if stream.closed:
     return
   stream.closed = true
+  if stream.server == nil or not streamRegistered(stream):
+    # A stream the server already terminated (the handler returned, the
+    # connection died, the byte cap fired) owns nothing anymore: its Request
+    # is pooled memory that may already serve another request, so this must
+    # not touch it.
+    return
   if stream.request != nil:
     stream.request.responseState = rsResponded
 
