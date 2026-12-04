@@ -560,8 +560,11 @@ def self_test() -> int:
     fixture whose expectation did not hold.
     """
     problems: list[str] = []
+    checks = 0
 
     def check(condition: bool, label: str) -> None:
+        nonlocal checks
+        checks += 1
         if not condition:
             problems.append(label)
 
@@ -645,7 +648,7 @@ def self_test() -> int:
         for label in problems:
             print(f"self-test FAIL: {label}", file=sys.stderr)
         return 1
-    print("self-test: OK (10 fixture checks)")
+    print(f"self-test: OK ({checks} fixture checks)")
     return 0
 
 
