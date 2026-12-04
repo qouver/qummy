@@ -802,8 +802,8 @@ proc streamRegistered*(stream: ResponseStream): bool {.inline, raises: [], gcsaf
     result = (stream.clientSocket, stream.clientId) in reactor.activeStreams
 
 proc isStreamAlive*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
-  stream.closed or stream.isHead or stream.server == nil or
-    not streamRegistered(stream)
+  not (stream.closed or stream.isHead or stream.server == nil) and
+    streamRegistered(stream)
 
 proc enqueueStreamBuffer*(
   reactor: Reactor,
