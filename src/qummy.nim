@@ -12,7 +12,7 @@ import qummy/common, qummy/health, qummy/internal, qummy/ip_limits,
     selectors, times], webby/[httpheaders, queryparams]
 
 when defined(posix) and not defined(nimdoc):
-  import std/posix
+  import qummy/shutdown_signals, std/posix
 
 export Port, common, httpheaders, queryparams, ip_limits.normalizePeerKey
 export trusted_proxy.clientIp, trusted_proxy.validateOrigin,
@@ -201,6 +201,10 @@ proc serve*(
   ## wildcard (with caution), or "::1" for IPv6 loopback.
   ## This call does not return unless server.close() is called from another
   ## thread.
+  ## On POSIX, `serve` installs SIGTERM and SIGHUP handlers that call
+  ## `close()` — the full `shutdownDrainTimeout` drain runs — and restores
+  ## the previous handlers when `serve` returns. There is no config reload;
+  ## restart is the reload story.
 
   var expected = ssInit.uint8
   if not server.lifecycleState.compareExchange(
@@ -245,6 +249,9 @@ proc serve*(
     server.destroy(true)
     raise currentExceptionAsQummyError()
 
+  when defined(posix) and not defined(nimdoc):
+    let signalWatch = installShutdownSignalWatch(server, close)
+    defer: stopShutdownSignalWatch(signalWatch)
   server.runReactors()
 
 proc serveUnix*(
