@@ -210,7 +210,7 @@
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="health.html">health</a>, <a class="reference external" href="internal.html">internal</a>, <a class="reference external" href="ip_limits.html">ip_limits</a>, <a class="reference external" href="listener.html">listener</a>, <a class="reference external" href="metrics.html">metrics</a>, <a class="reference external" href="reactor.html">reactor</a>, <a class="reference external" href="response_io.html">response_io</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="trusted_proxy.html">trusted_proxy</a>, <a class="reference external" href="workers.html">workers</a>
+    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="health.html">health</a>, <a class="reference external" href="internal.html">internal</a>, <a class="reference external" href="ip_limits.html">ip_limits</a>, <a class="reference external" href="listener.html">listener</a>, <a class="reference external" href="metrics.html">metrics</a>, <a class="reference external" href="reactor.html">reactor</a>, <a class="reference external" href="response_io.html">response_io</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="shutdown_signals.html">shutdown_signals</a>, <a class="reference external" href="trusted_proxy.html">trusted_proxy</a>, <a class="reference external" href="workers.html">workers</a>
   </dl>
 </div>
 <div class="section" id="12">
@@ -221,7 +221,7 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#acceptFailureCount%2CServer"><span class="Identifier">acceptFailureCount</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="server_types.html#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Calls to <tt class="docutils literal"><span class="pre"><span class="Identifier">accept</span></span></tt> that failed, usually because the process was out of file descriptors. There is no socket to answer on this path, so the counter and one rate-limited log line are the whole record of it.
+    Calls to <tt class="docutils literal"><span class="pre"><span class="Identifier">accept</span></span></tt> that failed, usually from fd exhaustion. There is no socket to answer on this path: the counter and one rate-limited log line are the whole record of it.
     
   </dd>
 </div>
@@ -292,7 +292,7 @@
     <span class="Identifier">WriteIOEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Cleanly stops and deallocates the server. In-flight request handler calls will be allowed to finish. No additional handler calls will be dispatched even if they are queued. Safe to call concurrently from multiple threads while the server is running.
+    Cleanly stops and deallocates the server. In-flight request handler calls will be allowed to finish. No additional handler calls will be dispatched even if they are queued. Safe to call concurrently from multiple threads while the server is running. Once <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span></span></tt> or <tt class="docutils literal"><span class="pre"><span class="Identifier">serve</span></span></tt> has returned the handle is invalid — do not call <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span></span></tt> again on it.
     
   </dd>
 </div>
@@ -327,7 +327,7 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#eventBytesDropped%2CServer"><span class="Identifier">eventBytesDropped</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="server_types.html#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Payload bytes of incoming WebSocket events dropped instead of delivered: past <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt>, past <tt class="docutils literal"><span class="pre"><span class="Identifier">maxAwaitingDispatch</span></span></tt>, or for a connection that was gone past the retry deadline.
+    Payload bytes of incoming WebSocket events dropped instead of delivered: past <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt>, past <tt class="docutils literal"><span class="pre"><span class="Identifier">maxAwaitingDispatch</span></span></tt>, or for a connection gone past the retry deadline.
     
   </dd>
 </div>
@@ -356,8 +356,8 @@
   <dd>
     
     <p>Creates a new HTTP/1.1 and WebSocket server.</p>
-<p>Pass <tt class="docutils literal"><span class="pre"><span class="Identifier">config</span> <span class="Operator">=</span> <span class="Identifier">serverConfig</span><span class="Punctuation">(</span><span class="Operator">...</span><span class="Punctuation">)</span></span></tt> to override bounds, thread counts, or deadlines from <tt class="docutils literal"><span class="pre"><span class="Identifier">defaultServerConfig</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt>. <tt class="docutils literal"><span class="pre"><span class="Identifier">validate</span><span class="Punctuation">(</span><span class="Identifier">config</span><span class="Punctuation">)</span></span></tt> runs strictly fail-closed and raises <tt class="docutils literal"><span class="pre"><span class="Identifier">QummyError</span></span></tt> on any invalid bound or negative timeout (<tt class="docutils literal"><span class="pre"><span class="FloatNumber">0.0</span></span></tt> explicitly disables a timeout).</p>
-<p>Handlers execute on worker threads unless <tt class="docutils literal"><span class="pre"><span class="Identifier">config</span><span class="Operator">.</span><span class="Identifier">inlineHandler</span></span></tt> is <tt class="docutils literal"><span class="pre"><span class="Identifier">true</span></span></tt> (strictly opt-in for fast, non-blocking HTTP handlers only; blocking I/O inside an inline handler stalls all connections on that reactor). WebSocket events always run serially per connection on worker threads. <tt class="docutils literal"><span class="pre"><span class="Identifier">config</span><span class="Operator">.</span><span class="Identifier">ioThreads</span></span></tt> configures independent IO reactors (<tt class="docutils literal"><span class="pre"><span class="Identifier">SO_REUSEPORT</span></span></tt> on Linux, round-robin accept distribution elsewhere) sharing a global <tt class="docutils literal"><span class="pre"><span class="Identifier">maxConnections</span></span></tt> cap.</p>
+<p>Pass <tt class="docutils literal"><span class="pre"><span class="Identifier">config</span> <span class="Operator">=</span> <span class="Identifier">serverConfig</span><span class="Punctuation">(</span><span class="Operator">...</span><span class="Punctuation">)</span></span></tt> to override bounds, thread counts, or deadlines from <tt class="docutils literal"><span class="pre"><span class="Identifier">defaultServerConfig</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt>; <tt class="docutils literal"><span class="pre"><span class="Identifier">validate</span><span class="Punctuation">(</span><span class="Identifier">config</span><span class="Punctuation">)</span></span></tt> runs strictly fail-closed on any invalid bound or negative timeout.</p>
+<p>Handlers execute on worker threads unless <tt class="docutils literal"><span class="pre"><span class="Identifier">config</span><span class="Operator">.</span><span class="Identifier">inlineHandler</span></span></tt> is <tt class="docutils literal"><span class="pre"><span class="Identifier">true</span></span></tt> (opt-in for fast, non-blocking handlers only; blocking I/O in an inline handler stalls that reactor). WebSocket events always run serially per connection on worker threads. <tt class="docutils literal"><span class="pre"><span class="Identifier">config</span><span class="Operator">.</span><span class="Identifier">ioThreads</span></span></tt> configures independent IO reactors (<tt class="docutils literal"><span class="pre"><span class="Identifier">SO_REUSEPORT</span></span></tt> on Linux, round-robin accept distribution elsewhere) sharing a global <tt class="docutils literal"><span class="pre"><span class="Identifier">maxConnections</span></span></tt> cap.</p>
 
     
   </dd>
@@ -405,7 +405,7 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#retainedEventBytes%2CServer"><span class="Identifier">retainedEventBytes</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="server_types.html#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Payload bytes of incoming WebSocket events that are queued and not yet handed to the handler. Bounded by <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt> per connection. This reaches 0 once every connection's events have been delivered or dropped; a high RSS after that is allocator high-water, not retained state. Lock-free: the counter is atomic, so <tt class="docutils literal"><span class="pre"><span class="Identifier">metrics</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> can read it too.
+    Payload bytes of incoming WebSocket events queued and not yet handed to the handler, bounded by <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt> per connection. It returns to 0 once events are delivered or dropped; a high RSS after that is allocator high-water. Lock-free, so <tt class="docutils literal"><span class="pre"><span class="Identifier">metrics</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> reads it too.
     
   </dd>
 </div>
@@ -419,7 +419,7 @@
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    The server will serve on the address and port. The default address is localhost. Use &quot;0.0.0.0&quot; for IPv4 wildcard or &quot;::&quot; for IPv6/dual-stack wildcard (with caution), or &quot;::1&quot; for IPv6 loopback. This call does not return unless server.close() is called from another thread.
+    Serves on the address and port (default localhost; use &quot;0.0.0.0&quot; for IPv4 wildcard, &quot;::&quot; for IPv6/dual-stack wildcard with caution, or &quot;::1&quot; for IPv6 loopback). Does not return unless <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> is called from another thread. On POSIX, SIGTERM and SIGHUP run the full <tt class="docutils literal"><span class="pre"><span class="Identifier">shutdownDrainTimeout</span></span></tt> drain via <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt>; the previous handlers are restored when <tt class="docutils literal"><span class="pre"><span class="Identifier">serve</span></span></tt> returns. There is no config reload.
     
   </dd>
 </div>
@@ -443,7 +443,9 @@
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Convenience constructor for <tt class="docutils literal"><span class="pre"><span class="Identifier">ServerConfig</span></span></tt> allowing callers to override only the fields they need while keeping production defaults for the rest.
+    <p>Convenience constructor: unset fields keep production defaults.</p>
+<p><tt class="docutils literal"><span class="pre"><span class="Identifier">inlineHandler</span> <span class="Operator">=</span> <span class="Identifier">true</span></span></tt> runs handlers on the reactor threads: any blocking call inside an inline handler stalls every connection on that reactor until it returns. If a handler can block, keep the default.</p>
+
     
   </dd>
 </div>
@@ -457,7 +459,7 @@
   <dd>
     
     <p>Serves on an <tt class="docutils literal"><span class="pre"><span class="Identifier">AF_UNIX</span></span></tt> stream socket at <tt class="docutils literal"><span class="pre"><span class="Identifier">socketPath</span></span></tt>. POSIX only.</p>
-<p>The file is created with <tt class="docutils literal"><span class="pre"><span class="Identifier">permissions</span></span></tt> (default <tt class="docutils literal"><span class="pre"><span class="OctNumber">0o660</span></span></tt>). An existing socket is replaced only when nothing is listening on it; a live socket, or any regular file at that path, raises <tt class="docutils literal"><span class="pre"><span class="Identifier">QummyError</span></span></tt>. On <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> the file is removed only if this server still owns it.</p>
+<p>The file is created with <tt class="docutils literal"><span class="pre"><span class="Identifier">permissions</span></span></tt> (default <tt class="docutils literal"><span class="pre"><span class="OctNumber">0o660</span></span></tt>). An existing socket is replaced only when nothing is listening on it; a live socket, or any regular file at that path, raises <tt class="docutils literal"><span class="pre"><span class="Identifier">QummyError</span></span></tt>. On <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> the file is removed only if this server still owns it. Like <tt class="docutils literal"><span class="pre"><span class="Identifier">serve</span></span></tt>, SIGTERM and SIGHUP run the full shutdown drain and the prior handlers are restored when <tt class="docutils literal"><span class="pre"><span class="Identifier">serveUnix</span></span></tt> returns.</p>
 
     
   </dd>
@@ -470,7 +472,7 @@
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    WebSocket connections closed because they stopped consuming: their peer left more than <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedBytes</span></span></tt> queued for it, or kept sending past <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt> while no worker could take the events. Each one was sent close code 1013.
+    WebSocket connections closed because they stopped consuming: past <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedBytes</span></span></tt> queued, or sending past <tt class="docutils literal"><span class="pre"><span class="Identifier">maxQueuedEventBytes</span></span></tt> with no worker free. Each one was sent close code 1013.
     
   </dd>
 </div>
@@ -493,7 +495,7 @@
                                       <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Strictly validates a <tt class="docutils literal"><span class="pre"><span class="Identifier">ServerConfig</span></span></tt>, failing closed with <tt class="docutils literal"><span class="pre"><span class="Identifier">QummyError</span></span></tt> on any negative timeout or invalid bound. <tt class="docutils literal"><span class="pre"><span class="FloatNumber">0.0</span></span></tt> explicitly disables a timeout; negative timeouts are always rejected rather than silently clamped to 0.
+    Strictly validates a <tt class="docutils literal"><span class="pre"><span class="Identifier">ServerConfig</span></span></tt>, failing closed with <tt class="docutils literal"><span class="pre"><span class="Identifier">QummyError</span></span></tt> on any negative timeout or invalid bound; <tt class="docutils literal"><span class="pre"><span class="FloatNumber">0.0</span></span></tt> disables a timeout.
     
   </dd>
 </div>
@@ -505,7 +507,7 @@
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    This proc blocks until the server is ready to receive requests or the timeout has passed. The timeout is in floating point seconds. This is useful when writing tests, where you need to know the server is ready before you begin sending requests. If the server is already ready this returns immediately.
+    Blocks until the server is ready to receive requests or the timeout (in seconds) has passed — useful in tests that must know the server is ready before sending requests. Returns immediately if already ready.
     
   </dd>
 </div>
@@ -516,7 +518,7 @@
   <dt><pre><span class="Keyword">proc</span> <a href="#websocketsDropped%2CServer"><span class="Identifier">websocketsDropped</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="server_types.html#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    WebSocket connections whose queued events were dropped instead of being delivered: the retry set was full, or the connection was gone and its events outlived the retry deadline. Bounded memory at the cost of an <tt class="docutils literal"><span class="pre"><span class="Identifier">onClose</span></span></tt> that no worker could deliver.
+    WebSocket connections whose queued events were dropped: the retry set was full, or the connection was gone and its events outlived the retry deadline. Bounded memory at the cost of an undelivered <tt class="docutils literal"><span class="pre"><span class="Identifier">onClose</span></span></tt>.
     
   </dd>
 </div>
@@ -538,7 +540,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-03 14:18:56 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-04 11:17:50 UTC</small>
       </div>
     </div>
   </div>

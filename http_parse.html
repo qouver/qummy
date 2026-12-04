@@ -87,6 +87,10 @@
   <li><a class="reference" href="#findHeaderEnd%2Cstring%2Cint" title="findHeaderEnd(s: string; last: int): int">findHeaderEnd(s: string; last: int): int</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">formatHttpDate
+  <li><a class="reference" href="#formatHttpDate%2Cint64" title="formatHttpDate(sec: int64): string">formatHttpDate(sec: int64): string</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">headerContainsToken
   <li><a class="reference" href="#headerContainsToken%2CHttpHeaders%2Cstring%2Cstring" title="headerContainsToken(headers: var HttpHeaders; key, token: string): bool">headerContainsToken(headers: var HttpHeaders; key, token: string): bool</a></li>
 
@@ -182,6 +186,18 @@
 </div>
 
 </div>
+<div id="formatHttpDate-procs-all">
+  <div id="formatHttpDate,int64">
+  <dt><pre><span class="Keyword">proc</span> <a href="#formatHttpDate%2Cint64"><span class="Identifier">formatHttpDate</span></a><span class="Other">(</span><span class="Identifier">sec</span><span class="Other">:</span> <span class="Identifier">int64</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    The IMF-fixdate of RFC 9110 5.6.7 for <tt class="docutils literal"><span class="pre"><span class="Identifier">sec</span></span></tt> seconds since the Unix epoch: always 29 bytes, the year zero-padded to 4 digits. Shared by <tt class="docutils literal"><span class="pre"><span class="Identifier">httpDate</span></span></tt> (Date response header) and <tt class="docutils literal"><span class="pre"><span class="Identifier">static_encoding</span><span class="Operator">.</span><span class="Identifier">httpDateOf</span></span></tt> (Last-Modified), so the two formatters cannot drift apart.
+    
+  </dd>
+</div>
+
+</div>
 <div id="headerContainsToken-procs-all">
   <div id="headerContainsToken,HttpHeaders,string,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#headerContainsToken%2CHttpHeaders%2Cstring%2Cstring"><span class="Identifier">headerContainsToken</span></a><span class="Other">(</span><span class="Identifier">headers</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">HttpHeaders</span><span class="Other">;</span> <span class="Identifier">key</span><span class="Other">,</span> <span class="Identifier">token</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
@@ -250,7 +266,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-03 14:19:00 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-04 11:17:57 UTC</small>
       </div>
     </div>
   </div>

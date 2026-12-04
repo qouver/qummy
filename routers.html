@@ -243,7 +243,7 @@
   <dt><pre><a href="#RouteGroup"><span class="Identifier">RouteGroup</span></a> <span class="Other">=</span> <span class="Keyword">object</span></pre></dt>
   <dd>
     
-    Lightweight builder for registering routes under a shared path prefix and group-scoped middlewares. Created via <tt class="docutils literal"><span class="pre"><span class="Identifier">group</span></span></tt>.
+    Lightweight builder for registering routes under a shared path prefix and group-scoped middlewares. Created via <tt class="docutils literal"><span class="pre"><span class="Identifier">group</span></span></tt> and valid only inside its <tt class="docutils literal"><span class="pre"><span class="Identifier">body</span></span></tt> callback: the group borrows the owning <tt class="docutils literal"><span class="pre"><span class="Identifier">Router</span></span></tt> by pointer, so it must never outlive it.
     
   </dd>
 </div>
@@ -259,7 +259,7 @@
                   <span class="Comment">## `HEAD` on `GET`-only routes.</span></pre></dt>
   <dd>
     
-    Routes HTTP requests. See <tt class="docutils literal"><span class="pre"><span class="Identifier">addRoute</span></span></tt> for more info.
+    See <tt class="docutils literal"><span class="pre"><span class="Identifier">addRoute</span></span></tt> for the routing rules.
     
   </dd>
 </div>
@@ -358,7 +358,7 @@ See tests/test_routers.nim for more complex routing examples.</pre>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Creates a nested route group inheriting <tt class="docutils literal"><span class="pre"><span class="Identifier">parent</span></span></tt>'s prefix and middlewares.
+    Creates a nested route group inheriting <tt class="docutils literal"><span class="pre"><span class="Identifier">parent</span></span></tt>'s prefix and middlewares. Same lifetime contract as <tt class="docutils literal"><span class="pre"><span class="Identifier">group</span></span></tt>: the child is detached when <tt class="docutils literal"><span class="pre"><span class="Identifier">body</span></span></tt> returns.
     
   </dd>
 </div>
@@ -367,7 +367,7 @@ See tests/test_routers.nim for more complex routing examples.</pre>
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">,</span> <span class="Identifier">Exception</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Creates a route group rooted at <tt class="docutils literal"><span class="pre"><span class="Identifier">prefix</span></span></tt> on <tt class="docutils literal"><span class="pre"><span class="Identifier">router</span></span></tt> and invokes <tt class="docutils literal"><span class="pre"><span class="Identifier">body</span></span></tt>.
+    Creates a route group rooted at <tt class="docutils literal"><span class="pre"><span class="Identifier">prefix</span></span></tt> on <tt class="docutils literal"><span class="pre"><span class="Identifier">router</span></span></tt> and invokes <tt class="docutils literal"><span class="pre"><span class="Identifier">body</span></span></tt>. The compiler rejects capturing the callback's group by reference, and the group is detached when <tt class="docutils literal"><span class="pre"><span class="Identifier">body</span></span></tt> returns; a plain copy taken out of <tt class="docutils literal"><span class="pre"><span class="Identifier">body</span></span></tt> keeps working only while <tt class="docutils literal"><span class="pre"><span class="Identifier">router</span></span></tt> is alive, so it must not outlive it (a dangling <tt class="docutils literal"><span class="pre"><span class="Keyword">ptr</span> <span class="Identifier">Router</span></span></tt> cannot be detected).
     
   </dd>
 </div>
@@ -523,7 +523,7 @@ See tests/test_routers.nim for more complex routing examples.</pre>
                                        <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Returns the number of routes registered on <tt class="docutils literal"><span class="pre"><span class="Identifier">router</span></span></tt>.
+    
     
   </dd>
 </div>
@@ -596,7 +596,7 @@ See tests/test_routers.nim for more complex routing examples.</pre>
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-03 14:18:57 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-04 11:17:51 UTC</small>
       </div>
     </div>
   </div>

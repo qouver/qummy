@@ -70,7 +70,12 @@
       <li><a class="reference" href="#FileLogger" title="FileLogger = ptr FileLoggerObj">FileLogger</a></li>
 <li><a class="reference" href="#LogFormat" title="LogFormat = enum
   lfText,                   ## The line the caller wrote, with a newline appended.
-  lfJson                     ## One RFC 8259 object per line: `{&quot;ts&quot;:...,&quot;level&quot;:...,&quot;msg&quot;:...}`.">LogFormat</a></li>
+  lfJson ## One RFC 8259 object per line: `{&quot;ts&quot;:...,&quot;level&quot;:...,&quot;msg&quot;:...}`.
+         ## `msg` is always a JSON *string*, so pairing `lfJson` with
+         ## `accessLogMiddleware(format = alfJson)` double-encodes: the access
+         ## log's message is already a JSON object, and every downstream parser
+         ## must decode it twice. The working pairing is `lfText` here with
+         ## `alfJson` there; use `lfJson` for plain-text log messages.">LogFormat</a></li>
 
     </ul>
   </details>
@@ -128,7 +133,7 @@
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="common.html">common</a>
+    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="log_escape.html">log_escape</a>
   </dl>
 </div>
 <div class="section" id="7">
@@ -145,7 +150,12 @@
 <div id="LogFormat">
   <dt><pre><a href="#LogFormat"><span class="Identifier">LogFormat</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">lfText</span><span class="Other">,</span>                   <span class="Comment">## The line the caller wrote, with a newline appended.</span>
-  <span class="Identifier">lfJson</span>                     <span class="Comment">## One RFC 8259 object per line: `{&quot;ts&quot;:...,&quot;level&quot;:...,&quot;msg&quot;:...}`.</span></pre></dt>
+  <span class="Identifier">lfJson</span> <span class="Comment">## One RFC 8259 object per line: `{&quot;ts&quot;:...,&quot;level&quot;:...,&quot;msg&quot;:...}`.</span>
+         <span class="Comment">## `msg` is always a JSON *string*, so pairing `lfJson` with</span>
+         <span class="Comment">## `accessLogMiddleware(format = alfJson)` double-encodes: the access</span>
+         <span class="Comment">## log's message is already a JSON object, and every downstream parser</span>
+         <span class="Comment">## must decode it twice. The working pairing is `lfText` here with</span>
+         <span class="Comment">## `alfJson` there; use `lfJson` for plain-text log messages.</span></pre></dt>
   <dd>
     
     
@@ -268,7 +278,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-03 14:18:58 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-04 11:17:54 UTC</small>
       </div>
     </div>
   </div>
