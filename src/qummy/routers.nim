@@ -29,7 +29,9 @@ type
 
   RouteGroup* = object
     ## Lightweight builder for registering routes under a shared path prefix
-    ## and group-scoped middlewares. Created via `group`.
+    ## and group-scoped middlewares. Created via `group` and valid only
+    ## inside its `body` callback: the group borrows the owning `Router` by
+    ## pointer, so it must never outlive it.
     router: ptr Router
     prefix: string
     middlewares: seq[Middleware]
@@ -176,6 +178,10 @@ proc group*(
   body: proc(g: var RouteGroup)
 ) =
   ## Creates a route group rooted at `prefix` on `router` and invokes `body`.
+  ## The compiler rejects capturing the callback's group by reference, and
+  ## the group is detached when `body` returns; a plain copy taken out of
+  ## `body` keeps working only while `router` is alive, so it must not
+  ## outlive it (a dangling `ptr Router` cannot be detected).
   let cleanPrefix = normalizePrefix(prefix)
   var child = RouteGroup(
     router: addr router,
@@ -184,13 +190,16 @@ proc group*(
   )
   if body != nil:
     body(child)
+  child.router = nil
 
 proc group*(
   parent: var RouteGroup,
   prefix: string,
   body: proc(g: var RouteGroup)
 ) =
-  ## Creates a nested route group inheriting `parent`'s prefix and middlewares.
+  ## Creates a nested route group inheriting `parent`'s prefix and
+  ## middlewares. Same lifetime contract as `group`: the child is detached
+  ## when `body` returns.
   if parent.router == nil:
     raise newException(QummyError, "RouteGroup is not attached to a Router")
   let
@@ -203,6 +212,7 @@ proc group*(
   )
   if body != nil:
     body(child)
+  child.router = nil
 
 proc mountRoutes(
   router: var Router,
