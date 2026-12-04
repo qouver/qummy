@@ -1,4 +1,4 @@
-## PERF-5: the idle steal-poll backoff (workers.nim) must be invisible to
+## the idle steal-poll backoff (workers.nim) must be invisible to
 ## clients. After several seconds of quiet the worker poll has backed off to
 ## its 250ms ceiling; the first request afterwards must still be answered
 ## promptly (the owner lane's condvar is signalled directly, and any enqueue
