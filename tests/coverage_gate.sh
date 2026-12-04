@@ -164,8 +164,11 @@ for obj in objects:
                          capture_output=True, text=True).stdout
     in_module = False
     for raw in out.splitlines():
-        if raw.startswith("        -:    0:Source:"):
-            in_module = raw.endswith("Source:" + module)
+        # The count column's padding width is gcov-flavor dependent (GNU pads
+        # dynamically, LLVM differs); match the header shape, not the width.
+        hdr = re.match(r"^\s*-:\s*0:Source:(.*)$", raw)
+        if hdr:
+            in_module = hdr.group(1).strip().endswith(module)
             continue
         if not in_module:
             continue

@@ -41,8 +41,8 @@ when defined(posix):
       "first server did not close on the shared SIGTERM"
     doAssert returned[1].load(moAcquire),
       "second server did not close on the shared SIGTERM"
-    for thread in threads:
-      joinThread(thread)
+    for i in 0 ..< threads.len:
+      joinThread(threads[i])
 
   main()
 else:
