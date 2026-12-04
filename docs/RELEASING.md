@@ -98,7 +98,8 @@ for m in src/qummy.nim src/qummy/routers.nim src/qummy/multipart.nim \
          src/qummy/metrics.nim src/qummy/static_encoding.nim \
          src/qummy/health.nim src/qummy/workers.nim src/qummy/reactor.nim \
          src/qummy/response_io.nim src/qummy/server_types.nim \
-         src/qummy/http_conn.nim src/qummy/ws_conn.nim; do
+         src/qummy/http_conn.nim src/qummy/ws_conn.nim \
+         src/qummy/log_escape.nim; do
   nim doc --outdir:<gh-pages worktree> --path:src --hints:off --warnings:off "$m"
 done
 ```

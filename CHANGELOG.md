@@ -4,7 +4,7 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
-## Unreleased
+## 0.12.0 - 2026-12-04
 
 Zero breaking API changes. Remediation of the 2026-12-04 audit
 (`docs/audits/`): concurrency shutdown semantics, log-escaping hardening,
