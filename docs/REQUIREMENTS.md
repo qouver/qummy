@@ -25,9 +25,13 @@ registry lists one row per requirement actually cited, in every family.
   likewise different.
 - **ID-less tests are intentional.** Tests for planned work carry an ID;
   opportunistic regression tests carry none (TRC-04). Under the all-family
-  count, 37 of 89 `test_*.nim` files carry an ID and 52 carry none; under the
-  plan-family-only count the split is 24 and 65. Both figures are stated
-  because the totals are definition-dependent.
+  count, 37 of 95 `test_*.nim` files carry an ID and 58 carry none; under the
+  plan-family-only count the split is 24 and 71. Both figures are stated
+  because the totals are definition-dependent. (Re-derived 2026-12-04 for
+  0.12.0: the six wave-0 test files and the two failure-diagnostic tests
+  added since 0.11.2 cite no registry ID, so the ID-bearing counts are
+  unchanged from the 89-file seed; `TS-` markers such as test_lane_stealing's
+  are test-suite finding labels, not registry families.)
 - **Enforcement is one-directional.** `tests/requirements_lint.py` fails when
   a test header cites an ID absent from this table (aliases resolve). It
   never requires an ID on a test, and existing headers are not renamed.
