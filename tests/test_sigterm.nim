@@ -1,4 +1,4 @@
-## AUD-OPS-02: `serve` installs SIGTERM/SIGHUP handlers on POSIX, so a
+## `serve` installs SIGTERM/SIGHUP handlers on POSIX, so a
 ## supervisor's `kill` runs the full `close()` drain instead of terminating
 ## the process. Each round sends one signal to its own process while a slow
 ## request is in flight and asserts the response still completes, `serve`
