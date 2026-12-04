@@ -52,6 +52,11 @@ proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
   ## Escapes one string for an RFC 8259 object. A byte that is not valid UTF-8
   ## becomes U+FFFD: a log line is written straight to a file, and one bad byte
   ## from a client must not turn every following line into invalid JSON.
+  ## DEL and C1 controls (U+0080..U+009F) become `\u00XX` so a terminal
+  ## tailing the log never executes them. The UTF-8 validation and the C1/DEL
+  ## handling mirror `middlewares.nim`'s escapers on purpose: this module is a
+  ## dependency leaf (common + std only), so sharing the helper would drag the
+  ## middleware stack into every FileLogger user.
   result = newStringOfCap(text.len + 8)
   const hex = "0123456789abcdef"
   var i = 0
@@ -71,6 +76,8 @@ proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
         result.add "\\u00"
         result.add hex[b shr 4]
         result.add hex[b and 0x0F]
+      elif b == 0x7F:
+        result.add "\\u007f"
       elif b < 0x80:
         result.add c
       else:
@@ -105,6 +112,16 @@ proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
               (b2 and 0xC0'u8) == 0x80'u8 and
               (b3 and 0xC0'u8) == 0x80'u8
         if valid:
+          if need == 1:
+            # Only a 2-byte sequence can encode U+0080..U+009F (C1).
+            let cp = (uint32(b and 0x1F) shl 6) or
+              uint32(text[i + 1].uint8 and 0x3F)
+            if cp >= 0x80'u32 and cp <= 0x9F'u32:
+              result.add "\\u00"
+              result.add hex[cp shr 4]
+              result.add hex[cp and 0x0F]
+              i += need + 1
+              continue
           result.add text[i .. i + need]
           i += need + 1
           continue
