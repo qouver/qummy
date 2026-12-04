@@ -83,7 +83,9 @@ for m in src/qummy.nim src/qummy/routers.nim src/qummy/multipart.nim \
          src/qummy/trusted_proxy.nim src/qummy/ip_limits.nim \
          src/qummy/listener.nim src/qummy/ratelimit.nim \
          src/qummy/metrics.nim src/qummy/static_encoding.nim \
-         src/qummy/health.nim; do
+         src/qummy/health.nim src/qummy/workers.nim src/qummy/reactor.nim \
+         src/qummy/response_io.nim src/qummy/server_types.nim \
+         src/qummy/http_conn.nim src/qummy/ws_conn.nim; do
   nim doc --outdir:<gh-pages worktree> --path:src --hints:off --warnings:off "$m"
 done
 ```
@@ -93,6 +95,10 @@ done
 writes then still load the `dochack.js` already on the branch. The only line
 that differs between two builds of the same commit is the `Generated:`
 timestamp; if the diff is only that, do not commit it.
+
+The loop names every module under `src/` (the facade plus all 25 modules);
+a new module joins the loop in the same change that creates it, or the
+published reference silently lacks its page.
 
 The branch also carries a reference build for 0.7.0, though no 0.7.0 tag
 exists: that work shipped as 0.7.1 (see `CHANGELOG.md`). The page is a
