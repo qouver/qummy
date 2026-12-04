@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
-# Line coverage for the modules that landed in 0.9.0 and 0.10.0.
+# Line coverage for the gated src/qummy modules.
 #
 #     bash tests/coverage_gate.sh                  # build, measure, pass/fail
-#     bash tests/coverage_gate.sh --min-pct 80     # the number REL-0.9 quotes
+#     bash tests/coverage_gate.sh --min-pct 80     # the default floor REL-0 quotes
 #     bash tests/coverage_gate.sh --keep /tmp/cov  # keep binaries and .gcda
 #
-# Only the 0.9.0 and 0.10.0 modules are gated. `src/qummy.nim`, `reactor.nim`,
-# and the rest are measured by the existing suite and would drag the
-# denominator toward code
-# whose branches no test can reach on a laptop (a kqueue error path, an accept
-# failure). A gate that cannot pass is not a gate.
+# The gate covers the 0.9.0/0.10.0 modules plus the 0.11.x concurrency
+# campaign modules (workers.nim, reactor.nim). `src/qummy.nim` and the
+# remaining modules are still ungated: they are measured by the existing
+# suite and would drag the denominator toward code whose branches no test
+# can reach on a laptop (a kqueue error path, an accept failure). A gate
+# that cannot pass is not a gate.
+#
+# Each module carries its own floor: the third field of its MODULES entry,
+# defaulting to --min-pct. The 0.11.x modules entered below 80% (their
+# floors are the measured percentages, recorded with the entry); every
+# other module must hold 80%.
 #
 # One nimcache per driving test: gcov writes one .gcda per object file, and a
 # shared cache has the last-linked binary overwrite what the earlier ones
@@ -54,10 +60,12 @@ fi
 OUT_DIR="${KEEP:-$(mktemp -d -t qummy-cov-XXXXXX)}"
 mkdir -p "$OUT_DIR"
 
-# module:comma-separated driving tests. A module added in a later release does
-# not belong here; a module that loses its test is reported as unmeasurable
-# rather than dropped. Two tests are listed where one covers the text path and
-# the other the JSON path, or TCP + AF_UNIX listeners.
+# module:comma-separated driving tests[:floor]. A module that loses its test
+# is reported as unmeasurable rather than dropped. Two tests are listed where
+# one covers the text path and the other the JSON path, or TCP + AF_UNIX
+# listeners. The optional third field is the module's floor in percent,
+# defaulting to --min-pct; a floor below the default marks a measured gap
+# that must only ever ratchet up.
 MODULES=(
   "src/qummy/trusted_proxy.nim:test_trusted_proxy.nim"
   "src/qummy/ip_limits.nim:test_per_peer_limit.nim"
@@ -71,15 +79,28 @@ MODULES=(
   "src/qummy/health.nim:test_health.nim"
   "src/qummy/listener.nim:test_unix_socket.nim,test_ipv6.nim"
   "src/qummy/fileloggers.nim:test_fileloggers.nim,test_metrics.nim"
+  # 0.11.x concurrency campaign modules (TS-03). Both entered below the 80%
+  # default, so each floor is the percentage measured when the mapping was
+  # added (macOS arm64/kqueue, 2026-12-04: workers 70.09% over 458 lines,
+  # reactor 70.75% over 988 lines; the first ubuntu/epoll run may sit a
+  # fraction of a point either way — recalibrate once, never downward
+  # silently). TODO: raise both floors toward 80 as lane-stealing,
+  # multi-reactor, and drain-loop edge branches gain deterministic tests.
+  "src/qummy/workers.nim:test_worker_lanes.nim,test_multi_reactor.nim,test_handoff_wakeup_stress.nim:70"
+  "src/qummy/reactor.nim:test_read_drain.nim,test_http.nim:70"
 )
 
-printf '%-32s %8s %8s\n' "module" "lines" "cover"
-printf '%-32s %8s %8s\n' "--------------------------------" "-----" "-----"
+printf '%-32s %8s %8s %6s\n' "module" "lines" "cover" "floor"
+printf '%-32s %8s %8s %6s\n' "--------------------------------" "-----" "-----" "-----"
 
 failures=0
 for entry in "${MODULES[@]}"; do
   module="${entry%%:*}"
-  test_list="${entry##*:}"
+  rest="${entry#*:}"
+  case "$rest" in
+    *:*) test_list="${rest%%:*}"; floor="${rest##*:}" ;;
+    *) test_list="$rest"; floor="$MIN_PCT" ;;
+  esac
   # Nim drops `src/` from the object name because tests/config.nims puts it on
   # `--path`: `src/qummy/cookies.nim` becomes `@pqummy@scookies.nim.c.gcno`.
   objname="${module#src/}"
@@ -119,7 +140,7 @@ for entry in "${MODULES[@]}"; do
   done
 
   if [ -n "$verdict" ]; then
-    printf '%-32s %8s %8s  %s\n' "$module" "-" "-" "$verdict"
+    printf '%-32s %8s %8s %6s  %s\n' "$module" "-" "-" "$floor" "$verdict"
     failures=$((failures + 1))
     continue
   fi
@@ -164,29 +185,29 @@ PY
 )
 
   if [ -z "${total:-}" ] || [ "${total:-0}" -eq 0 ]; then
-    printf '%-32s %8s %8s  %s\n' "$module" "?" "?" "UNREADABLE"
+    printf '%-32s %8s %8s %6s  %s\n' "$module" "?" "?" "$floor" "UNREADABLE"
     failures=$((failures + 1))
     continue
   fi
   pct="$(awk -v c="$covered" -v t="$total" 'BEGIN { printf "%.2f", c * 100 / t }')"
 
   # awk, not the shell: integer truncation would turn 79.99% into a pass.
-  if awk -v p="$pct" -v m="$MIN_PCT" 'BEGIN { exit !(p + 0 < m + 0) }'; then
+  if awk -v p="$pct" -v m="$floor" 'BEGIN { exit !(p + 0 < m + 0) }'; then
     marker="FAIL"
     failures=$((failures + 1))
   else
     marker="ok"
   fi
-  printf '%-32s %8s %7s%%  %s\n' "$module" "$total" "$pct" "$marker"
+  printf '%-32s %8s %7s%% %6s  %s\n' "$module" "$total" "$pct" "$floor" "$marker"
 done
 
 echo
 if [ "$failures" -gt 0 ]; then
-  echo "coverage_gate: FAIL — $failures module(s) below ${MIN_PCT}% or unmeasurable"
+  echo "coverage_gate: FAIL — $failures module(s) below their floor or unmeasurable"
   echo "coverage_gate: artifacts in $OUT_DIR"
   exit 1
 fi
-echo "coverage_gate: PASS — every gated module at or above ${MIN_PCT}%"
+echo "coverage_gate: PASS — every gated module at or above its floor"
 if [ -z "$KEEP" ]; then
   rm -rf "$OUT_DIR"
 else
