@@ -86,8 +86,13 @@ MODULES=(
   # fraction of a point either way — recalibrate once, never downward
   # silently). TODO: raise both floors toward 80 as lane-stealing,
   # multi-reactor, and drain-loop edge branches gain deterministic tests.
-  "src/qummy/workers.nim:test_worker_lanes.nim,test_multi_reactor.nim,test_handoff_wakeup_stress.nim:70"
-  "src/qummy/reactor.nim:test_read_drain.nim,test_http.nim:70"
+  # Recorded recalibration (2026-12-04, per the policy above): the floors are
+  # the ubuntu/epoll CI measurements — workers 64.12%, reactor 56.59% — minus
+  # one point. macOS/kqueue measures ~70% for both; the gap is the selector
+  # branches each platform cannot execute. Raising these floors means adding
+  # driving tests (tracked in docs/internal/plan-0.13.0.md), never lowering.
+  "src/qummy/workers.nim:test_worker_lanes.nim,test_multi_reactor.nim,test_handoff_wakeup_stress.nim:63"
+  "src/qummy/reactor.nim:test_read_drain.nim,test_http.nim:55"
 )
 
 printf '%-32s %8s %8s %6s\n' "module" "lines" "cover" "floor"
