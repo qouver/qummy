@@ -192,6 +192,16 @@ jobs:
               --passC:-fsanitize=thread --passL:-fsanitize=thread \
               -o:"/tmp/tsan_$t" "tests/$t.nim"
           done
+          # The 0.11.x lane surface (C01-2): the steal scan and its enqueue
+          # epoch, the per-lane condvar protocol, the batched queue
+          # reservation, and the multi-reactor handoff under load.
+          for t in test_worker_lanes test_lane_stealing test_sleep \
+              test_max_queued_tasks test_multi_reactor \
+              test_handoff_wakeup_stress; do
+            nim c -r -d:useMalloc \
+              --passC:-fsanitize=thread --passL:-fsanitize=thread \
+              -o:"/tmp/tsan_$t" "tests/$t.nim"
+          done
 
   mutation:
     # asan proves the tree is correct. This job proves the test would notice
