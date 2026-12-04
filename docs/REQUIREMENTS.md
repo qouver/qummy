@@ -25,9 +25,13 @@ registry lists one row per requirement actually cited, in every family.
   likewise different.
 - **ID-less tests are intentional.** Tests for planned work carry an ID;
   opportunistic regression tests carry none (TRC-04). Under the all-family
-  count, 37 of 89 `test_*.nim` files carry an ID and 52 carry none; under the
-  plan-family-only count the split is 24 and 65. Both figures are stated
-  because the totals are definition-dependent.
+  count, 37 of 105 `test_*.nim` files carry an ID and 68 carry none; under the
+  plan-family-only count the split is 24 and 81. Both figures are stated
+  because the totals are definition-dependent. (Re-derived 2026-12-04 for
+  0.12.0: the six wave-0 test files and the two failure-diagnostic tests
+  added since 0.11.2 cite no registry ID, so the ID-bearing counts are
+  unchanged from the 89-file seed; `TS-` markers such as test_lane_stealing's
+  are test-suite finding labels, not registry families.)
 - **Enforcement is one-directional.** `tests/requirements_lint.py` fails when
   a test header cites an ID absent from this table (aliases resolve). It
   never requires an ID on a test, and existing headers are not renamed.
@@ -110,7 +114,7 @@ files, which is the mapping TRC-05 asks this registry to carry.
 
 | ID | Aliases | Statement | Source | Proving test |
 | --- | --- | --- | --- | --- |
-| REL-0 | | Line coverage of `src/` stays at or above the gate threshold (`--min-pct 80`). | 0.10.0 plan, gate script header | `tests/coverage_gate.sh` |
+| REL-0 | | Line coverage of the gated `src/qummy/` modules — the twelve 0.9.0/0.10.0 modules plus the 0.11.x `workers.nim` and `reactor.nim` — stays at or above each module's floor in `tests/coverage_gate.sh` (default `--min-pct 80`; the 0.11.x modules entered with measured lower floors recorded in the script, which only ratchet up). Coverage of `src/qummy.nim` and the remaining modules is not gated. | 0.10.0 plan, gate script header | `tests/coverage_gate.sh` |
 
 ## Non-plan families
 

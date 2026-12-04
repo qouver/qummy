@@ -2,7 +2,7 @@
 ## event dispatch.
 
 import common, internal, response_io, server_types, workers, ws_frames, std/[
-  atomics, deques, locks, nativesockets, selectors, sets, tables, times
+  atomics, deques, locks, nativesockets, selectors, sets, tables
 ]
 
 proc noteCloseQueued*(
@@ -13,8 +13,9 @@ proc noteCloseQueued*(
   ## is counted from here, not from when the frame is written: behind a peer
   ## that never reads, the last byte is never written, and the select loop must
   ## still keep waking to enforce `webSocketCloseDeadline`. Counted once per
-  ## connection; the teardown decrements it.
-  dataEntry.closeFrameQueuedAt = epochTime()
+  ## connection; the teardown decrements it. The stamp is monotonic seconds so
+  ## a wall-clock step cannot stretch or shrink the dance.
+  dataEntry.closeFrameQueuedAt = float64(reactor.loopNow()) / 1e9
   if not dataEntry.closeDanceCounted:
     dataEntry.closeDanceCounted = true
     inc reactor.closeDancesPending
@@ -49,7 +50,8 @@ proc afterRecvWebSocket*(
     dataEntry.bytesReceived = 0
     return false
   if dataEntry.closeFrameSentAt > 0 and
-    epochTime() - dataEntry.closeFrameSentAt > webSocketCloseDeadline:
+    float64(reactor.loopNow()) / 1e9 - dataEntry.closeFrameSentAt >
+      webSocketCloseDeadline:
     # The Close frame dance didn't work out, just close the connection.
     # sweepTimeouts enforces the same deadline for a peer that sends nothing.
     return true
@@ -312,7 +314,7 @@ proc releaseGoneWebSocketQueues*(reactor: Reactor) {.raises: [], gcsafe.} =
   let server = reactor.server
   var pending = 0
   var gone: seq[WebSocket]
-  let now = epochTime()
+  let now = float64(reactor.loopNow()) / 1e9
   withLock server.websocketQueuesLock:
     for websocket, goneSince in server.websocketGoneSince.mpairs:
       if websocket.reactorIdx != reactor.id:
@@ -345,7 +347,7 @@ proc dispatchPendingWebSockets*(reactor: Reactor) {.raises: [], gcsafe.} =
     for websocket in server.websocketsAwaitingDispatch.keys:
       if websocket.reactorIdx == reactor.id:
         dispatchable.add websocket
-  let now = epochTime()
+  let now = float64(reactor.loopNow()) / 1e9
   for websocket in dispatchable:
     var
       stillQueued: bool

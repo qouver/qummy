@@ -33,7 +33,6 @@ LABEL_B=B
 CMD_A=
 CMD_B=
 OUT=
-LOADAVG_NOTE=
 
 die() {
   echo "paired_ab: $*" >&2
@@ -74,6 +73,7 @@ case $PAIRS in ''|*[!0-9]*) die "--pairs must be a positive integer" ;; esac
 command -v wrk >/dev/null 2>&1 || die "wrk not found"
 command -v curl >/dev/null 2>&1 || die "curl not found"
 
+# shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SHA=$(git -C "$ROOT" rev-parse HEAD)
 BIN=${TMPDIR:-/tmp}/qummy-paired-$$
@@ -176,6 +176,23 @@ verify_hello() {
     die "$label: GET / body mismatch, expected the 26-byte alphabet"
 }
 
+# wait_churn_settle: same settle as bench/run_api.sh. Connection-close churn
+# exhausts the macOS ephemeral-port range between back-to-back runs (closed
+# tuples sit in TIME_WAIT for 30 s), so wait for the table to drain before
+# every churn run. Darwin-only: Linux loopback reuses tuples without this.
+wait_churn_settle() {
+  [ "$SCENARIO" = churn ] || return 0
+  [ "$(uname -s)" = Darwin ] || return 0
+  i=0
+  while [ "$i" -lt 90 ]; do
+    tw=$(netstat -an 2>/dev/null | grep -c TIME_WAIT || true)
+    [ "$tw" -lt 2000 ] && return 0
+    i=$((i+1))
+    sleep 1
+  done
+  echo "paired_ab: TIME_WAIT still ${tw:-unknown} after 90s, running anyway" >&2
+}
+
 # run_side <pair> <side>: one fresh server, one warmup, one measured run.
 # Appends "pair,side,rps,p50,p99,rss_kb" to the CSV.
 run_side() {
@@ -203,6 +220,7 @@ run_side() {
   if [ -n "$LUA" ]; then
     lua_args="-s $LUA"
   fi
+  wait_churn_settle
   # shellcheck disable=SC2086
   if ! SCENARIO=$SCENARIO wrk -t"$THREADS" -c"$CONNS" -d"${WARMUP}s" \
        $lua_args "http://127.0.0.1:$PORT/" >"$BIN/warmup.out" 2>&1; then
@@ -221,7 +239,10 @@ run_side() {
   done
   wait "$WRK_PID" || { stop_server; die "$label (pair $pair): wrk failed"; }
   raw=$(cat "$BIN/wrk.out")
-  if printf '%s\n' "$raw" | grep -q 'non-2xx responses'; then
+  # api_mix.lua reports "N non-2xx responses in scenario X" on stderr; without
+  # a lua script wrk itself prints "Non-2xx or 3xx responses: N" (only when N
+  # is non-zero). Either line means the run measured errors, not the server.
+  if printf '%s\n' "$raw" | grep -qiE 'non-2xx( or 3xx)? responses'; then
     stop_server
     die "$label (pair $pair): non-2xx responses; refusing to record numbers"
   fi

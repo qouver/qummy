@@ -4,6 +4,11 @@ name: Soak
 # it binds local ports, sleeps by design, and its thresholds are a regression
 # net, not a gate on any pull request. `workflow_dispatch` exists so a release
 # can run it on demand before tagging.
+#
+# The matrix runs every phase single-reactor (ioThreads=1, the pinned
+# baseline) and multi-reactor (ioThreads=4, the configuration users actually
+# get by default), so both the legacy measurements and the shipped default
+# have long-run coverage. workflow_dispatch runs the same matrix.
 on:
   schedule:
     - cron: '17 3 * * 1'  # Monday 03:17 UTC, off the hour to avoid the rush
@@ -23,9 +28,21 @@ concurrency:
 
 jobs:
   soak:
-    name: soak (ubuntu, chaos mix)
+    name: soak (ubuntu, ioThreads=${{ matrix.io }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # accept_fd_limit calibrates the accept-cap phase's rlimit so
+          # accept() still reaches EMFILE: 48 fds leaves a single reactor ~45
+          # connection slots; each extra reactor holds its own listener,
+          # selector and wakeup events, so the ioThreads=4 leg gets 64.
+          - io: '1'
+            accept_fd_limit: '48'
+          - io: '4'
+            accept_fd_limit: '64'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
@@ -50,9 +67,13 @@ jobs:
         # connections (requiring ~20,000 client+server fds plus headroom) and
         # would hit EMFILE under the runner's default 1024 or 8192 limit.
         # `--duration` controls the chaos phase only (default 90s), keeping the
-        # full run inside the 15-minute job budget.
+        # full run inside the 15-minute job budget. QSOAK_IO selects the
+        # reactor count; QSOAK_ACCEPT_FD_LIMIT is the accept-cap phase's
+        # per-leg rlimit from the matrix above.
         env:
           SOAK_DURATION: ${{ github.event.inputs.duration || '90' }}
+          QSOAK_IO: ${{ matrix.io }}
+          QSOAK_ACCEPT_FD_LIMIT: ${{ matrix.accept_fd_limit }}
         run: |
           set -euo pipefail
           ulimit -n 65536 2>/dev/null || ulimit -n 32768
@@ -61,7 +82,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: soak-log
+          name: soak-log-io${{ matrix.io }}
           path: /tmp/qummy-soak-*/probe-*.log
           if-no-files-found: ignore
           retention-days: 7

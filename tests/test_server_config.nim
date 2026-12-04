@@ -1,7 +1,7 @@
 ## BK-01 / ARCH-5: verifies ServerConfig defaults, serverConfig() convenience
 ## constructor, fail-closed validate() bounds, and non-ambiguous newServer().
 
-import qummy, std/cpuinfo
+import qummy, std/[cpuinfo, macros, strutils, typetraits]
 
 proc noopHandler(request: Request) {.gcsafe.} =
   request.respond(200, body = "ok")
@@ -40,7 +40,25 @@ block:
   cfg.validate()
   echo "  defaultServerConfig(): ok"
 
-# 2. serverConfig(...) one-line override constructor.
+# 2. The two public constructors must not drift: defaultServerConfig() and
+# serverConfig() with no arguments keep independent copies of every default,
+# so a default changed in one and forgotten in the other has to fail here.
+macro dotByName(obj: typed, name: static string): untyped =
+  newDotExpr(obj, ident(name))
+
+block:
+  let fromDefault = defaultServerConfig()
+  let fromCtor = serverConfig()
+  var mismatched: seq[string]
+  for name, value in fieldPairs(fromDefault):
+    if value != dotByName(fromCtor, name):
+      mismatched.add name
+  doAssert mismatched.len == 0,
+    "defaultServerConfig() and serverConfig() disagree on: " &
+      mismatched.join(", ")
+  echo "  defaultServerConfig() == serverConfig() field for field: ok"
+
+# 3. serverConfig(...) one-line override constructor.
 block:
   let cfg = serverConfig(
     workerThreads = 2,
@@ -72,7 +90,7 @@ block:
   cfg.validate()
   echo "  serverConfig() overrides + 0-disabled timeouts/bounds: ok"
 
-# 3. workerThreads = 0 is valid when inlineHandler = true.
+# 4. workerThreads = 0 is valid when inlineHandler = true.
 block:
   let cfg = serverConfig(workerThreads = 0, inlineHandler = true)
   cfg.validate()
@@ -80,7 +98,7 @@ block:
   s.close()
   echo "  workerThreads=0 with inlineHandler=true: ok"
 
-# 4. Non-ambiguous newServer call shapes.
+# 5. Non-ambiguous newServer call shapes.
 block:
   let s1 = newServer(noopHandler)
   s1.close()
@@ -99,7 +117,7 @@ block:
   s5.close()
   echo "  newServer() call shapes: ok"
 
-# 5. Fail-closed validation rejects every invalid bound and negative/NaN timeout.
+# 6. Fail-closed validation rejects every invalid bound and negative/NaN timeout.
 block:
   doAssertRaises QummyError:
     discard newServer(nil)

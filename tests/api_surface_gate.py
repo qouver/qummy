@@ -9,8 +9,20 @@ removed, reordered, or retyped; return types; pragma/effect tags; const
 values; object fields; enum members). A change that touches only a
 default-value expression is non-breaking under the compatibility policy in
 MIGRATING.md (every caller compiles unchanged): it is reported under
-`default-changed` and the gate exits 0. Added symbols are reported, not
-failed. Read-only: `git archive` into a temp directory, never checks out.
+`default-changed` and the gate exits 0. Adding or changing only the
+`{.deprecated.}` pragma is likewise reported under `deprecated`, not failed:
+the policy announces deprecation one minor release before removal. Removal
+itself stays breaking even for a deprecated symbol; the failure message says
+to confirm the deprecation window. Added symbols are reported, not failed.
+Read-only: `git archive` into a temp directory, never checks out.
+
+Fail-closed: any line that carries an export marker (`name*` followed by
+`:`/`=`/`{`/`[` or a routine keyword) whose symbol the parser did not record
+is reported as an unparsed export shape and fails the gate, so a future
+declaration shape the parser does not know cannot enter the surface
+silently.
+
+    python3 tests/api_surface_gate.py --self-test   # parser fixture checks
 
 Unlike a name-only or first-line diff, every exported declaration is parsed
 whole: routine headers span lines until the body `=` at paren depth 0, so a
@@ -34,21 +46,39 @@ import sys
 import tempfile
 
 ROUTINE = re.compile(
-    r"^(proc|func|template|iterator|converter|method)\s+"
+    # Leading whitespace allowed: exported routines also appear indented
+    # inside `when defined(...)` blocks and template bodies; Nim rejects the
+    # export marker on truly nested procs, so an indented `proc name*(` is
+    # always surface-relevant.
+    r"^\s*(proc|func|template|iterator|converter|method|macro)\s+"
     r"([A-Za-z_][A-Za-z0-9_]*)\*(?![A-Za-z0-9_])"
 )
-SECTION = re.compile(r"^(type|const|var|let)\s*(?:#.*)?$")
+SECTION = re.compile(r"^(\s*)(type|const|var|let)\s*(?:#.*)?$")
 INLINE_VALUE = re.compile(
     r"^(const|var|let)\s+([A-Za-z_][A-Za-z0-9_]*)\*(?=\s*[:=])"
 )
 MEMBER = re.compile(
-    r"^(\s+)([A-Za-z_][A-Za-z0-9_]*)(\*)?\s*(:[^=]*)?=(?!=)"
+    r"^(\s+)([A-Za-z_][A-Za-z0-9_]*)(\*)?(\[[^\]]*\])?\s*"
+    r"(\{\.[^}]*\})?\s*(:[^=]*)?=(?!=)"
 )
 OBJECT_FIELD = re.compile(
-    r"^(\s+)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\*\s*:\s*(.+)$"
+    r"^(\s+)([A-Za-z_][A-Za-z0-9_]*\*?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*\*?)*)\*\s*:\s*(.+)$"
 )
 ENUM_MEMBER = re.compile(r"^\s+([A-Za-z_][A-Za-z0-9_]*)\*?(?:\s*=\s*\S+)?\s*(?:#.*)?$")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# Fail-closed net for export shapes the parser does not know. A declaration
+# position is a line whose first token is a routine keyword followed by
+# `name*`, or `name*` immediately followed by `:`/`=`/`{`/`[` (the `(` case
+# belongs to routines, so a parenthesised multiplication like `x*(y)` cannot
+# match here).
+EXPORT_SHAPE = re.compile(
+    r"^\s*(?:(?:proc|func|method|iterator|converter|template|macro)\s+"
+    r"([A-Za-z_][A-Za-z0-9_]*)\*|"
+    r"(?:(?:const|var|let)\s+)?([A-Za-z_][A-Za-z0-9_]*)\*\s*[:={\[])"
+)
+
+PRAGMA_BLOCK = re.compile(r"\{\.\s*(.*?)\s*\.\}")
 
 CONTINUATION_CHARS = "(,:{[="
 
@@ -111,6 +141,26 @@ def normalize(decl: str) -> str:
     return "".join(parts)
 
 
+def strip_deprecated(sig: str) -> str:
+    """Drop the `deprecated` tag from pragma blocks in a normalized signature.
+
+    Two signatures equal after this strip differ only by the presence or
+    wording of `{.deprecated.}`: the policy announces deprecation one minor
+    before removal, so that delta is reported, not failed.
+    """
+
+    def clean(match: re.Match[str]) -> str:
+        tags = [t.strip() for t in match.group(1).split(",")]
+        tags = [
+            t for t in tags if t and t != "deprecated" and not t.startswith("deprecated:")
+        ]
+        if not tags:
+            return ""
+        return "{." + ", ".join(tags) + ".}"
+
+    return re.sub(r"\s+", " ", PRAGMA_BLOCK.sub(clean, sig)).strip()
+
+
 def scan_routine_header(text: str, start: int) -> str:
     """Consume a routine header up to the body `=` or end of statement."""
     depth = 0
@@ -154,9 +204,18 @@ class Surface:
         self.routines: dict[str, set[str]] = {}
         self.values: dict[str, str] = {}
         self.types: dict[str, TypeEntry] = {}
+        # Export-marked names the parser could not classify (fail-closed).
+        self.unknown: list[str] = []
 
     def total(self) -> int:
         return len(self.routines) + len(self.values) + len(self.types)
+
+    def known_names(self) -> set[str]:
+        names = set(self.routines) | set(self.values) | set(self.types)
+        for entry in self.types.values():
+            if entry.members:
+                names |= set(entry.members)
+        return names
 
 
 def parse_object_members(lines: list[str], start: int, base_indent: int) -> dict[str, str]:
@@ -171,7 +230,11 @@ def parse_object_members(lines: list[str], start: int, base_indent: int) -> dict
         if match:
             field_type = normalize(match.group(3))
             for name in re.split(r"\s*,\s*", match.group(2)):
-                fields[name] = field_type
+                # Comma-grouped declarations carry one `*` per name
+                # (`maxHeadersLen*, maxBodyLen*: int`); strip it here.
+                name = name.rstrip("*")
+                if name:
+                    fields[name] = field_type
     return fields
 
 
@@ -212,15 +275,21 @@ def parse_module(text: str) -> Surface:
                 i = j
                 offset = sum(len(ln) + 1 for ln in lines[:i])
                 continue
-            if SECTION.match(line):
-                section = line.strip()
+            section_match = SECTION.match(line)
+            if section_match:
+                # Sections may be indented (inside `when defined(...)`
+                # blocks); members are lines indented deeper than the
+                # keyword, and the section ends at the first line back at
+                # the keyword's indent or shallower.
+                section = section_match.group(2)
+                section_indent = len(section_match.group(1))
                 j = i + 1
                 while j < len(lines):
                     member_line = lines[j]
                     if not member_line.strip():
                         j += 1
                         continue
-                    if member_line[0] not in " \t":
+                    if len(member_line) - len(member_line.lstrip()) <= section_indent:
                         break
                     member = MEMBER.match(member_line)
                     if member is None:
@@ -240,7 +309,7 @@ def parse_module(text: str) -> Surface:
                             k += 1
                             continue
                         indent = len(nxt) - len(nxt.lstrip())
-                        if indent == 0:
+                        if indent <= section_indent:
                             break
                         if indent <= member_indent and MEMBER.match(nxt):
                             break
@@ -262,6 +331,17 @@ def parse_module(text: str) -> Surface:
                 continue
         i += 1
         offset += len(line) + 1
+    # Fail closed on export shapes the parser did not classify: an export
+    # marker whose name is nowhere in the recorded surface means a
+    # declaration form this parser does not know (e.g. a const guarded by a
+    # `when` block), and it must not enter the surface silently.
+    known = surface.known_names()
+    for line in strip_comments(text).splitlines():
+        match = EXPORT_SHAPE.match(line)
+        if match:
+            name = match.group(1) or match.group(2)
+            if name not in known:
+                surface.unknown.append(name)
     return surface
 
 
@@ -331,21 +411,61 @@ def strip_defaults(sig: str) -> str:
     return re.sub(r"\s+([,)])", r"\1", re.sub(r"\s+", " ", "".join(out))).strip()
 
 
+VERSION_MODULE = "src/qummy/metrics.nim"
+VERSION_VALUE = re.compile(r'const qummyversion\* = "[^"\n]*"')
+
+DEPRECATION_NOTE = (
+    " (deprecated at the baseline; the compatibility policy in MIGRATING.md "
+    "announces deprecation one minor release before removal — confirm that "
+    "window has passed and the removal is in the changelog)"
+)
+
+
 def diff_module(
     name: str, old: Surface, new: Surface
-) -> tuple[list[str], list[str], list[str]]:
-    """Return (failures, additions, default_changes) message lines."""
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Return (failures, additions, default_changes, deprecations) lines."""
     failures: list[str] = []
     additions: list[str] = []
     default_changes: list[str] = []
+    deprecations: list[str] = []
 
     for sym in sorted(set(old.routines) - set(new.routines)):
-        failures.append(f"{name}: removed routine {sym}")
+        note = DEPRECATION_NOTE if any("deprecated" in s for s in old.routines[sym]) else ""
+        failures.append(f"{name}: removed routine {sym}{note}")
     for sym in sorted(set(new.routines) - set(old.routines)):
         additions.append(f"{name}: added routine {sym}")
     for sym in sorted(set(old.routines) & set(new.routines)):
         gone = sorted(old.routines[sym] - new.routines[sym])
         arrived = sorted(new.routines[sym] - old.routines[sym])
+        # Deprecation pairing first: signatures equal once the `deprecated`
+        # pragma tag is stripped differ only by that tag (added, reworded, or
+        # lifted). The policy announces deprecation one minor before removal,
+        # so this is reported, not failed. Pairing runs before the
+        # default-value pass so an overload that only gained
+        # `{.deprecated.}` is not misread as a signature change.
+        dep_pool: dict[str, list[str]] = {}
+        for sig in arrived:
+            dep_pool.setdefault(strip_deprecated(sig), []).append(sig)
+        remaining_gone: list[str] = []
+        for sig in gone:
+            match = dep_pool.get(strip_deprecated(sig))
+            if match:
+                new_sig = match.pop(0)
+                if "deprecated" in new_sig and "deprecated" not in sig:
+                    kind = "deprecation announced"
+                elif "deprecated" in sig and "deprecated" not in new_sig:
+                    kind = "deprecation lifted"
+                else:
+                    kind = "deprecation changed"
+                deprecations.append(
+                    f"{name}: {kind} {sym}"
+                    f"\n    OLD {sig}\n    NEW {new_sig}"
+                )
+            else:
+                remaining_gone.append(sig)
+        arrived = [sig for sigs in dep_pool.values() for sig in sigs]
+        gone = remaining_gone
         # Pair signatures that differ only in default values: same skeleton
         # after stripping defaults means every caller still compiles.
         skeletons: dict[str, list[str]] = {}
@@ -360,21 +480,36 @@ def diff_module(
                     f"\n    OLD {sig}\n    NEW {new_sig}"
                 )
             else:
-                failures.append(f"{name}: signature changed {sym}\n    OLD {sig}")
+                note = DEPRECATION_NOTE if "deprecated" in sig else ""
+                failures.append(f"{name}: signature changed {sym}{note}\n    OLD {sig}")
         for sigs in skeletons.values():
             for sig in sigs:
                 additions.append(f"{name}: added overload {sym}: {sig[:120]}")
 
     for sym in sorted(set(old.values) - set(new.values)):
-        failures.append(f"{name}: removed {sym}")
+        note = DEPRECATION_NOTE if "deprecated" in old.values[sym] else ""
+        failures.append(f"{name}: removed {sym}{note}")
     for sym in sorted(set(new.values) - set(old.values)):
         additions.append(f"{name}: added {sym}")
     for sym in sorted(set(old.values) & set(new.values)):
         if old.values[sym] != new.values[sym]:
-            if sym.replace("_", "").lower() == "qummyversion":
+            if strip_deprecated(old.values[sym]) == strip_deprecated(new.values[sym]):
+                deprecations.append(
+                    f"{name}: deprecation changed {sym}"
+                    f"\n    OLD {old.values[sym][:160]}\n    NEW {new.values[sym][:160]}"
+                )
+                continue
+            if (
+                name == VERSION_MODULE
+                and sym.replace("_", "").lower() == "qummyversion"
+                and VERSION_VALUE.fullmatch(old.values[sym])
+                and VERSION_VALUE.fullmatch(new.values[sym])
+            ):
                 # Release-mechanical: the version constant changes every
                 # release by design; release.yml separately refuses a tag
-                # whose qummyVersion does not match it.
+                # whose qummyVersion does not match it. Pinned to the one
+                # module that defines it, and both sides must be string
+                # literals — a type change here breaks every reader.
                 additions.append(
                     f"{name}: version constant bumped {sym} "
                     f"({old.values[sym]} -> {new.values[sym]})"
@@ -386,16 +521,28 @@ def diff_module(
             )
 
     for sym in sorted(set(old.types) - set(new.types)):
-        failures.append(f"{name}: removed type {sym}")
+        note = DEPRECATION_NOTE if "deprecated" in old.types[sym].sig else ""
+        failures.append(f"{name}: removed type {sym}{note}")
     for sym in sorted(set(new.types) - set(old.types)):
         additions.append(f"{name}: added type {sym}")
     for sym in sorted(set(old.types) & set(new.types)):
         o, n = old.types[sym], new.types[sym]
-        if o.kind != n.kind or o.sig != n.sig:
+        if o.kind != n.kind:
             failures.append(
                 f"{name}: type changed {sym}\n    OLD {o.sig[:160]}\n    NEW {n.sig[:160]}"
             )
             continue
+        if o.sig != n.sig:
+            if strip_deprecated(o.sig) == strip_deprecated(n.sig):
+                deprecations.append(
+                    f"{name}: deprecation changed {sym}"
+                    f"\n    OLD {o.sig[:160]}\n    NEW {n.sig[:160]}"
+                )
+            else:
+                failures.append(
+                    f"{name}: type changed {sym}\n    OLD {o.sig[:160]}\n    NEW {n.sig[:160]}"
+                )
+                continue
         if o.members is None or n.members is None:
             continue
         for field in sorted(set(o.members) - set(n.members)):
@@ -408,15 +555,154 @@ def diff_module(
                     f"{name}: field retyped {sym}.{field}"
                     f"\n    OLD {o.members[field][:120]}\n    NEW {n.members[field][:120]}"
                 )
-    return failures, additions, default_changes
+    return failures, additions, default_changes, deprecations
+
+
+def self_test() -> int:
+    """Fixture checks for the parser and the diff classification.
+
+    Each fixture is a synthetic module pair pushed through parse_module and
+    diff_module; the expected gate verdict is asserted. Exits 1 naming every
+    fixture whose expectation did not hold.
+    """
+    problems: list[str] = []
+    checks = 0
+
+    def check(condition: bool, label: str) -> None:
+        nonlocal checks
+        checks += 1
+        if not condition:
+            problems.append(label)
+
+    # Comma-grouped object fields: every name in `a*, b*, c*: int` is an
+    # exported field, and retyping the group fails the gate.
+    old = parse_module("type\n  Obj* = object\n    a*, b*, c*: int\n")
+    check(
+        set(old.types["Obj"].members) == {"a", "b", "c"},
+        "comma-grouped fields all visible",
+    )
+    new = parse_module("type\n  Obj* = object\n    a*, b*, c*: string\n")
+    f, _, _, _ = diff_module("m.nim", old, new)
+    check(
+        sum("field retyped Obj." in line for line in f) == 3,
+        "retyped comma-grouped field fails the gate",
+    )
+
+    # Adding {.deprecated.} to a routine is reported under `deprecated`,
+    # never failed; removing the deprecated routine stays breaking and the
+    # message points at the deprecation window.
+    old = parse_module("proc foo*(x: int): int = x\n")
+    new = parse_module("proc foo*(x: int): int {.deprecated.} = x\n")
+    f, _, _, dep = diff_module("m.nim", old, new)
+    check(not f and len(dep) == 1, "adding {.deprecated.} is reported, not failed")
+    gone = parse_module("proc bar*() = discard\n")
+    f, _, _, _ = diff_module("m.nim", new, gone)
+    check(
+        any("removed routine foo" in line and "deprecation" in line for line in f),
+        "removing a deprecated routine fails with a deprecation-window note",
+    )
+
+    # A pragma-annotated type is visible to the gate; adding the pragma to an
+    # existing type is reported, not failed; removing it stays breaking.
+    plain = parse_module("type\n  Foo* = object\n    x*: int\n")
+    marked = parse_module("type\n  Foo* {.deprecated.} = object\n    x*: int\n")
+    check("Foo" in marked.types, "pragma-annotated type is parsed")
+    f, _, _, dep = diff_module("m.nim", plain, marked)
+    check(not f and len(dep) == 1, "deprecating a type is reported, not failed")
+    f, _, _, _ = diff_module("m.nim", marked, parse_module(""))
+    check(
+        any("removed type Foo" in line and "deprecation" in line for line in f),
+        "removing a deprecated type fails with a deprecation-window note",
+    )
+
+    # The qummyVersion exemption is pinned to the metrics module and to
+    # string literals: a retype fails everywhere, a bump passes only there.
+    ver_old = parse_module('const qummyVersion* = "0.11.2"\n')
+    ver_new = parse_module('const qummyVersion* = "0.12.0"\n')
+    f, a, _, _ = diff_module(VERSION_MODULE, ver_old, ver_new)
+    check(not f and any("version constant bumped" in line for line in a),
+          "string bump in metrics.nim is release-mechanical")
+    retyped = parse_module("const qummyVersion* = 42\n")
+    f, _, _, _ = diff_module(VERSION_MODULE, ver_old, retyped)
+    check(any("value changed" in line for line in f),
+          "retyped qummyVersion in metrics.nim fails")
+    f, _, _, _ = diff_module("src/qummy/other.nim", ver_old, retyped)
+    check(any("value changed" in line for line in f),
+          "qummyVersion-shaped const outside metrics.nim fails")
+
+    # Fail closed: an export shape the parser does not know (a const guarded
+    # by a `when` block) is reported, not silently invisible.
+    guarded = parse_module("when defined(posix):\n  const hidden* = 1\n")
+    check(guarded.unknown == ["hidden"], "when-guarded const is flagged")
+
+    # A ptr alias inside an indented `type` section (the `when defined(posix)`
+    # shape shutdown_signals.nim uses) is a classified alias, not an unknown
+    # export shape; a retype of it still fails the gate.
+    watch = parse_module(
+        "when defined(posix):\n"
+        "  type\n"
+        "    Watch* = ptr WatchObj\n"
+        "      ## doc line\n"
+        "    WatchObj = object\n"
+        "      x: int\n"
+    )
+    check(
+        "Watch" in watch.types and watch.types["Watch"].kind == "alias",
+        "indented ptr alias is classified as a type alias",
+    )
+    check(not watch.unknown, "indented ptr alias is not flagged unknown")
+    watch_retyped = parse_module(
+        "when defined(posix):\n  type\n    Watch* = ref WatchObj\n"
+        "    WatchObj = object\n      x: int\n"
+    )
+    f, _, _, _ = diff_module("m.nim", watch, watch_retyped)
+    check(any("type changed Watch" in line for line in f),
+          "retyped ptr alias fails the gate")
+    top_alias = parse_module("type\n  Handle* = ptr HandleObj\n")
+    check(
+        "Handle" in top_alias.types and not top_alias.unknown,
+        "top-level ptr alias is classified",
+    )
+
+    # Macros and generic types are part of the surface.
+    shapes = parse_module(
+        "macro twice*(x: typed): untyped = x\n"
+        "type\n  Box*[T] = object\n    v*: T\n"
+    )
+    check("twice" in shapes.routines, "exported macro is parsed")
+    check(
+        "Box" in shapes.types and set(shapes.types["Box"].members) == {"v"},
+        "generic object type and its fields are parsed",
+    )
+
+    # Control: identical modules diff clean.
+    f, a, d, dep = diff_module("m.nim", old, parse_module("proc foo*(x: int): int = x\n"))
+    check(not f and not a and not d and not dep, "identical modules diff clean")
+
+    if problems:
+        for label in problems:
+            print(f"self-test FAIL: {label}", file=sys.stderr)
+        return 1
+    print(f"self-test: OK ({checks} fixture checks)")
+    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("old", help="baseline ref (tag, branch, or SHA)")
-    parser.add_argument("new", help="candidate ref")
+    parser.add_argument("old", nargs="?", help="baseline ref (tag, branch, or SHA)")
+    parser.add_argument("new", nargs="?", help="candidate ref")
     parser.add_argument("--repo", default=str(pathlib.Path(__file__).resolve().parent.parent))
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="run parser fixtures against synthetic modules and exit",
+    )
     args = parser.parse_args()
+
+    if args.self_test:
+        return self_test()
+    if not args.old or not args.new:
+        parser.error("old and new refs are required unless --self-test is given")
 
     with tempfile.TemporaryDirectory() as tmp:
         old_dir = pathlib.Path(tmp, "old")
@@ -429,6 +715,7 @@ def main() -> int:
     failures: list[str] = []
     additions: list[str] = []
     default_changes: list[str] = []
+    deprecations: list[str] = []
     for module in sorted(set(old) | set(new)):
         if module not in new:
             failures.append(f"{module}: module removed")
@@ -438,10 +725,19 @@ def main() -> int:
                 f"{module}: added module ({surface.total()} exported symbols)"
             )
         else:
-            f, a, d = diff_module(module, old[module], new[module])
+            f, a, d, dep = diff_module(module, old[module], new[module])
             failures.extend(f)
             additions.extend(a)
             default_changes.extend(d)
+            deprecations.extend(dep)
+    for side, modules in (("baseline", old), ("candidate", new)):
+        for module in sorted(modules):
+            for sym in modules[module].unknown:
+                failures.append(
+                    f"{module}: unparsed export shape {sym} ({side}); "
+                    "the parser does not know this declaration form — teach "
+                    "the gate before merging"
+                )
 
     old_total = sum(s.total() for s in old.values())
     new_total = sum(s.total() for s in new.values())
@@ -452,6 +748,9 @@ def main() -> int:
         print(f"  {line}")
     print(f"default-changed ({len(default_changes)}):")
     for line in default_changes:
+        print(f"  {line}")
+    print(f"deprecated ({len(deprecations)}):")
+    for line in deprecations:
         print(f"  {line}")
     if failures:
         print(f"breaking ({len(failures)}):", file=sys.stderr)

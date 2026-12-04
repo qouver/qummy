@@ -1,4 +1,4 @@
-import common, std/[atomics, deques, locks, times]
+import ./common, ./log_escape, std/[atomics, deques, locks, times]
 
 ## Since Qummy is a multithreaded server, we need an easy way to handle incoming
 ## logs from many threads.
@@ -14,6 +14,11 @@ type
       ## The line the caller wrote, with a newline appended.
     lfJson
       ## One RFC 8259 object per line: `{"ts":...,"level":...,"msg":...}`.
+      ## `msg` is always a JSON *string*, so pairing `lfJson` with
+      ## `accessLogMiddleware(format = alfJson)` double-encodes: the access
+      ## log's message is already a JSON object, and every downstream parser
+      ## must decode it twice. The working pairing is `lfText` here with
+      ## `alfJson` there; use `lfJson` for plain-text log messages.
 
   FileLoggerObj = object
     format: LogFormat
@@ -47,69 +52,6 @@ proc reportWriteError(
 ) {.raises: [], gcsafe.} =
   if not logger.writeErrorReported.exchange(true):
     reportWriteErrorMsg(e)
-
-proc jsonEscape(text: string): string {.raises: [], gcsafe.} =
-  ## Escapes one string for an RFC 8259 object. A byte that is not valid UTF-8
-  ## becomes U+FFFD: a log line is written straight to a file, and one bad byte
-  ## from a client must not turn every following line into invalid JSON.
-  result = newStringOfCap(text.len + 8)
-  const hex = "0123456789abcdef"
-  var i = 0
-  while i < text.len:
-    let c = text[i]
-    case c
-    of '"': result.add "\\\""
-    of '\\': result.add "\\\\"
-    of '\b': result.add "\\b"
-    of '\f': result.add "\\f"
-    of '\n': result.add "\\n"
-    of '\r': result.add "\\r"
-    of '\t': result.add "\\t"
-    else:
-      let b = c.uint8
-      if b < 0x20:
-        result.add "\\u00"
-        result.add hex[b shr 4]
-        result.add hex[b and 0x0F]
-      elif b < 0x80:
-        result.add c
-      else:
-        # RFC 3629 UTF-8 validation: reject overlong forms, UTF-16 surrogates,
-        # and code points above U+10FFFF.
-        var
-          need = 0
-          valid = false
-        if b >= 0xC2'u8 and b <= 0xDF'u8:
-          need = 1
-          valid = i + 1 < text.len and
-            (text[i + 1].uint8 and 0xC0'u8) == 0x80'u8
-        elif b >= 0xE0'u8 and b <= 0xEF'u8:
-          need = 2
-          if i + 2 < text.len:
-            let
-              b1 = text[i + 1].uint8
-              b2 = text[i + 2].uint8
-              lo = if b == 0xE0'u8: 0xA0'u8 else: 0x80'u8
-              hi = if b == 0xED'u8: 0x9F'u8 else: 0xBF'u8
-            valid = b1 >= lo and b1 <= hi and (b2 and 0xC0'u8) == 0x80'u8
-        elif b >= 0xF0'u8 and b <= 0xF4'u8:
-          need = 3
-          if i + 3 < text.len:
-            let
-              b1 = text[i + 1].uint8
-              b2 = text[i + 2].uint8
-              b3 = text[i + 3].uint8
-              lo = if b == 0xF0'u8: 0x90'u8 else: 0x80'u8
-              hi = if b == 0xF4'u8: 0x8F'u8 else: 0xBF'u8
-            valid = b1 >= lo and b1 <= hi and
-              (b2 and 0xC0'u8) == 0x80'u8 and
-              (b3 and 0xC0'u8) == 0x80'u8
-        if valid:
-          result.add text[i .. i + need]
-          i += need + 1
-          continue
-        result.add "\\ufffd"
-    inc i
 
 proc formatLine(logger: FileLogger, level: LogLevel, message: string): string =
   ## The bytes a queued line becomes. Text mode appends a newline; JSON mode

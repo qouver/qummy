@@ -23,7 +23,7 @@ REGISTRY = ROOT / "docs" / "REQUIREMENTS.md"
 TEST_GLOBS = ("*.nim", "*.py", "*.sh")
 
 ID = re.compile(
-    r"\b((?:AUD-)?(?:SEC|DX|PERF|QW|QUM|REL|ARCH|BK|OPS|STB|SLOW|FAST|QG|X))"
+    r"\b((?:AUD-)?(?:SEC|DX|PERF|QW|QUM|REL|ARCH|BK|OPS|STB|SLOW|FAST|QG|X|SR|SEC4|DRY|KISS|ENT|C01))"
     r"-(\d+)((?:/\d+)*)"
 )
 ALIAS_SPLIT = re.compile(r"\s*,\s*")

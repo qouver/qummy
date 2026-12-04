@@ -176,9 +176,7 @@ proc parseCidr*(cidr: string): CidrBlock {.raises: [ValueError], gcsafe.} =
   if not parseIp(address, isV6, v4, v6):
     raise newException(ValueError, "Invalid CIDR address: " & cidr)
   let literalIsV6 = ':' in address
-  if isV6 or (literalIsV6 and hasSlash and prefix in 0..95):
-    if not isV6 and not parseV6(address, v6):
-      raise newException(ValueError, "Invalid CIDR address: " & cidr)
+  if isV6:
     let bits = if hasSlash: prefix else: 128
     if bits < 0 or bits > 128:
       raise newException(ValueError, "Invalid IPv6 prefix length: " & cidr)
@@ -187,10 +185,16 @@ proc parseCidr*(cidr: string): CidrBlock {.raises: [ValueError], gcsafe.} =
     for k in 0 ..< 16:
       result.v6Net[k] = v6[k] and result.v6Mask[k]
   elif literalIsV6:
+    # An IPv4-mapped literal (`::ffff:a.b.c.d`): every peer normalizes to
+    # IPv4 before matching, so the block must be IPv4 or it can never match
+    # the peers it was written for. `/0`..`/32` is the IPv4 prefix directly
+    # (`::ffff:10.0.0.0/8` means `10.0.0.0/8`); `/96`..`/128` counts the 96
+    # mapped bits first. Anything in between is meaningless and rejected.
     let bits =
       if not hasSlash: 32
       elif prefix in 96..128: prefix - 96
-      else: raise newException(ValueError, "Invalid IPv6 prefix length: " & cidr)
+      elif prefix in 0..32: prefix
+      else: raise newException(ValueError, "Invalid IPv4-mapped prefix length: " & cidr)
     result.v4Mask = if bits == 0: 0'u32 else: high(uint32) shl (32 - bits)
     result.v4Net = v4 and result.v4Mask
   else:

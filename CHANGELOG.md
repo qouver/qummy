@@ -4,6 +4,150 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.12.0 - 2026-12-04
+
+Zero breaking API changes. Remediation of the 2026-12-04 audit
+(`docs/audits/`): concurrency shutdown semantics, log-escaping hardening,
+graceful signal handling, and gates that now gate.
+
+### Added
+
+- **SIGTERM/SIGHUP graceful shutdown (POSIX):** `serve` installs handlers
+  that run the full `close()` drain when a supervisor stops the process,
+  instead of the default hard terminate. In-flight requests complete within
+  `shutdownDrainTimeout`. See `docs/RUNBOOK.md` for the operations story.
+- **`docs/RUNBOOK.md`:** sizing a deployment (file descriptors, memory,
+  threads), the two canonical configurations, signal behavior, and the
+  observability known-gaps list.
+
+### Fixed
+
+- **No handler dispatch after shutdown deadline:** a worker could pop and
+  run a queued task after the drain deadline had expired, contradicting the
+  documented `close()` contract; leftover tasks are now freed unrun.
+- **JSON log escaping:** the JSON access-log and FileLogger escapers now
+  escape C1 controls (U+0080-U+009F) and DEL like the text format does; a
+  percent-encoded CSI sequence can no longer reach a JSON log line raw.
+- **Read-drain memory bound:** the read loop stops draining a connection
+  once its unparsed bytes exceed `maxHeadersLen`, so header-flooding peers
+  hold ~2 x maxHeadersLen each instead of ~2 MiB.
+- **Steal-poll efficiency:** idle workers gate their cross-lane scan on a
+  global enqueue epoch instead of scanning every 25 ms (measured: 157k to 0
+  foreign-lane lock attempts per 10 s idle at 64 workers); the scan-coverage
+  bug this exposed (every second scan probed nothing at two lanes) is fixed,
+  and lane condvars now use a monotonic clock where the platform allows.
+- **Pipelined fairness across connections:** buffered pipelined requests
+  were parsed newest-first with a 16-per-pass cap, so with 17 or more
+  backlogged connections the oldest was never reached and its connection
+  closed on the header timeout with legal requests unanswered. Entries are
+  now taken oldest-first, and stale entries no longer spend the per-pass
+  budget.
+- **Malformed multipart answers 400, not 500:** structural multipart errors
+  (truncated body, bad boundary framing, bad Content-Disposition, wrong
+  Content-Type) raised plain `QummyError` and became a 500 with a
+  stack-trace log counted in `responses5xxTotal`; they now raise
+  `BadRequestError` (still a `QummyError`, so existing catches keep working)
+  and get the quiet 400 the bounds errors already had.
+- **Shutdown and close deadlines run on the monotonic clock:** the drain
+  deadline, both WebSocket close-dance deadlines, the awaiting-dispatch
+  retry window, and the gone-event retention were stamped with wall-clock
+  time; a backward NTP step during `close()` could stall the drain past
+  `shutdownDrainTimeout` into a SIGKILL, and a forward step closed every
+  in-flight close dance at once.
+- **HTTP streaming is byte-bounded per connection:** a handler pumping
+  `writeChunk` to a client that reads a byte at a time grew the send queue
+  until OOM with no metric covering it. Chunk bytes now count against the
+  connection's `maxQueuedBytes` exactly like WebSocket frames; past the cap
+  the write is refused (`writeChunk` returns false) and the connection
+  closes once queued bytes flush, counted in `slowConsumersClosedTotal`.
+  Stream liveness is keyed by a per-stream serial, so a stream retained from
+  one request can never touch a later stream on the same keep-alive
+  connection, and a refused chunk never leaks counted bytes.
+- **A `ResponseStream` retained past the handler's return is inert:** its
+  `finish` read response state out of a pooled request slot (stamping
+  whatever request reused it), and in inline mode it could drive response
+  bytes through a stale connection entry. The handler-scoped lifetime is now
+  documented on `ResponseStream` and `RequestHandler` and enforced through
+  the shared stream registry in both worker and inline modes.
+
+- **Idle workers back off the steal poll instead of waking every 25 ms:** a
+  worker whose lane stays empty while the global enqueue epoch is unchanged
+  doubles its poll timeout toward a 250 ms ceiling; any enqueue bumps the
+  epoch and resets the poll, so steal latency under load stays at 25 ms and
+  only a server that has been quiet pays up to 250 ms on the first request
+  after idle.
+- **The accept path backs off under fd exhaustion instead of spinning:** a
+  failing accept (EMFILE/ENFILE) deregisters the listener for 100 ms and
+  probes on expiry, with each failure counted; previously every reactor
+  retried the failing accept on every pass, pinning a core per reactor for
+  as long as the descriptor table stayed full. The server recovers on its
+  own once descriptors free up.
+- **`serveUnix` runs the SIGTERM/SIGHUP graceful drain:** the unix-socket
+  entry point installs the same signal watch as `serve`, so a supervisor
+  stopping a unix-socket deployment gets the full `close()` drain and the
+  owned socket file is removed on the way out.
+- **The shutdown signal watch is stopped before the server is destroyed:** a
+  signal landing between reactor teardown and the deferred watch stop called
+  `close()` on freed memory; the watch is now stopped and joined first, and
+  the `Server` doc states the handle is invalid once `close` or `serve`
+  returns. One SIGTERM closes every watching server in the process.
+- **Send and receive syscall lengths clamp at `cint.high`:** a buffer past
+  2 GiB wrapped the `.cint` length conversion negative, failing the syscall
+  and closing the connection mid-response; lengths now go out in `cint.high`
+  steps.
+- **IPv4-mapped trusted-proxy CIDRs match their IPv4 range:**
+  `::ffff:10.0.0.0/8` built an IPv6 block no normalized peer could ever
+  match, silently disabling X-Forwarded-For trust, per-client rate limiting,
+  and per-peer caps for that spelling. A mapped literal with prefix 0..32
+  now means the IPv4 prefix directly; the meaningless 33..95 range raises
+  `ValueError` at startup.
+- **The `RouteGroup` lifetime contract is defined and enforced:** a group
+  borrows its Router and is valid only inside the `group` body; a detached
+  or default-constructed group raises a defined error instead of
+  dereferencing a dangling Router pointer.
+
+### Changed
+
+- **Hot counters padded to one cache line each:** eight `ServerObj` counters
+  shared a single 64-byte line and the reactor wakeup flags sat in adjacent
+  bytes, so every request ping-ponged them across cores. Each hot counter
+  and wakeup flag now has its own 128-byte slot (Apple M-series line width),
+  grouped by writer; field names and types are unchanged.
+- **JSON log lines emit C0 controls as canonical `\u00XX`:** the
+  access-log and FileLogger escapers share one `log_escape` leaf and write
+  `\u000a` where FileLogger previously wrote `\n` (likewise `\b \f \r
+  \t`). Both forms decode to the same string, so JSON consumers are
+  unaffected; only byte-level comparisons of log output see a difference.
+- **One IMF-fixdate formatter:** the `Date` and `Last-Modified` header
+  formatters share one core; `Last-Modified` years are now always four
+  digits, as RFC 9110 requires.
+
+### Changed (CI and gates)
+
+- **api-surface gate hardened and required-ready:** comma-grouped exported
+  fields (26 of 87 `ServerObj` fields were invisible), generic and
+  pragma-annotated headers, and macro exports are now parsed; adding
+  `{.deprecated.}` is reported as non-breaking per the compatibility policy;
+  the gate runs on every PR. Coverage gate gains `workers.nim` and
+  `reactor.nim` with measured per-module floors, and runs on main and
+  release branches.
+- **TSan in CI** now covers the lane, stealing, sleep, queue-bound, and
+  multi-reactor tests.
+- **Soak workflow** gains an ioThreads=4 matrix leg with a calibrated fd
+  limit, and both legs run on schedule and on dispatch.
+- **bsd-check** triggers on any `src/**` change.
+- **SECURITY.md is gated at tag time:** the release verify job checks its
+  `nimble install qummy@<version>` upgrade pin and its supported-minor line
+  against the tag, using the same anchored pattern as the README pin, and
+  the RELEASING pre-flight names the file.
+- **api-surface gate parses indented `type` sections:** a ptr-alias export
+  inside a `when` block (the `shutdown_signals` shape) now classifies as an
+  alias instead of tripping the fail-closed net, so the gate exits clean on
+  the 0.12.0 line. The workflow header no longer claims the required-check
+  promotion happened: the check is required-ready as of 2026-12-04, and the
+  branch-protection flip is a recorded manual release step with a read-back
+  verification.
+
 ## 0.11.2 - 2026-12-03
 
 Zero breaking API changes. Dispatched-mode throughput, CI resilience, and

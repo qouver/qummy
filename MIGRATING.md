@@ -94,8 +94,10 @@ No API changes; one default changes behavior.
 
 - **`ioThreads` now defaults to one reactor per core** (previously `1`).
   Measured effect on the default dispatched mode: +17-33% throughput on
-  epoll, +4-15% on kqueue (`docs/benchmarks.md`). Two things to check when
-  upgrading:
+  epoll, +4-15% on kqueue (`docs/benchmarks.md`). Those figures were
+  cross-sitting; a committed same-sitting kqueue A/B now exists at
+  `bench/results/paired-iothreads-hello.md` and reads higher (+36%
+  median). Two things to check when upgrading:
   - **File descriptors:** each reactor costs about three fds at startup
     (selector plus wakeup pipe). Under a tight `ulimit -n` (roughly below
     `10 + 3 x cores`), either raise the limit or set `ioThreads`
@@ -178,7 +180,9 @@ tree does not have.
 
 Since 0.6.0 Qummy requires Nim 2.2.6 or newer, `--threads:on` and `--mm:orc`
 (or `--mm:arc`). A project still on Nim 1.6.x cannot install it; raise the
-toolchain first.
+toolchain first. On the 2.4 line use 2.4.2: 2.4.0 has an ORC destructor
+segfault under `-d:release` (nim-lang/Nim#26707, fixed in 2.4.2) and no
+2.4.1 exists.
 
 ## Compatibility policy
 

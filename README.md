@@ -65,10 +65,13 @@ curl http://localhost:8080/
 ```
 
 Needs Nim 2.2.6 or newer, `--threads:on` and `--mm:orc` (or `--mm:arc`).
+On the 2.4 line use 2.4.2: 2.4.0 ships an ORC destructor segfault under
+`-d:release` ([nim-lang/Nim#26707](https://github.com/nim-lang/Nim/issues/26707),
+fixed in 2.4.2) and no 2.4.1 exists.
 Pin a specific release:
 
 ```sh
-nimble install qummy@0.11.2
+nimble install qummy@0.12.0
 ```
 
 The dependency floors in
@@ -147,8 +150,8 @@ kqueue on macOS and the BSDs, `select` on Windows (no IOCP).
 | Platform | Selector backend | Evidence | Known deltas | Status |
 | --- | --- | --- | --- | --- |
 | Linux glibc (amd64) | epoll | `ci.yml` full suite on Nim 2.2.6 and 2.4.2 | none known | supported |
-| Linux musl (Alpine, amd64) | epoll | `ci.yml` `musl`: HTTP, router, helpers, middlewares, cookies suites | production target; WebSocket and static-file paths untested on musl | supported |
-| macOS | kqueue | `macos.yml` (non-required): style, quality gate, `test_sendfile`, `test_unix_socket` | the kqueue event loop is not exercised by the test suite | best-effort |
+| Linux musl (Alpine, amd64) | epoll | `ci.yml` `musl`: overlapping-recv, HTTP, router, helpers, middlewares, cookies suites | production target; WebSocket and static-file paths untested on musl | supported |
+| macOS | kqueue | `macos.yml` (non-required): style, quality gate, `test_sendfile`, `test_unix_socket` | only the sendfile and AF_UNIX suites run on kqueue; the HTTP and WebSocket suites are Linux-only | best-effort |
 | Windows | `select` | `windows.yml` (non-required): typecheck plus ten portable suites | closing a connection with unread data sends RST, which can discard a queued response | best-effort |
 | FreeBSD, OpenBSD, NetBSD | kqueue | `bsd-check.yml`: compile gate, no runtime runner yet | static-file containment never executed on a BSD | compile-gated |
 | Linux arm64 | epoll | benchmarks only | no CI job | not gated |
@@ -161,6 +164,7 @@ kqueue on macOS and the BSDs, `select` on Windows (no IOCP).
 | Document | Contents |
 | --- | --- |
 | [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, workloads, caveats |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) | sizing a deployment: fds, memory, threads, signals |
 | [docs/security-hotspot-review-0.9.md](docs/security-hotspot-review-0.9.md) | 0.9.x security hotspot sign-off |
 | [MIGRATING.md](MIGRATING.md) | moving a project from Mummy to Qummy |
 | [CHANGELOG.md](CHANGELOG.md) | release notes |

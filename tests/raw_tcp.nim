@@ -40,10 +40,19 @@ proc openTcpSocket*(port: Port, receiveBufferBytes = 0): SocketHandle =
     freeAddrInfo(ai)
 
 proc sendAll*(socket: SocketHandle, data: string) =
-  if socket.send(data.cstring, data.len.cint, 0) < 0:
-    raiseOSError(osLastError())
+  ## Sends all of `data`, looping over short writes: one `send` can return
+  ## less than asked on a loaded host, and a silently truncated body used to
+  ## surface as a confusing timeout further down the test.
+  var sent = 0
+  while sent < data.len:
+    let bytesSent = socket.send(data[sent].addr, (data.len - sent).cint, 0)
+    if bytesSent < 0:
+      raiseOSError(osLastError())
+    if bytesSent == 0:
+      raise newException(IOError, "send wrote nothing; failing instead of looping")
+    sent += bytesSent
 
-const readTimeoutMs = 3000
+const readTimeoutMs* = 3000
 
 proc recvUntilClose*(socket: SocketHandle): string =
   ## Reads until the server closes the connection, or until readTimeoutMs pass

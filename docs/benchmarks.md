@@ -77,7 +77,7 @@ no row pins cores; `wrk` shares the machine with the server.
 - **`sleep10`** sleeps 10 ms per request (ceiling `10,000 req/s` at `-c100`).
   It is a regression net for scheduling fairness, with no observed finding to
   date. Do not read its rows as converging on the ceiling: recorded medians
-  span 5,757-8,705 req/s across the nine committed result files, and Go leads
+  span 6,909-8,079 req/s across the nine committed result files (Go's rows reach 8,705), and Go leads
   qummy by 7.7-16.7% in every one of them (for example
   `bench/results/455499c69dc38f99a6126625e230f3467572e15c.md`,
   `bench/results/3f7247cfd3487845c95616ce5f6fa9c4eb9c5453.md`). That spread is
@@ -94,6 +94,23 @@ no row pins cores; `wrk` shares the machine with the server.
   `CPU, per server and per client` and `Socket errors:` blocks in the result
   file before reading high-concurrency rows (`-c4000` is also bounded by OS
   `somaxconn`, file descriptor caps, and ephemeral ports).
+
+### Measurement practice
+
+Two rules keep every performance claim in this repository checkable:
+
+- **Code changes are measured with `bench/paired_ab.sh`, not cross-sitting
+  comparisons.** The harness builds two commits, alternates them in one
+  sitting, and reports the pair-delta median, which cancels the ±15%
+  background-load swing of this host; a delta read across two sittings can
+  be that swing, not the change. A claim like "+13% hello req/s" means the
+  pair-delta median of a committed paired file, with the pair count and
+  scenario named.
+- **Every published performance number cites a committed artifact.** A
+  CHANGELOG, README, or doc claim that quotes req/s, latency, or memory
+  must name a file under `bench/results/` that contains the number. A
+  measurement that was never committed may be described only as an
+  uncommitted same-sitting observation, never quoted as a precise figure.
 
 ## API-mix suite (macOS)
 
@@ -199,7 +216,7 @@ leads every scenario, and holds p99 under 2.6 ms on every keep-alive
 scenario. The
 dispatch handoff, not the reactor, is what the 4 KiB body stresses. Peak RSS now separates the configurations as much as the
 runtimes: real bodies in flight push dispatched to 64.6 MB on echo (the
-80-worker pool each holding a 4 KiB request), while inline stays at
+100-worker pool each holding a 4 KiB request), while inline stays at
 15.6 MB; axum (3.4-8.4 MB) and zig (3.0-5.4 MB) remain the memory
 leaders, node the outlier at 68-106 MB.
 
@@ -207,7 +224,13 @@ What the read-drain fix changed for echo cannot be read from any previous
 file. Their echo rows were hello. The corrected file is the first valid
 echo measurement; the fix's own same-sitting A/B (ioThreads=1, macOS:
 +3.8% echo req/s, -6.7% echo p50, and 3 read events per 4 KiB request
-down to 1) is recorded in the changelog's Unreleased entry.
+down to 1) is recorded in the changelog's 0.11.1 entry. That A/B
+predates the paired harness, so it had no committed file; a 2026-12-04
+reproduction with `bench/paired_ab.sh` (0.11.0 binary vs main, echo,
+8 pairs, ioThreads=1, macOS, under heavy background load) is committed
+at `bench/results/paired-read-drain-echo.md`: +5.10% req/s pair-delta
+median (-0.56..+21.61) and an echo p50 pair-delta median of about
+-5.7%, the same direction and magnitude class as the shipped claim.
 
 Method: each scenario starts the server fresh, discards a 2 s warmup run,
 then takes the median of 3 measured runs of `wrk -t4 -c128 -d10s --latency`
@@ -229,6 +252,64 @@ rows measured the wrong workload (see the validity note above). Their
 hello rows and within-row server comparisons stand, including the
 cross-sitting variance lesson (go's hello median moved 93.4k → 77.9k on
 the same host with no go code change). Do not compare rows across files.
+
+### Reactor count: `ioThreads` 1 vs 4 (same-sitting, kqueue)
+
+The 0.11.0 default change (one reactor per core) was justified in the
+changelog and migration notes by a cross-sitting comparison (+17-33%
+epoll, +4-15% kqueue at four reactors) that was never committed as a
+result file. The same-sitting measurement is now committed:
+`bench/results/paired-iothreads-hello.md` runs one
+`srv_api_qummy.nim` binary (dispatched mode) with `QUMMY_IO_THREADS=1`
+against `QUMMY_IO_THREADS=4` under `bench/paired_ab.sh` (hello scenario
+from `bench/api_mix.lua`, `wrk -t4 -c128 -d10s`, 6 pairs, order
+alternating), Apple M2 on 2026-12-04 under background load (loadavg
+~12 at end):
+
+| ioThreads | Median req/s | pair-Δ vs io=1 (min..max) | Peak RSS |
+| ---: | ---: | ---: | ---: |
+| 1 | 78,672 | — | 17.3 MB |
+| 4 | 106,305 | +36.2% (+25.9..+38.7) | 18.3 MB |
+
+The fresh same-sitting kqueue figure (+36.2%) sits well above the
+shipped +4-15% kqueue range: that range was assembled across sittings,
+which this document's own reading rules forbid comparing, and it
+understated the reactor effect. The 0.11.0 changelog entry is a
+historical record and stays as shipped; quote the committed file for
+the same-sitting number. There is still no committed epoll measurement
+of this comparison, so the +17-33% epoll figure remains unverified.
+
+### Worker lanes: 0.11.2 vs 0.11.1 (paired, kqueue)
+
+The 0.11.2 changelog's headline number (worker lanes: hello +13.3% and mix
++16.0% pair-delta median on the Linux epoll container, hello −0.6% on macOS)
+was recorded without committed result files. The macOS leg is now committed:
+`srv_api_qummy.nim` built at tag 0.11.1 (pre-lanes, single global task queue)
+against the same source built at tag 0.11.2, `QUMMY_IO_THREADS=8
+QUMMY_WORKERS=32` (the configuration the changelog's macOS figure names),
+hello and mix scenarios from `bench/api_mix.lua`, `wrk -t4 -c128 -d10s`,
+6 pairs each, Apple M2 on 2026-12-04. One caveat on what this measures:
+0.11.2 shipped the work-stealing restore in the same tag as the lanes, so
+the comparison is **lanes plus the stealing fix vs pre-lanes**, not lanes
+alone. Both runs started at loadavg < 4:
+
+| Scenario | 0.11.1 median req/s | 0.11.2 median req/s | pair-Δ median (min..max) | Peak RSS (A / B) | File |
+| --- | ---: | ---: | --- | --- | --- |
+| hello | 102,660 | 104,123 | +1.19% (−2.27..+14.42) | 11.8 / 11.8 MB | `bench/results/paired-lanes-hello.md` |
+| mix | 97,738 | 96,093 | −0.82% (−10.33..+7.05) | 13.9 / 13.9 MB | `bench/results/paired-lanes-mix.md` |
+
+The paired run of tag 0.11.2 against the 0.12.0 pre-release tree
+(`paired-bb86136b3c2ba2468111d74c23db1041242f3c73-20261204-29082.md`, hello,
+pair-delta median -1.96% with a spread straddling zero) is the no-regression
+evidence for the 0.12.0 correctness wave.
+
+Both spreads straddle zero, so on this host the honest reading is the
+changelog's own macOS reading: lanes are throughput-neutral on kqueue at
+this configuration (its hello −0.6% sits inside both spreads), while the
+committed Linux container figures (+13.3% hello, +16.0% mix) remain the
+only evidence for a positive effect and still have no committed artifact.
+Every pair passed the curl byte-checks and no run reported non-2xx
+responses.
 
 ### API-mix suite (Linux container)
 
@@ -303,7 +384,7 @@ against 2.4.2, and `wrk` shares the VM's 4 vCPUs with every server.
 
 Peak RSS tells the same story as on macOS, amplified by epoll's higher
 request rates: real 4 KiB bodies in flight push dispatched to 62.2 MB on
-echo (the 40-worker pool each holding a request) while inline stays at
+echo (the 100-worker pool each holding a request) while inline stays at
 9.1 MB; axum peaks at 9.4 MB, zig at 13.4 MB, go at 15.2 MB, and node and
 fastify at 88-120 MB.
 

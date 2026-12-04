@@ -216,11 +216,13 @@ block ipv4MappedIpv6CidrHandling:
   let mappedAllV4 = @[parseCidr("::ffff:0.0.0.0/96")]
   doAssert matchesCidr("8.8.8.8", mappedAllV4)
 
-  # Prefix < 96 stays an IPv6 CIDR and must NOT collapse to IPv4 0.0.0.0/0.
+  # A mapped literal with prefix 0..32 is the IPv4 prefix of its v4 range
+  # Every mapped peer normalizes to IPv4 before matching, so an
+  # IPv6 block here could never match the peers it was written for.
   let mappedSlash0 = @[parseCidr("::ffff:10.0.0.1/0")]
-  doAssert not matchesCidr("8.8.8.8", mappedSlash0)
-  doAssert not matchesCidr("10.0.0.1", mappedSlash0)
-  doAssert matchesCidr("2001:db8::1", mappedSlash0)
+  doAssert matchesCidr("8.8.8.8", mappedSlash0)
+  doAssert matchesCidr("10.0.0.1", mappedSlash0)
+  doAssert not matchesCidr("2001:db8::1", mappedSlash0)
 
   var raised = false
   try:

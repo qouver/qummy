@@ -20,7 +20,13 @@ All true before the tag exists:
 - `main` is green on all five checks.
 - The isolated `macos.yml`, `windows.yml` and `bsd-check.yml` workflows are
   green on the commit being tagged. They are not required checks, so a red one
-  does not block the merge; look at them deliberately.
+  does not block the merge; look at them deliberately. `macos-retry.yml`
+  re-runs a macOS run the hosted scheduler cancelled with zero steps executed
+  (bounded to two attempts), so a retried-then-green macOS run counts.
+- `soak.yml` has been dispatched on the commit being tagged and is green.
+  The workflow accepts `workflow_dispatch` (with an optional chaos-phase
+  duration) exactly so a release can run it on demand; the Monday cron alone
+  does not cover a tag cut mid-week.
 - Upstream `guzba/mummy` is re-checked (`gh api repos/guzba/mummy/commits`:
   HEAD still the fork point, or the delta triaged); record the check date in
   `docs/UPSTREAM.md`.
@@ -31,11 +37,24 @@ All true before the tag exists:
   0.9.2 (see Tag incidents); the 0.7.1 through 0.9.1 practice is restored, and
   the unsigned 0.9.2 and 0.10.0 tags are historical, not re-cut.
 - The `nimble install` line in `README.md` names the version being tagged.
+- `SECURITY.md` moved with the release: the `nimble install qummy@<version>`
+  upgrade pin names the tag, and the supported-versions line names the tag's
+  minor (`0.12.x` for a `0.12.0` tag). `release.yml` refuses the tag
+  otherwise; update "Last reviewed" while there.
 - The API reference on `gh-pages` has been rebuilt from the commit being
   tagged, one commit for the rebuild, pushed before the tag. The commit
   message is `docs: rebuild API reference for <version>`; `release.yml`
   greps the 20 most recent `gh-pages` commit subjects for
   `rebuild API reference for <version>` and refuses the tag without it.
+
+## 0.12.0 release checklist (one-time)
+
+- After the 0.12.0 push, the release orchestrator flips `api-surface` to a
+  required check on `main` via `gh api` and verifies with a read-back of
+  `.required_status_checks.checks[].context` — branch protection is invisible
+  to CI, so the read-back is the only evidence the flip happened. Until it
+  shows `api-surface`, the workflow is required-ready, not required, and its
+  header in `.github/workflows/api-surface.yml` says so.
 
 ## Dependencies and advisories
 
@@ -52,6 +71,12 @@ lock file to update. The next tag of any of them is the trigger to look.
   2.2.14 hardened `asynchttpserver` and `httpclient` against this server's
   framing class, and those fixes carry no CVE id, so no advisory feed surfaces
   them. `src/` imports neither, but the next release may touch a module we do.
+- **Watch item: `--strings:sso` (Nim 2.4+).** The receive path is built on the
+  raw string-pointer pattern (`moveMem` shifts, `copyMem` header encode) that
+  the 2.4 porting guide flags for migration. It compiles under the switch, but
+  runtime semantics on SSO strings are untested: never enable `--strings:sso`
+  in a release or benchmark build assuming it is free. Port to
+  `beginStore`/`readRawData` only if a consumer asks.
 
 The audit behind those statements is not kept in the repository: it is a dated
 snapshot, and this section is the part that has to stay true.
@@ -71,7 +96,10 @@ for m in src/qummy.nim src/qummy/routers.nim src/qummy/multipart.nim \
          src/qummy/trusted_proxy.nim src/qummy/ip_limits.nim \
          src/qummy/listener.nim src/qummy/ratelimit.nim \
          src/qummy/metrics.nim src/qummy/static_encoding.nim \
-         src/qummy/health.nim; do
+         src/qummy/health.nim src/qummy/workers.nim src/qummy/reactor.nim \
+         src/qummy/response_io.nim src/qummy/server_types.nim \
+         src/qummy/http_conn.nim src/qummy/ws_conn.nim \
+         src/qummy/log_escape.nim; do
   nim doc --outdir:<gh-pages worktree> --path:src --hints:off --warnings:off "$m"
 done
 ```
@@ -81,6 +109,10 @@ done
 writes then still load the `dochack.js` already on the branch. The only line
 that differs between two builds of the same commit is the `Generated:`
 timestamp; if the diff is only that, do not commit it.
+
+The loop names every module under `src/` (the facade plus all 25 modules);
+a new module joins the loop in the same change that creates it, or the
+published reference silently lacks its page.
 
 The branch also carries a reference build for 0.7.0, though no 0.7.0 tag
 exists: that work shipped as 0.7.1 (see `CHANGELOG.md`). The page is a
@@ -93,9 +125,11 @@ installing; we do not tag per merge. A fix that cannot wait may ship the same
 day as its own patch tag (0.9.1 followed 0.9.0 by five hours on 2026-12-02),
 but a same-day patch still goes through the full pre-flight.
 
-`CHANGELOG.md` carries an `## Unreleased` heading below the intro lines.
-Merged work that has no tag yet accumulates there; cutting a release renames
-that heading to the version and date.
+The convention: between releases, `CHANGELOG.md` carries an `## Unreleased`
+heading below the intro lines, and merged work that has no tag yet accumulates
+there; cutting a release renames that heading to the version and date. The
+heading is opened by the first merge that needs it, so it may be absent right
+after a release; its absence is not a missing-release error.
 
 ## A tag is permanent
 

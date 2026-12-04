@@ -29,3 +29,14 @@ Timing note: #146 (2026-05-19), #149 (2026-07-22) and #150 (2026-08-01) were
 opened after the fork point on a repository whose HEAD never moved. They are
 unanswered upstream requests, not items upstream left behind at fork time.
 The other six predate the fork.
+
+## Re-check log
+
+- **2026-12-04:** `guzba/mummy` master HEAD still `01deb1ff69` (2026-04-30),
+  the fork point; no branch newer (`dev` 2022-11, `experiments*` 2022-11/12,
+  `ryan` 2026-04-27, `tmp` 2025-04-06). No issue or PR created or updated
+  after 2026-11-30; open set unchanged (#113, #146, #149, #150). One item the
+  2026-12-03 check did not record: PR #153 "Use moveMem for overlapping
+  receive buffer shifts" (2026-11-28, closed unmerged 2026-11-30) duplicates
+  the fork's 0.4.9 fix; all eight guarded sites present and mutation-gated
+  here. Decision: implemented (0.4.9), no action.

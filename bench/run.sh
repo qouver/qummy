@@ -20,6 +20,7 @@ WRK_ARGS=${WRK_ARGS:-"-t10 -c100 -d10s --latency"}
 WRK_RUNS=${WRK_RUNS:-3}
 PORT=${PORT:-8080}
 export PORT
+# shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 SHA=$(git -C "$ROOT" rev-parse HEAD)
 OUT=$ROOT/bench/results/$SHA.md
@@ -67,6 +68,7 @@ command -v wrk >/dev/null 2>&1 || die "wrk not found.
   Debian/Ubuntu: apt-get install wrk
 This script does not skip the benchmark when wrk is missing."
 command -v nim >/dev/null 2>&1 || die "nim not found: https://nim-lang.org/install.html"
+command -v curl >/dev/null 2>&1 || die "curl not found: it verifies every server before a run is recorded"
 
 mkdir -p "$BIN" "$ROOT/bench/results"
 : > "$TABLE"
@@ -217,6 +219,17 @@ stop_server() {
   wait_port_closed
 }
 
+# verify_server <label>: curls / once and asserts the 26-byte body, so a
+# server that answers the wrong body never reaches the table.
+verify_server() {
+  label=$1
+  hello=$(curl -sS "http://127.0.0.1:$PORT/") ||
+    die "$label: GET / failed"
+  [ "$hello" = "abcdefghijklmnopqrstuvwxyz" ] ||
+    die "$label: GET / body mismatch, expected the 26-byte alphabet"
+  echo "bench: $label verified (26B /)" >&2
+}
+
 # measure <label> <command...>
 #
 # Starts the server once and drives wrk $WRK_RUNS times against it, so the
@@ -234,6 +247,7 @@ measure() {
     exit 1
   fi
   sleep 1
+  verify_server "$label"
   rss_file=$BIN/rss.txt
   rss_init=$(rss_kb "$SERVER_PID")
   printf '%s\n' "$rss_init" > "$rss_file"
@@ -252,6 +266,12 @@ measure() {
     fi
     srv_cpu_after=$(cpu_seconds "$SERVER_PID")
     raw=$(cat "$BIN/wrk.out")
+    # wrk prints "Non-2xx or 3xx responses: N" only when N > 0; such a run
+    # measured an error page, not the server, so it is never recorded.
+    if printf '%s\n' "$raw" | grep -qiE 'non-2xx( or 3xx)? responses'; then
+      stop_server
+      die "$label: non-2xx responses; refusing to record numbers"
+    fi
     real=$(seconds real "$BIN/time.txt")
     wrk_cpu=$(awk -v u="$(seconds user "$BIN/time.txt")" \
                   -v s="$(seconds sys "$BIN/time.txt")" \
@@ -451,7 +471,9 @@ tree=clean
   echo "Each server is started once and driven $WRK_RUNS times; the table shows the"
   echo "median req/s with its min-max spread, median p50/p99 latency (when"
   echo "\`--latency\` is enabled), and peak server RSS across the runs. Every server"
-  echo "returns the same 26-byte body on \`GET /\`."
+  echo "returns the same 26-byte body on \`GET /\`, verified with curl at each"
+  echo "server start; a run whose wrk output reports non-2xx responses aborts"
+  echo "the suite instead of being recorded."
   echo
   echo "- \`sleep10\`: the server sleeps 10 ms per request, as in the original"
   echo "  benchmark this project inherited. It measures how many requests 100"

@@ -4,9 +4,12 @@
 ## codec behind `Last-Modified`/`If-Modified-Since`. Split out of
 ## `static_files.nim` so both stay under the 600-line module ceiling.
 
-import std/[strutils, times]
+import ./http_parse
+import std/strutils
 
 const
+  # The parser's tables (`parseHttpDate` matches these tokens). The formatter
+  # deliberately has no tables here: it delegates to `http_parse.formatHttpDate`.
   httpDayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
   httpMonthNames = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -99,15 +102,10 @@ proc negotiateEncodings*(
 
 
 proc httpDateOf*(epochSeconds: int64): string {.raises: [], gcsafe.} =
-  ## Formats an RFC 9110 IMF-fixdate `Last-Modified` timestamp.
-  let t = fromUnix(epochSeconds).utc
-  let md = t.monthday.int
-  result = httpDayNames[(ord(t.weekday) + 1) mod 7] & ", " &
-    (if md < 10: "0" else: "") & $md & " " &
-    httpMonthNames[t.month.ord - 1] & " " & $t.year & " " &
-    (if t.hour < 10: "0" else: "") & $t.hour & ":" &
-    (if t.minute < 10: "0" else: "") & $t.minute & ":" &
-    (if t.second < 10: "0" else: "") & $t.second & " GMT"
+  ## Formats an RFC 9110 IMF-fixdate `Last-Modified` timestamp. Delegates to
+  ## `http_parse.formatHttpDate` so the Date header and Last-Modified share
+  ## one formatter, including its always-4-digit zero-padded year.
+  formatHttpDate(epochSeconds)
 
 proc parseTwoDigits(s: string, i: int): int {.inline, raises: [], gcsafe.} =
   if s[i] notin {'0'..'9'} or s[i + 1] notin {'0'..'9'}:
