@@ -879,6 +879,15 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           # event, and the cap keeps one fast peer from monopolising a pass.
           var drainedBytes = 0
           while true:
+            if not dataEntry.upgradedToWebSocket and
+              not dataEntry.requestState.headersParsed and
+              dataEntry.bytesReceived > server.maxHeadersLen:
+              # The parser rejects header bytes past maxHeadersLen on this
+              # same pass, so stop buffering (and growing recvBuf) for a
+              # connection whose bytes can no longer form an acceptable
+              # header block; the selector re-reports any remainder.
+              receivedFrom.add(readyKey.fd.SocketHandle)
+              break
             if dataEntry.recvBuf.len == 0:
               dataEntry.recvBuf = reactor.acquireRecvBuf()
             elif dataEntry.bytesReceived == dataEntry.recvBuf.len:
