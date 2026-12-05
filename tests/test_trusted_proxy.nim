@@ -82,7 +82,7 @@ block unixPeerTrustIsExplicit:
     "unix", headers, trusted, trustUnixPeer = true
   ) == "1.2.3.4"
 
-const port = Port(8149)
+const port = Port(8311)
 
 proc handler(request: Request) =
   case request.uri:

@@ -6,7 +6,7 @@ import qummy, qummy/internal, ./raw_ws
 import std/nativesockets
 
 const
-  port = Port(8145)
+  port = Port(8308)
   masks = [
     [0x00'u8, 0x00'u8, 0x00'u8, 0x00'u8],
     [0x37'u8, 0xFA'u8, 0x21'u8, 0x3D'u8],

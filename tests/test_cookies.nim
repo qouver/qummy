@@ -168,7 +168,7 @@ block deleteCookieExpiresImmediately:
   upperSecure.deleteCookie("__SECURE-token", path = "/app")
   doAssert upperSecure["Set-Cookie"].contains("; Secure")
 
-const port = Port(8143)
+const port = Port(8306)
 
 proc handler(request: Request) =
   case request.uri:

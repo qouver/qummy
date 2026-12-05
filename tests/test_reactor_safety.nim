@@ -7,8 +7,8 @@ import qummy {.all.}, qummy/[reactor, server_types], ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, strutils]
 
 const
-  inlinePort = Port(8171)
-  abortPort = Port(8172)
+  inlinePort = Port(8315)
+  abortPort = Port(8316)
 
 # 1. Direct unit test: `afterSend` on an empty outgoingBuffers returns false (no IndexDefect).
 block:

@@ -4,7 +4,7 @@
 ##
 ## Usage:
 ##   autobahn_echo [port] [bind_address]
-## Defaults: port=9001, bind_address="0.0.0.0"
+## Defaults: port=8300, bind_address="0.0.0.0"
 
 import qummy, std/[os, strutils]
 
@@ -33,7 +33,7 @@ proc websocketHandler(
 
 when isMainModule:
   let
-    port = if paramCount() >= 1: parseInt(paramStr(1)) else: 9001
+    port = if paramCount() >= 1: parseInt(paramStr(1)) else: 8300
     bindAddress = if paramCount() >= 2: paramStr(2) else: "0.0.0.0"
     cfg = serverConfig(
       maxMessageLen = 16 * 1024 * 1024,

@@ -45,7 +45,7 @@ block:
   echo "  RequestLocals narrow API: ok"
 
 const
-  workerPort = Port(8161)
+  workerPort = Port(8312)
   inlinePort = Port(8162)
 
 var

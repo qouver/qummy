@@ -56,7 +56,7 @@ var requesterThread: Thread[void]
 proc requesterProc() =
   server.waitUntilReady()
 
-  let ws = newWebSocket("ws://127.0.0.1:8081")
+  let ws = newWebSocket("ws://127.0.0.1:8304")
   doAssert ws.receiveMessage() ==
     some(whisky.Message(kind: whisky.TextMessage, data: "First"))
   doAssert ws.receiveMessage() ==
@@ -75,5 +75,5 @@ proc requesterProc() =
 createThread(requesterThread, requesterProc)
 
 # Start the server
-server.serve(Port(8081))
+server.serve(Port(8304))
 joinThread(requesterThread)

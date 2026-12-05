@@ -244,7 +244,7 @@ server.serve(port)
 joinThread(clientThread)
 
 # Additional CORS & recovery edge-case regression tests (P1-13, P2-10).
-const corsEdgePort = Port(8171)
+const corsEdgePort = Port(8314)
 
 proc buildCorsEdgeRouter(): Router =
   var router: Router
