@@ -613,7 +613,7 @@ Note: `0.7.0` was never tagged; all `0.7.0` work shipped directly in `0.7.1`.
 
 ### Verified & Benchmarked
 
-- Passed Autobahn|Testsuite RFC 6455 conformance (`1.*`–`10.*`, 301 cases:
+- Passed Autobahn|Testsuite RFC 6455 conformance (`1.*` to `10.*`, 301 cases:
   286 `OK`, 12 `NON-STRICT` with `behaviorClose=OK`, 3 `INFORMATIONAL`,
   0 `FAILED`).
 - Recorded fresh macOS benchmark results in
@@ -867,7 +867,7 @@ Note: `0.7.0` was never tagged; all `0.7.0` work shipped directly in `0.7.1`.
 - A WebSocket frame's 64-bit payload length is read as all 8 bytes. Before
   this only the low 32 bits were read, so a frame declaring 2^32 + 5 was
   served as a 5-byte frame and the rest of the declared payload was parsed as
-  frames of its own — the shape behind CVE-2026-27889 (NATS) and
+  frames of its own, the shape behind CVE-2026-27889 (NATS) and
   CVE-2026-43678 (swift-nio). A length with bit 63 set, or one past
   `maxMessageLen`, now closes the connection before the receive buffer is
   grown or the payload is unmasked, and no event reaches the handler.

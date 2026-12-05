@@ -95,7 +95,7 @@ worth stating plainly:
 - Client IP attribution trusts only `X-Forwarded-For`, and only from peers
   listed in `trustedProxies` (walked right to left against spoofed
   prepends). The RFC 7239 `Forwarded` header and the PROXY protocol are
-  not implemented — an L4 passthrough topology has no client-IP recovery
+  not implemented: an L4 passthrough topology has no client-IP recovery
   at all. Without `trustedProxies`, every client collapses into the
   proxy's address and the per-IP rate limit and connection cap become one
   global bucket. The config lives in
@@ -103,8 +103,8 @@ worth stating plainly:
 - Malformed requests the parser can identify as HTTP get a `400`; capacity
   rejections get a `503` with `Retry-After`; handler failures get a `500`;
   requests too malformed to identify (or over `maxHeadersLen`) are closed
-  silently with no response. The silent half is intentional hardening — no
-  oracle for probers — and is logged at Debug level only; the full table
+  silently with no response. The silent half is intentional hardening (no
+  oracle for probers) and is logged at Debug level only; the full table
   is in the runbook section linked above.
 
 ## For maintainers

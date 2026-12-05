@@ -51,7 +51,7 @@ All true before the tag exists:
 
 - After the 0.12.0 push, the release orchestrator flips `api-surface` to a
   required check on `main` via `gh api` and verifies with a read-back of
-  `.required_status_checks.checks[].context` — branch protection is invisible
+  `.required_status_checks.checks[].context`. Branch protection is invisible
   to CI, so the read-back is the only evidence the flip happened. Until it
   shows `api-surface`, the workflow is required-ready, not required, and its
   header in `.github/workflows/api-surface.yml` says so.

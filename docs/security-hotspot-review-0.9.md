@@ -1,4 +1,4 @@
-# Security Hotspot Review — `0.9.x`
+# Security Hotspot Review: `0.9.x`
 
 Security review across five untrusted-input categories. A "hotspot" here is a
 place where the code handles something the caller does not control; the
