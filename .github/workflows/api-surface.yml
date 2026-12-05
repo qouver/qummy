@@ -77,6 +77,28 @@ jobs:
         # One direction only: a header ID must resolve to a row in
         # docs/REQUIREMENTS.md; ID-less regression tests stay intentional.
         run: python3 tests/requirements_lint.py
+      - name: Lint the test port registry
+        # Fixed ports in tests/*.nim must be unique across files and inside
+        # 8000-8999; a collision hangs suites running in two worktrees.
+        run: python3 tests/port_lint.py
+      - name: Lint the docs voice
+        # Tracked prose docs: no em/en dashes outside code, no marketing
+        # filler. docs/internal is untracked scratch and stays out of scope.
+        run: python3 tests/docs_lint.py
+      - name: Lint the lock order
+        # responseQueueLock -> sendQueueLock, never the reverse; the one
+        # sanctioned nesting is enqueueStreamBuffer. Site counts are pinned:
+        # a new acquisition site forces a human re-audit.
+        run: python3 tests/lock_order_lint.py
+      - name: Lint the PR commits (conventional + sign-off)
+        # ci.yml lints the PR TITLE (the future squash subject); this lints
+        # the commits themselves, so a branch of fixups cannot hide behind a
+        # clean title. SHAs arrive as env vars, never in the shell body.
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash tests/commit_lint.sh "$BASE_SHA..$HEAD_SHA"
 
   coverage:
     name: coverage gate (gated src modules)
