@@ -137,9 +137,8 @@ proc parseHeaderField(
   status: var ParseResult
 ): bool {.inline, raises: [], gcsafe.} =
   let server = reactor.server
-  var
-    lineStart = rawStart
-    lineLen = rawLen
+  let lineStart = rawStart
+  var lineLen = rawLen
   if lineLen > 0 and dataEntry.recvBuf[lineStart] in whitespace:
     # RFC 9112 5.2: obs-fold is obsolete, and a server must either reject
     # the message or replace the fold with SP. A parser that trims instead
@@ -148,9 +147,6 @@ proc parseHeaderField(
     discard reactor.rejectHttp(clientSocket, dataEntry, 400)
     status = prRejected
     return false
-  while lineLen > 0 and dataEntry.recvBuf[lineStart] in whitespace:
-    inc lineStart
-    dec lineLen
   while lineLen > 0 and dataEntry.recvBuf[lineStart + lineLen - 1] in whitespace:
     dec lineLen
 
