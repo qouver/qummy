@@ -1,7 +1,6 @@
-## Response and Server-Sent Events helpers. Each one is a thin wrapper over
-## `respond`/`startStream`: no state, no new deps, and the SSE framing follows
-## the EventSource algorithm in the HTML standard (one `data:` line per line of
-## the payload).
+## Response, Server-Sent Events, request-parameter, bearer-token, and
+## RFC 9457 problem-detail helpers. SSE framing follows the HTML EventSource
+## algorithm (one `data:` line per payload line).
 
 import ./common, ./log_escape, ./server_types, ./stream_registry, ./response_io,
   std/strutils, webby/[httpheaders, queryparams]
@@ -32,9 +31,7 @@ proc respondJson*(
   jsonBody: sink string,
   headers: sink HttpHeaders = emptyHttpHeaders()
 ) {.raises: [], gcsafe.} =
-  ## Responds with `application/json; charset=utf-8`. The body is sent as
-  ## given: encoding is the caller's job, and this module adds no dependency
-  ## for it.
+  ## Responds with `application/json; charset=utf-8` using `jsonBody` as given.
   headers["Content-Type"] = "application/json; charset=utf-8"
   request.respond(statusCode, headers, jsonBody)
 
@@ -281,7 +278,7 @@ proc respondNoContent*(
   request: Request,
   headers: sink HttpHeaders = emptyHttpHeaders()
 ) {.raises: [], gcsafe.} =
-  ## Responds `204 No Content`: success with deliberately no body.
+  ## Responds with `204 No Content` and no body.
   request.respond(204, headers)
 
 proc respondProblem*(
