@@ -3,7 +3,7 @@ when not defined(qummyNoWorkers):
 
 include qummy
 import qummy/[http_parse, http_conn, ws_conn]
-import std/[random, tables]
+import std/[deques, random, tables]
 from std/strutils import toLowerAscii
 
 randomize()

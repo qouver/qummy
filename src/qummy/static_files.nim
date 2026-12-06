@@ -329,8 +329,8 @@ when defined(posix) and not defined(nimdoc):
     headers: sink HttpHeaders = emptyHttpHeaders()
   ) {.raises: [], gcsafe.} =
     # PERF-3: out of descriptors is the server's condition, not a 404.
-    if request.server.overloadRetryAfter > 0:
-      headers["Retry-After"] = $request.server.overloadRetryAfter
+    if request.server.config.overloadRetryAfter > 0:
+      headers["Retry-After"] = $request.server.config.overloadRetryAfter
     request.respond(503, headers)
 
   proc serveOpenedFile(

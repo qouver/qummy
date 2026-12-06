@@ -36,8 +36,6 @@ block:
   # r1.locksInitialized stays false (simulating failure before initLock).
   server.reactors[1] = r1
 
-  initLock(server.taskQueueLock)
-  initCond(server.taskQueueCond)
   initLock(server.websocketQueuesLock)
   initLock(server.requestPoolLock)
   server.locksInitialized = true

@@ -127,8 +127,8 @@ proc send*(
       let
         queued = reactor.queuedBytes.getOrDefault(websocket)
         frameLen = encodedFrame.buffer1.len + encodedFrame.buffer2.len
-      if websocket.server.maxQueuedBytes > 0 and
-        queued + frameLen > websocket.server.maxQueuedBytes:
+      if websocket.server.config.maxQueuedBytes > 0 and
+        queued + frameLen > websocket.server.config.maxQueuedBytes:
         refused = true
         reactor.closingWebSockets.incl(websocket)
         var close = closeFrame(
@@ -155,7 +155,7 @@ proc send*(
     if shouldLogRateLimited(websocket.server.lastRejectedLogAt, now):
       websocket.server.log(
         DebugLevel,
-        "Closed WebSocket, send queue past maxQueuedBytes ", $websocket.server.maxQueuedBytes,
+        "Closed WebSocket, send queue past maxQueuedBytes ", $websocket.server.config.maxQueuedBytes,
         " (", $count, " slow consumers closed so far)"
       )
 
@@ -421,9 +421,9 @@ proc respondFileFd*(
   encodedResponse.fileFd = fileFd
   encodedResponse.fileOffset = fileOffset
   encodedResponse.fileRemaining = fileLength
-  if fileLength > 0 and request.server.fileTransferTimeout > 0:
+  if fileLength > 0 and request.server.config.fileTransferTimeout > 0:
     encodedResponse.fileDeadlineAt =
-      getMonoTime().ticks + int64(request.server.fileTransferTimeout * 1e9)
+      getMonoTime().ticks + int64(request.server.config.fileTransferTimeout * 1e9)
 
   request.responseStatus = statusCode
   request.responseState = rsResponded
@@ -739,9 +739,9 @@ proc rejectHttp*(
   # RFC 9110 6.6.1: the response carries Date too, so a rejected request is
   # answered by a cacheable-looking message rather than a bare line.
   headers["Date"] = httpDate()
-  if statusCode == 503 and reactor.server.overloadRetryAfter > 0:
+  if statusCode == 503 and reactor.server.config.overloadRetryAfter > 0:
     # OPS-2: every 503 in the overload table says how long to wait.
-    headers["Retry-After"] = $reactor.server.overloadRetryAfter
+    headers["Retry-After"] = $reactor.server.config.overloadRetryAfter
 
   var encodedResponse = OutgoingBuffer()
   encodedResponse.clientSocket = clientSocket

@@ -106,13 +106,13 @@ proc closeReadClosedOrParse*(
       dataEntry.upgradedToWebSocket or dataEntry.httpRejected:
       dataEntry.markClose(crRecvEof)
       return true
-    if server.inlineHandler and parsed >= maxRequestsPerRecvEvent:
+    if server.config.inlineHandler and parsed >= maxRequestsPerRecvEvent:
       reactor.schedulePipelinedParse(clientSocket, dataEntry)
       return false
     var parsedRequest: Request
     case reactor.parseRequests(clientSocket, dataEntry, parsedRequest)
     of prDispatched:
-      if server.inlineHandler:
+      if server.config.inlineHandler:
         inc parsed
         if reactor.executeInlineRequest(clientSocket, dataEntry, parsedRequest):
           return true
@@ -420,8 +420,8 @@ proc sweepTimeouts*(
         needClosing.incl(clientSocket)
         continue
       if dataEntry.closeFrameQueuedAt == 0 and dataEntry.closeFrameSentAt == 0 and
-        server.websocketIdleTimeout > 0 and
-        float64(now - dataEntry.lastActivityAt) / 1e9 > server.websocketIdleTimeout:
+        server.config.websocketIdleTimeout > 0 and
+        float64(now - dataEntry.lastActivityAt) / 1e9 > server.config.websocketIdleTimeout:
         server.log(DebugLevel, "Closed WebSocket, idle deadline")
         dataEntry.markClose(crWebSocketIdleTimeout)
         needClosing.incl(clientSocket)
@@ -438,8 +438,8 @@ proc sweepTimeouts*(
         dataEntry.markClose(crFileTransferTimeout)
         needClosing.incl(clientSocket)
         continue
-      if server.writeTimeout > 0 and
-        float64(now - dataEntry.lastWriteAt) / 1e9 > server.writeTimeout:
+      if server.config.writeTimeout > 0 and
+        float64(now - dataEntry.lastWriteAt) / 1e9 > server.config.writeTimeout:
         server.log(DebugLevel, "Dropped connection, write deadline")
         dataEntry.markClose(crWriteTimeout)
         needClosing.incl(clientSocket)
@@ -453,11 +453,11 @@ proc sweepTimeouts*(
       continue
     let (timeout, deadlineName, since) =
       if dataEntry.requestState.headersParsed:
-        (server.bodyTimeout, "body", dataEntry.phaseStartedAt)
+        (server.config.bodyTimeout, "body", dataEntry.phaseStartedAt)
       elif dataEntry.bytesReceived > 0:
-        (server.headerTimeout, "header", dataEntry.phaseStartedAt)
+        (server.config.headerTimeout, "header", dataEntry.phaseStartedAt)
       else:
-        (server.idleTimeout, "idle", dataEntry.lastActivityAt)
+        (server.config.idleTimeout, "idle", dataEntry.lastActivityAt)
     let startAt = if since > 0: since else: dataEntry.lastActivityAt
     if timeout > 0 and
       float64(now - startAt) / 1e9 > timeout:
@@ -491,7 +491,7 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
   server.drainingFlag.store(true, moRelease)
   reactor.draining = true
   reactor.drainDeadlineAt =
-    float64(reactor.loopNow()) / 1e9 + server.shutdownDrainTimeout
+    float64(reactor.loopNow()) / 1e9 + server.config.shutdownDrainTimeout
   # Snapshot pre-drain close reasons before idle connections close as
   # `crDraining`; `destroy()` aggregates all reactors once they exit.
   reactor.preDrainCloseReasons = reactor.closeReasons
@@ -627,7 +627,7 @@ proc acceptPending(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
       if shouldLogRateLimited(server.lastRejectedLogAt, passNow):
         server.log(
           DebugLevel, "Answered 503, at maxConnections ",
-          $server.maxConnections, " (", $count,
+          $server.config.maxConnections, " (", $count,
           " connections rejected so far)"
         )
       let dataEntry =
@@ -644,7 +644,7 @@ proc acceptPending(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
       if shouldLogRateLimited(server.lastRejectedLogAt, passNow):
         server.log(
           DebugLevel, "Answered 503, at maxConnectionsPerPeer ",
-          $server.maxConnectionsPerPeer, " (", $count,
+          $server.config.maxConnectionsPerPeer, " (", $count,
           " per-peer connections rejected so far)"
         )
       let dataEntry =
@@ -654,18 +654,18 @@ proc acceptPending(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
         discard reactor.rejectHttp(clientSocket, dataEntry, 503)
       continue
 
-    if server.tcpNoDelay and not server.unixListener:
+    if server.config.tcpNoDelay and not server.unixListener:
       server.setNoDelay(clientSocket)
 
     let useLocalAccept =
       when defined(linux) and not defined(nimdoc):
-        not server.unixListener or server.ioThreads == 1
+        not server.unixListener or server.config.ioThreads == 1
       else:
-        server.ioThreads == 1
+        server.config.ioThreads == 1
     let targetIdx =
       if useLocalAccept: 0
       else:
-        let idx = reactor.rrNextReactor mod server.ioThreads
+        let idx = reactor.rrNextReactor mod server.config.ioThreads
         inc reactor.rrNextReactor
         idx
     if targetIdx == 0:
@@ -701,9 +701,9 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
         # A pipelined request waits with bytes already buffered: no new
         # event to wait for, so make this pass.
         0
-      elif server.idleTimeout > 0 or server.headerTimeout > 0 or
-        server.bodyTimeout > 0 or server.writeTimeout > 0 or
-        server.fileTransferTimeout > 0 or server.websocketIdleTimeout > 0 or
+      elif server.config.idleTimeout > 0 or server.config.headerTimeout > 0 or
+        server.config.bodyTimeout > 0 or server.config.writeTimeout > 0 or
+        server.config.fileTransferTimeout > 0 or server.config.websocketIdleTimeout > 0 or
         reactor.closeDancesPending > 0 or
         reactor.goneEventQueuesPending > 0 or reactor.draining or
         server.awaitingDispatchPending.load(moRelaxed) > 0:
@@ -867,7 +867,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           reactor.forgetQueuedBytes(encodedFrame)
 
     if shutdownTriggered:
-      if server.shutdownDrainTimeout <= 0 or server.reactorFailed.load(moAcquire):
+      if server.config.shutdownDrainTimeout <= 0 or server.reactorFailed.load(moAcquire):
         # No drain or peer reactor failed: stop immediately; serve() joins/destroys.
         return
       if not reactor.draining:
@@ -907,7 +907,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           while true:
             if not dataEntry.upgradedToWebSocket and
               not dataEntry.requestState.headersParsed and
-              dataEntry.bytesReceived > server.maxHeadersLen:
+              dataEntry.bytesReceived > server.config.maxHeadersLen:
               # The parser rejects header bytes past maxHeadersLen this pass.
               receivedFrom.add(readyKey.fd.SocketHandle)
               break

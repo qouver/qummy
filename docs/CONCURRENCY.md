@@ -24,7 +24,6 @@ All other locks are leaf locks and must never acquire another lock while held:
 - `server.requestPoolLock`
 - `server.websocketQueuesLock`
 - `server.peerLimiter` shard locks
-- `server.taskQueueLock` (retained for legacy surface only)
 
 Work stealing never holds two lane locks: a worker releases its own `lane.lock`
 before probing foreign lanes with `tryAcquire(victim.lock)`.

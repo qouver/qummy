@@ -406,12 +406,12 @@ proc reserveQueuedTask*(server: Server): bool {.inline, raises: [].} =
   ## Atomically reserves one slot against `maxQueuedTasks` across all lanes,
   ## keeping the 503 bound exact now that no single lock covers every queue.
   ## The reservation is released by the worker's `fetchSub` when it pops.
-  if server.maxQueuedTasks <= 0:
+  if server.config.maxQueuedTasks <= 0:
     discard server.queuedTasks.fetchAdd(1, moRelaxed)
     return true
   var cur = server.queuedTasks.load(moRelaxed)
   while true:
-    if cur >= server.maxQueuedTasks:
+    if cur >= server.config.maxQueuedTasks:
       return false
     if server.queuedTasks.compareExchange(
       cur, cur + 1, moAcquireRelease, moRelaxed
@@ -478,9 +478,9 @@ proc postWebSocketUpdate*(
       return
 
     let bytes = update.countedBytes
-    if bytes > 0 and websocket.server.maxQueuedEventBytes > 0 and
+    if bytes > 0 and websocket.server.config.maxQueuedEventBytes > 0 and
       websocket.server.queuedEventBytes.getOrDefault(websocket) + bytes >
-        websocket.server.maxQueuedEventBytes:
+        websocket.server.config.maxQueuedEventBytes:
       # This connection does not get a worker, so its events are not going to
       # leave the queue by themselves, and the peer keeps sending. Holding all
       # of it is what grew the server to 160 MB and kept it there. The events
@@ -510,7 +510,7 @@ proc postWebSocketUpdate*(
     websocket.server.countDroppedEventBytes(
       overCapDroppedBytes,
       "inbound events past maxQueuedEventBytes " &
-        $websocket.server.maxQueuedEventBytes
+        $websocket.server.config.maxQueuedEventBytes
     )
     # Counted like the send-queue close: the connection is dropped because its
     # peer kept sending into a queue no worker can drain. The byte total above
@@ -540,7 +540,7 @@ proc postWebSocketUpdate*(
     withLock websocket.server.websocketQueuesLock:
       if websocket in websocket.server.websocketsAwaitingDispatch or
         websocket.server.websocketsAwaitingDispatch.len <
-          websocket.server.maxAwaitingDispatch:
+          websocket.server.config.maxAwaitingDispatch:
         retained = true
         if websocket notin websocket.server.websocketsAwaitingDispatch:
           # Monotonic seconds, matching the retry-deadline check in
@@ -612,7 +612,7 @@ proc forgetAwaitingDispatch*(server: Server, websocket: WebSocket) {.raises: [].
 
 proc acquireRequest*(reactor: Reactor): Request {.inline, raises: [], gcsafe.} =
   let server = reactor.server
-  if reactor.ioRequestPool.len == 0 and not server.inlineHandler:
+  if reactor.ioRequestPool.len == 0 and not server.config.inlineHandler:
     withLock server.requestPoolLock:
       let take = min(server.requestPoolLen, 64)
       for _ in 0 ..< take:
@@ -668,7 +668,7 @@ proc rejectTaskRequest*(
     clientSocket,
     dataEntry,
     server.rejectedTasks,
-    "task queue full (maxQueuedTasks " & $server.maxQueuedTasks & ")"
+    "task queue full (maxQueuedTasks " & $server.config.maxQueuedTasks & ")"
   )
   {.gcsafe.}:
     # `=destroy` on a `ptr` object whose fields came from the select loop's own
@@ -707,10 +707,10 @@ proc flushPendingTasks*(
   let server = reactor.server
   let lane = addr server.lanes[reactor.id.int mod server.lanes.len]
   var admitted = pendingTasks.len
-  if server.maxQueuedTasks > 0:
+  if server.config.maxQueuedTasks > 0:
     var cur = server.queuedTasks.load(moRelaxed)
     while true:
-      admitted = min(server.maxQueuedTasks - cur, pendingTasks.len)
+      admitted = min(server.config.maxQueuedTasks - cur, pendingTasks.len)
       if admitted <= 0:
         admitted = 0
         break

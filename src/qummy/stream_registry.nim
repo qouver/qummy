@@ -173,14 +173,14 @@ proc dispatchStream*(
       if inline and stream.inlineStaleOrClosed():
         reactor.unregisterLocked(key)
         return false
-      if not stream.isHead and stream.server.maxQueuedBytes > 0:
+      if not stream.isHead and stream.server.config.maxQueuedBytes > 0:
         # Chunk bytes count against `maxQueuedBytes` like WS frames (released
         # in afterSend). Lock order: responseQueueLock then sendQueueLock.
         let frameLen = encoded.buffer1.len + encoded.buffer2.len
         withLock reactor.sendQueueLock:
           let wsKey = reactor.wsHandle(stream.clientSocket, stream.clientId)
           let queued = reactor.queuedBytes.getOrDefault(wsKey)
-          if queued + frameLen > stream.server.maxQueuedBytes:
+          if queued + frameLen > stream.server.config.maxQueuedBytes:
             refused = true
           else:
             encoded.countedBytes = frameLen
@@ -212,7 +212,7 @@ proc dispatchStream*(
     if shouldLogRateLimited(stream.server.lastRejectedLogAt, getMonoTime().ticks):
       stream.server.log(
         DebugLevel, "Closed HTTP stream, queued bytes past maxQueuedBytes ",
-        $stream.server.maxQueuedBytes, " (", $count, " slow consumers closed)"
+        $stream.server.config.maxQueuedBytes, " (", $count, " slow consumers closed)"
       )
   if not inline:
     if shouldTrigger:

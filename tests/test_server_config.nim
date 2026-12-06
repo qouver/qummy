@@ -90,13 +90,19 @@ block:
   cfg.validate()
   echo "  serverConfig() overrides + 0-disabled timeouts/bounds: ok"
 
-# 4. workerThreads = 0 is valid when inlineHandler = true.
+# 4. workerThreads = 0 is valid when inlineHandler = true, and ServerObj nests config.
 block:
-  let cfg = serverConfig(workerThreads = 0, inlineHandler = true)
+  let cfg = serverConfig(
+    workerThreads = 0,
+    inlineHandler = true,
+    maxHeadersLen = 16 * 1024,
+    overloadRetryAfter = 3
+  )
   cfg.validate()
   let s = newServer(noopHandler, config = cfg)
+  doAssert s.config == cfg
   s.close()
-  echo "  workerThreads=0 with inlineHandler=true: ok"
+  echo "  workerThreads=0 with inlineHandler=true + server.config nesting: ok"
 
 # 5. Non-ambiguous newServer call shapes.
 block:

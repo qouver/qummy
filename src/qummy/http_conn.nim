@@ -60,10 +60,10 @@ proc parseRequests*(
   if not dataEntry.requestState.headersParsed:
     let headersEnd = findHeaderEnd(
       dataEntry.recvBuf,
-      min(dataEntry.bytesReceived, server.maxHeadersLen) - 1 # Inclusive
+      min(dataEntry.bytesReceived, server.config.maxHeadersLen) - 1 # Inclusive
     )
     if headersEnd < 0:
-      if dataEntry.bytesReceived > server.maxHeadersLen:
+      if dataEntry.bytesReceived > server.config.maxHeadersLen:
         server.log(DebugLevel, "Dropped connection, headers too long")
         return prClose
       return prWaitForData
@@ -348,7 +348,7 @@ proc parseRequests*(
       discard reactor.rejectHttp(clientSocket, dataEntry, 417)
       return prRejected
 
-    if dataEntry.requestState.contentLength > server.maxBodyLen:
+    if dataEntry.requestState.contentLength > server.config.maxBodyLen:
       server.log(DebugLevel, "Rejected connection, body too long")
       discard reactor.rejectHttp(clientSocket, dataEntry, 413)
       return prRejected
@@ -401,7 +401,7 @@ proc parseRequests*(
         # The cumulative trailer section is bounded by `maxHeadersLen` so a
         # peer cannot stream trailer lines indefinitely on one request.
         let remainingBudget =
-          server.maxHeadersLen - dataEntry.requestState.trailerBytes
+          server.config.maxHeadersLen - dataEntry.requestState.trailerBytes
         if remainingBudget < 2:
           server.log(DebugLevel, "Dropped connection, trailer too long")
           return prClose
@@ -461,10 +461,10 @@ proc parseRequests*(
       let chunkLenEnd = findCrLf(
         dataEntry.recvBuf,
         0,
-        min(dataEntry.bytesReceived - 1, server.maxHeadersLen)
+        min(dataEntry.bytesReceived - 1, server.config.maxHeadersLen)
       )
       if chunkLenEnd < 0:
-        if dataEntry.bytesReceived > server.maxHeadersLen:
+        if dataEntry.bytesReceived > server.config.maxHeadersLen:
           server.log(DebugLevel, "Dropped connection, chunk size line too long")
           return prClose
         return prWaitForData
@@ -502,8 +502,8 @@ proc parseRequests*(
         # strictParseHex raises ValueError only; see the Content-Length case.
         return prClose
 
-      if dataEntry.requestState.contentLength > server.maxBodyLen or
-        chunkLen > server.maxBodyLen - dataEntry.requestState.contentLength:
+      if dataEntry.requestState.contentLength > server.config.maxBodyLen or
+        chunkLen > server.config.maxBodyLen - dataEntry.requestState.contentLength:
         server.log(DebugLevel, "Rejected connection, body too long")
         discard reactor.rejectHttp(clientSocket, dataEntry, 413)
         return prRejected
@@ -556,7 +556,7 @@ proc parseRequests*(
         )
       dataEntry.bytesReceived = bytesRemaining
   else:
-    if dataEntry.requestState.contentLength > server.maxBodyLen:
+    if dataEntry.requestState.contentLength > server.config.maxBodyLen:
       server.log(DebugLevel, "Rejected connection, body too long")
       discard reactor.rejectHttp(clientSocket, dataEntry, 413)
       return prRejected
@@ -619,7 +619,7 @@ proc afterRecvHttp*(
     dataEntry.markClose(crParserClose)
     true
   of prDispatched:
-    if reactor.server.inlineHandler:
+    if reactor.server.config.inlineHandler:
       return reactor.executeInlineRequest(clientSocket, dataEntry, parsedRequest)
     pendingTasks.add(PendingRequest(
       clientSocket: clientSocket,
@@ -642,7 +642,7 @@ proc afterRecvHttp*(
     dataEntry.markClose(crParserClose)
     true
   of prDispatched:
-    if reactor.server.inlineHandler:
+    if reactor.server.config.inlineHandler:
       return reactor.executeInlineRequest(clientSocket, dataEntry, parsedRequest)
     reactor.dispatch(clientSocket, dataEntry, parsedRequest)
     false

@@ -159,6 +159,37 @@ about:
 nimble install qummy@0.10.0
 ```
 
+## 0.12.x to 0.13.0
+
+### `ServerObj` nests `config: ServerConfig` and drops dead fields
+
+`newServer(...)`, `defaultServerConfig()`, and `serverConfig(...)` call sites
+are unchanged. Code that read configuration fields directly off a `Server`
+handle now reads them through `server.config`:
+
+```nim
+# Before (0.12.x):
+let limit = server.maxBodyLen
+let threads = server.ioThreads
+
+# After (0.13.0):
+let limit = server.config.maxBodyLen
+let threads = server.config.ioThreads
+```
+
+The 21 duplicated fields moved under `server.config` are: `ioThreads`,
+`inlineHandler`, `tcpNoDelay`, `maxHeadersLen`, `maxBodyLen`, `maxMessageLen`,
+`maxConnections`, `maxQueuedTasks`, `maxQueuedBytes`, `maxQueuedEventBytes`,
+`maxAwaitingDispatch`, `headerTimeout`, `bodyTimeout`, `idleTimeout`,
+`writeTimeout`, `websocketIdleTimeout`, `shutdownDrainTimeout`,
+`fileTransferTimeout`, `trustedProxies`, `maxConnectionsPerPeer`, and
+`overloadRetryAfter`.
+
+Five unused legacy fields were removed from `ServerObj`: `taskQueue`,
+`taskQueueLock`, `taskQueueCond`, `waitingWorkers`, and `destroyCalled`. Live
+worker-lane queues and counters live on `WorkerLaneObj` (`server.lanes`), and
+parsed proxy rules remain on `server.trustedCidrs` and `server.trustUnixPeer`.
+
 ---
 
 ## One release at a time
@@ -203,9 +234,9 @@ warns at every call site. A deprecation is announced in the changelog one
 minor release before the symbol is removed, and the removal itself carries a
 migration note here.
 
-`ServerObj` stays public under this policy (the decision is recorded in
-`src/qummy/server_types.nim`): its exported fields are public surface, so
-renaming one is a breaking change like any other.
+`ServerObj` fields are governed by this policy: renaming or removing an
+exported field is a breaking change that ships in a minor release with a
+migration note.
 
 This policy governs API shape. The support window is the adjacent promise in
 [SECURITY.md](SECURITY.md): only the latest minor release gets security fixes.

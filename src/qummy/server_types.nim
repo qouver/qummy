@@ -381,29 +381,11 @@ type
 
   WorkerLane* = ptr WorkerLaneObj
 
-  # Decision (2026-12-02, API-04): ServerObj stays public. The zero-breaking
-  # constraint forbids hiding the 83 exported fields in a patch or minor, and
-  # consumers already compile against them. Revisit at 1.0 with a deprecation
-  # window per the compatibility policy in MIGRATING.md.
   ServerObj* = object
+    config*: ServerConfig
     handler*: RequestHandler
     websocketHandler*: WebSocketHandler
     logHandler*: LogHandler
-    maxHeadersLen*, maxBodyLen*, maxMessageLen*: int
-    maxConnections*, maxQueuedTasks*, maxQueuedBytes*: int
-    tcpNoDelay*: bool
-    inlineHandler*: bool
-    ioThreads*: int
-    headerTimeout*, bodyTimeout*, idleTimeout*, writeTimeout*: float64 # Seconds
-    websocketIdleTimeout*: float64 # Seconds
-    shutdownDrainTimeout*: float64 # Seconds
-    fileTransferTimeout*: float64 # Seconds, total deadline for one file body
-    trustedProxies*: seq[string]
-      ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
-    maxConnectionsPerPeer*: int
-      ## Cap on simultaneous connections from one transport peer (0 = no cap).
-    overloadRetryAfter*: int
-      ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).
     closeReasonsPrinted*: bool
     unixSocketPath*: string # Empty unless `serveUnix` bound this server
     unixSocketDev*: uint64
@@ -431,14 +413,6 @@ type
     drainingFlag*: Atomic[bool]
       ## Set by `close()` before the drain wait begins; read lock-free by
       ## `isDraining()` and the readiness probe.
-    destroyCalled*: bool
-    taskQueueLock*: Lock
-    taskQueueCond*: Cond
-    taskQueue*: Deque[WorkerTask]
-      ## Retained for the public surface and partial-init teardown; live
-      ## queues are the per-reactor `lanes` below.
-    waitingWorkers*: int
-      ## Retained for the public surface; the live count is per lane.
     lanes*: seq[WorkerLaneObj]
       ## Per-reactor worker lanes, set once in `newServer` and never resized,
       ## so `addr lanes[i]` is stable for the life of the server.
@@ -480,8 +454,6 @@ type
     websocketsDropped*, eventBytesDropped*: Atomic[int]
     lastRejectedLogAt*, lastAcceptFailureLogAt*: Atomic[int64] # Monotonic ticks
     logHandlerFailed*: Atomic[bool]
-    maxAwaitingDispatch*: int
-    maxQueuedEventBytes*: int
     lastDroppedLogAt*, lastEventDropLogAt*: Atomic[int64] # Monotonic ticks
     retainedEventBytes*: Atomic[int] # Lock-free: `metrics()` reads it without a lock
 
@@ -700,12 +672,12 @@ proc wsHandle*(
 
 proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsafe.} =
   ## Atomically reserves one slot against `maxConnections` across all reactors.
-  if server.maxConnections <= 0:
+  if server.config.maxConnections <= 0:
     discard server.activeConnections.fetchAdd(1, moRelaxed)
     return true
   var cur = server.activeConnections.load(moRelaxed)
   while true:
-    if cur >= server.maxConnections:
+    if cur >= server.config.maxConnections:
       return false
     if server.activeConnections.compareExchange(
       cur, cur + 1, moAcquireRelease, moRelaxed
@@ -776,7 +748,7 @@ proc readableEvents*(
 ): set[Event] {.inline, gcsafe.} =
   if reactor.draining or dataEntry.readClosed or dataEntry.wsClosingRead or
     (not dataEntry.upgradedToWebSocket and dataEntry.requestCounter > 0 and
-      dataEntry.bytesReceived >= reactor.server.maxHeadersLen):
+      dataEntry.bytesReceived >= reactor.server.config.maxHeadersLen):
     {}
   else:
     {Read}

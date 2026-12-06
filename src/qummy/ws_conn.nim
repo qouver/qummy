@@ -122,7 +122,7 @@ proc afterRecvWebSocket*(
         server.log(DebugLevel, "Dropped WebSocket, non-minimal 64-bit length")
         return true
       if (l and 0x8000_0000_0000_0000'u64) != 0 or
-        l > server.maxMessageLen.uint64:
+        l > server.config.maxMessageLen.uint64:
         server.log(DebugLevel, "Dropped WebSocket, message too long")
         return true
       payloadLen = l.int
@@ -136,8 +136,8 @@ proc afterRecvWebSocket*(
       return true
 
     if not isControlFrame and
-      (dataEntry.frameState.frameLen > server.maxMessageLen or
-        payloadLen > server.maxMessageLen - dataEntry.frameState.frameLen):
+      (dataEntry.frameState.frameLen > server.config.maxMessageLen or
+        payloadLen > server.config.maxMessageLen - dataEntry.frameState.frameLen):
       server.log(DebugLevel, "Dropped WebSocket, message too long")
       return true
 

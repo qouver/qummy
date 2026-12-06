@@ -8,7 +8,7 @@ when not compileOption("threads"):
 import qummy/common, qummy/health, qummy/internal, qummy/ip_limits,
     qummy/listener, qummy/metrics, qummy/reactor, qummy/response_io,
     qummy/server_types, qummy/shutdown_signals, qummy/trusted_proxy,
-    qummy/workers, std/[atomics, cpuinfo, deques, locks, monotimes,
+    qummy/workers, std/[atomics, cpuinfo, locks, monotimes,
     nativesockets, os, selectors, times], webby/[httpheaders, queryparams]
 
 when defined(posix) and not defined(nimdoc):
@@ -42,12 +42,6 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
     unlinkUnixSocketIfOwned(
       server.unixSocketPath, server.unixSocketDev, server.unixSocketIno
     )
-  if server.locksInitialized:
-    withLock server.taskQueueLock:
-      server.destroyCalled = true
-    broadcast(server.taskQueueCond)
-  else:
-    server.destroyCalled = true
   server.signalWorkerLanesShutdown()
   if joinThreads:
     server.closeReactorResources()
@@ -72,12 +66,6 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
       return
     for i in 0 ..< server.threadsStarted:
       joinThread(server.workerThreads[i])
-    while server.taskQueue.len > 0:
-      let task = server.taskQueue.popFirst()
-      if task.request != nil:
-        {.gcsafe.}:
-          `=destroy`(task.request[])
-        deallocShared(task.request)
     server.drainWorkerLanes()
     for i in 0 ..< server.requestPoolLen:
       deallocShared(server.requestPool[i])
@@ -90,8 +78,6 @@ proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
     if server.laneLocksInitialized:
       server.deinitWorkerLanes()
     if server.locksInitialized:
-      deinitLock(server.taskQueueLock)
-      deinitCond(server.taskQueueCond)
       deinitLock(server.websocketQueuesLock)
       deinitLock(server.requestPoolLock)
     {.gcsafe.}:
@@ -173,7 +159,7 @@ proc runReactors(
     loopFailed = true
     server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
     server.reactorFailed.store(true, moRelease)
-    for i in 1 ..< server.ioThreads:
+    for i in 1 ..< server.config.ioThreads:
       server.trigger(server.reactors[i].shutdown)
     let joinDeadline = getMonoTime().ticks + workerJoinGraceNs
     while server.exitedReactors.load(moAcquire) < server.reactorThreadsStarted:
@@ -221,7 +207,7 @@ proc serve*(
   try:
     when defined(linux) and not defined(nimdoc):
       let
-        reusePort = server.ioThreads > 1
+        reusePort = server.config.ioThreads > 1
         (_, listenerDomain) = listenerBindTarget(address)
       server.reactors[0].socket = createListenerSocket(address, port, reusePort)
       let boundPort =
@@ -232,7 +218,7 @@ proc serve*(
       server.reactors[0].selector.registerHandle2(
         server.reactors[0].socket, {Read}, DataEntry(kind: ServerSocketEntry)
       )
-      for i in 1 ..< server.ioThreads:
+      for i in 1 ..< server.config.ioThreads:
         server.reactors[i].socket =
           createListenerSocket(address, boundPort, reusePort = true)
         server.reactors[i].selector.registerHandle2(
@@ -245,7 +231,7 @@ proc serve*(
         server.reactors[0].socket, {Read}, DataEntry(kind: ServerSocketEntry)
       )
 
-    for i in 1 ..< server.ioThreads:
+    for i in 1 ..< server.config.ioThreads:
       createThread(server.reactorThreads[i - 1], reactorProc, server.reactors[i])
       inc server.reactorThreadsStarted
   except Exception:
@@ -301,7 +287,7 @@ proc serveUnix*(
         if not server.unixSocketOwned:
           discard unlink(socketPath.cstring)
         raise newException(QummyError, "Unable to register the Unix listener")
-      for i in 1 ..< server.ioThreads:
+      for i in 1 ..< server.config.ioThreads:
         createThread(server.reactorThreads[i - 1], reactorProc, server.reactors[i])
         inc server.reactorThreadsStarted
     except Exception:
@@ -489,29 +475,10 @@ proc newServer*(
   let ioThreadCount = config.ioThreads
 
   result = cast[Server](allocShared0(sizeof(ServerObj)))
+  result.config = config
   result.handler = handler
   result.websocketHandler = websocketHandler
   result.logHandler = if logHandler != nil: logHandler else: echoLogger
-  result.maxHeadersLen = config.maxHeadersLen
-  result.maxBodyLen = config.maxBodyLen
-  result.maxMessageLen = config.maxMessageLen
-  result.maxConnections = config.maxConnections
-  result.maxQueuedTasks = config.maxQueuedTasks
-  result.maxQueuedBytes = config.maxQueuedBytes
-  result.maxQueuedEventBytes = config.maxQueuedEventBytes
-  result.maxAwaitingDispatch = config.maxAwaitingDispatch
-  result.tcpNoDelay = config.tcpNoDelay
-  result.inlineHandler = config.inlineHandler
-  result.ioThreads = ioThreadCount
-  result.headerTimeout = config.headerTimeout
-  result.bodyTimeout = config.bodyTimeout
-  result.idleTimeout = config.idleTimeout
-  result.writeTimeout = config.writeTimeout
-  result.websocketIdleTimeout = config.websocketIdleTimeout
-  result.shutdownDrainTimeout = config.shutdownDrainTimeout
-  result.fileTransferTimeout = config.fileTransferTimeout
-  result.maxConnectionsPerPeer = config.maxConnectionsPerPeer
-  result.overloadRetryAfter = config.overloadRetryAfter
   result.peerLimiter = newPeerConnectionLimiter(config.maxConnectionsPerPeer)
   for proxy in config.trustedProxies:
     if proxy == "unix":
@@ -528,8 +495,6 @@ proc newServer*(
     result.reactorThreads.setLen(ioThreadCount - 1)
 
   try:
-    initLock(result.taskQueueLock)
-    initCond(result.taskQueueCond)
     initLock(result.websocketQueuesLock)
     initLock(result.requestPoolLock)
     result.locksInitialized = true
