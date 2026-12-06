@@ -299,9 +299,6 @@ proc workerProc*(server: Server) {.raises: [].} =
         if update.get.event == CloseEvent:
           break
 
-  when defined(qummyCheck22398):
-    var loggedExceptionLeak: bool
-
   var finishedRequest: Request = nil
   var stealCursor = laneIdx
   var scannedEpoch = 0
@@ -410,12 +407,6 @@ proc workerProc*(server: Server) {.raises: [].} =
     discard server.impl.busyWorkers.fetchAdd(1, moRelaxed)
     finishedRequest = runTask(task)
     discard server.impl.busyWorkers.fetchSub(1, moRelaxed)
-
-    when defined(qummyCheck22398):
-      # https://github.com/nim-lang/Nim/issues/22398
-      if not loggedExceptionLeak and getCurrentExceptionMsg() != "":
-        echo "Detected leaked exception: ", getCurrentExceptionMsg()
-        loggedExceptionLeak = true
 
 proc reserveQueuedTask*(server: Server): bool {.inline, raises: [].} =
   ## Atomically reserves one slot against `maxQueuedTasks` across all lanes,
