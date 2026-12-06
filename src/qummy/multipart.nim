@@ -1,4 +1,4 @@
-import ./common, ./server_types, std/[options, os, strutils, sysrand],
+import ./common, ./http_parse, ./server_types, std/[options, os, strutils, sysrand],
   webby/httpheaders
 
 when defined(posix):
@@ -20,7 +20,6 @@ const
   # lines triggers hundreds of thousands of allocations inside a single part.
   defaultMaxPartHeaders = 64
   defaultMaxPartHeadersLen = 8 * 1024
-  ows = {' ', '\t'}
   hexDigits = "0123456789abcdef"
   maxTempCreateAttempts = 16
   streamChunkSize = 64 * 1024
@@ -96,16 +95,9 @@ proc normalizeContentType(contentType, userAgent: string): string =
       "multipart/form-data;"
     )
 
-proc eqIgnoreCase(s: string, start, stop: int, target: string): bool =
-  if stop - start != target.len:
-    return false
-  for idx in 0 ..< target.len:
-    if toLowerAscii(s[start + idx]) != toLowerAscii(target[idx]):
-      return false
-  true
-
 proc formDataValue(
-  contentDisposition, name: string
+  contentDisposition: string,
+  name: static string
 ): Option[string] {.raises: [QummyError].} =
   var pos = contentDisposition.find(';')
   if pos == -1:
@@ -113,7 +105,7 @@ proc formDataValue(
 
   while pos < contentDisposition.len:
     inc pos
-    while pos < contentDisposition.len and contentDisposition[pos] in ows:
+    while pos < contentDisposition.len and contentDisposition[pos] in whitespace:
       inc pos
     if pos >= contentDisposition.len:
       break
@@ -133,14 +125,15 @@ proc formDataValue(
       continue
 
     var keyEnd = pos
-    while keyEnd > keyStart and contentDisposition[keyEnd - 1] in ows:
+    while keyEnd > keyStart and contentDisposition[keyEnd - 1] in whitespace:
       dec keyEnd
 
     let isMatch =
-      result.isNone and eqIgnoreCase(contentDisposition, keyStart, keyEnd, name)
+      result.isNone and
+      eqIgnoreCaseSlice(contentDisposition, keyStart, keyEnd - keyStart, name)
 
     inc pos
-    while pos < contentDisposition.len and contentDisposition[pos] in ows:
+    while pos < contentDisposition.len and contentDisposition[pos] in whitespace:
       inc pos
 
     if pos < contentDisposition.len and contentDisposition[pos] == '"':
@@ -165,7 +158,7 @@ proc formDataValue(
           inc pos
       if not closed:
         raiseInvalidContentDisposition()
-      while pos < contentDisposition.len and contentDisposition[pos] in ows:
+      while pos < contentDisposition.len and contentDisposition[pos] in whitespace:
         inc pos
       if pos < contentDisposition.len and contentDisposition[pos] != ';':
         raiseInvalidContentDisposition()
@@ -176,7 +169,7 @@ proc formDataValue(
       while pos < contentDisposition.len and contentDisposition[pos] != ';':
         inc pos
       var valEnd = pos
-      while valEnd > valStart and contentDisposition[valEnd - 1] in ows:
+      while valEnd > valStart and contentDisposition[valEnd - 1] in whitespace:
         dec valEnd
       if isMatch and valEnd > valStart:
         result = some(contentDisposition[valStart ..< valEnd])
@@ -192,11 +185,13 @@ proc extractBoundary(contentType: string): string {.raises: [QummyError].} =
   var
     typeStart = 0
     typeEnd = firstSemi
-  while typeStart < typeEnd and contentType[typeStart] in ows:
+  while typeStart < typeEnd and contentType[typeStart] in whitespace:
     inc typeStart
-  while typeEnd > typeStart and contentType[typeEnd - 1] in ows:
+  while typeEnd > typeStart and contentType[typeEnd - 1] in whitespace:
     dec typeEnd
-  if not eqIgnoreCase(contentType, typeStart, typeEnd, "multipart/form-data"):
+  if not eqIgnoreCaseSlice(
+    contentType, typeStart, typeEnd - typeStart, "multipart/form-data"
+  ):
     raiseInvalidContentType()
 
   var boundaryOpt: Option[string]
@@ -233,9 +228,9 @@ proc parseContentDisposition(
   if firstSemi == -1:
     raiseInvalidContentDisposition()
   var dispEnd = firstSemi
-  while dispEnd > 0 and contentDisposition[dispEnd - 1] in ows:
+  while dispEnd > 0 and contentDisposition[dispEnd - 1] in whitespace:
     dec dispEnd
-  if not eqIgnoreCase(contentDisposition, 0, dispEnd, "form-data"):
+  if not eqIgnoreCaseSlice(contentDisposition, 0, dispEnd, "form-data"):
     raiseInvalidContentDisposition()
   var entryName = contentDisposition.formDataValue("name")
   if not entryName.isSome:
