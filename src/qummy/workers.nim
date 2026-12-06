@@ -372,8 +372,8 @@ proc workerProc*(server: Server) {.raises: [].} =
               haveTask = true
             release(victim.lock)
       else:
-        # The epoch has not moved, so this wake found nothing by construction.
-        # Consecutive empty polls back off toward workerStealPollMaxMs.
+        # The epoch did not change, so no lane received new work.
+        # Back off consecutive empty polls toward workerStealPollMaxMs.
         inc idlePolls
         if idlePolls > stealPollBackoffAfter:
           pollMs = min(pollMs * 2, workerStealPollMaxMs)

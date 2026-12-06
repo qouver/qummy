@@ -31,7 +31,7 @@ when defined(posix) and not defined(nimdoc):
   var shutdownSignalSeen {.global.}: Atomic[bool]
 
   proc onShutdownSignal(sig: cint) {.noconv.} =
-    # Async-signal-safe by construction: a single atomic store, nothing else.
+    # Async-signal-safe: performs one atomic store.
     shutdownSignalSeen.store(true, moRelaxed)
 
   proc watchLoop(watch: ShutdownSignalWatch) {.thread.} =

@@ -321,8 +321,8 @@ type
 
   ReactorObj* = object
     ## Owns one independent IO event loop: selector, client socket table,
-    ## response/send queues, Dekker wakeup flags, and per-reactor pools,
-    ## with zero shared per-request locking on the IO hot path.
+    ## response/send queues, Dekker wakeup flags, and per-reactor pools.
+    ## Keeps queues per reactor and batches worker-lane locks off a global mutex.
     server*: Server
     id*: uint16
     socket*: SocketHandle

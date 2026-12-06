@@ -1,6 +1,6 @@
-## Single GRASP expert for HTTP stream-liveness transitions, per-connection
-## stream `maxQueuedBytes` enforcement (dispatched and inline modes), and
-## Request generation-stamp lifetime guards.
+## Owns HTTP stream-liveness transitions, per-connection `maxQueuedBytes`
+## enforcement (dispatched and inline modes), and Request generation-stamp
+## lifetime guards.
 
 import common, server_types,
   std/[atomics, locks, monotimes, nativesockets, tables]
