@@ -7,8 +7,6 @@ import ./raw_tcp
 export raw_tcp
 import std/base64, std/nativesockets
 
-const wsReadTimeoutMs = 3000
-
 proc nonce*(): string =
   ## The handshake key is built here instead of written as a literal: a base64
   ## blob next to `Sec-WebSocket-Key` is what a secret scanner flags, and this
@@ -27,36 +25,28 @@ proc handshakeRequest*(version = "13", extraHeaders = ""): string =
   extraHeaders &
   "\r\n"
 
-proc readFor*(socket: SocketHandle, ms = wsReadTimeoutMs): string =
-  ## Reads until the socket closes or `ms` pass with nothing to read, so a
-  ## server that never closes means a failed assertion, not a hung test.
-  var buffer = newString(4096)
-  while true:
-    var readable = @[socket]
-    if selectRead(readable, ms) == 0:
-      return
-    let bytesReceived = socket.recv(buffer[0].addr, buffer.len.cint, 0)
-    if bytesReceived <= 0:
-      return
-    result.add buffer[0 ..< bytesReceived]
-
-proc readUntil*(socket: SocketHandle, marker: string): string =
-  ## Reads until `marker` is in the capture, or until the socket closes.
-  var buffer = newString(4096)
-  while not result.contains(marker):
-    var readable = @[socket]
-    if selectRead(readable, wsReadTimeoutMs) == 0:
-      return
-    let bytesReceived = socket.recv(buffer[0].addr, buffer.len.cint, 0)
-    if bytesReceived <= 0:
-      return
-    result.add buffer[0 ..< bytesReceived]
+proc readFor*(socket: SocketHandle, ms = readTimeoutMs): string =
+  ## Calls `raw_tcp.recvFor` for existing callers.
+  recvFor(socket, ms)
 
 proc handshake*(socket: SocketHandle, version = "13",
   extraHeaders = ""): string =
   ## Sends one handshake and returns the response head.
   socket.sendAll(handshakeRequest(version, extraHeaders))
   result = socket.readUntil("\r\n\r\n")
+
+proc openWebSocket*(
+  port: Port,
+  receiveBufferBytes = 0,
+  version = "13",
+  extraHeaders = ""
+): SocketHandle =
+  ## Connects to `port`, performs the WebSocket handshake, and asserts 101.
+  result = openTcpSocket(port, receiveBufferBytes = receiveBufferBytes)
+  let head = result.handshake(version = version, extraHeaders = extraHeaders)
+  if not head.startsWith("HTTP/1.1 101"):
+    result.close()
+    doAssert false, "expected HTTP/1.1 101, got " & repr(head)
 
 const clientMask = [0x37'u8, 0xfa'u8, 0x21'u8, 0x3d'u8]
 
@@ -145,3 +135,14 @@ proc frames*(bytes: string): seq[ServerFrame] =
       return
     result.add (opcode, bytes[pos ..< pos + payloadLen])
     offset = pos + payloadLen
+
+proc closeCode*(list: seq[ServerFrame]): int =
+  ## Returns the first Close frame code: 0 if empty, -2 if 1 byte, or -1 if absent.
+  for frame in list:
+    if frame.opcode == 0x8:
+      if frame.payload.len == 0:
+        return 0
+      if frame.payload.len < 2:
+        return -2
+      return (frame.payload[0].uint8.int shl 8) or frame.payload[1].uint8.int
+  -1

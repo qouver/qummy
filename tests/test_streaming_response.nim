@@ -3,7 +3,7 @@
 ## HEAD streams, keep-alive follow-up on the same socket, forgotten `finish()`
 ## auto-close (clean return + mid-stream exception), and `ioThreads = 2`, TSan clean.
 
-import qummy, ./raw_ws
+import qummy, ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, strutils]
 
 const port = Port(8152)

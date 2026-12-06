@@ -5,7 +5,7 @@
 ## must skip a response whose length the caller already stated, and must still
 ## add the header when the caller did not.
 
-import qummy, qummy/compression, ./raw_ws, zippy
+import qummy, qummy/compression, ./raw_tcp, zippy
 import std/nativesockets
 
 const port = Port(8126)
