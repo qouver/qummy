@@ -36,9 +36,9 @@ block detachedGroupFailsDefined:
   raised = false
   try:
     detached.mount("/m", router)
-  except ValueError:
+  except QummyError:
     raised = true
-  doAssert raised, "mount on a detached group must raise ValueError"
+  doAssert raised, "mount on a detached group must raise QummyError"
   raised = false
   try:
     detached.group("/sub", proc(g: var RouteGroup) = discard)
