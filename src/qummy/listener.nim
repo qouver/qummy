@@ -77,6 +77,12 @@ proc createUnixListenerSocket*(
         " bytes"
       )
 
+    var address: Sockaddr_un
+    try:
+      address = makeUnixAddr(socketPath)
+    except ValueError:
+      raise newException(QummyError, "Unix socket path is too long")
+
     var existing: Stat
     let statResult = lstat(socketPath.cstring, existing)
     if statResult == 0:
@@ -93,13 +99,8 @@ proc createUnixListenerSocket*(
           probe.setBlocking(false)
         except OSError:
           raise newException(QummyError, "Unable to make the probe socket non-blocking")
-        var address: Sockaddr_un
-        try:
-          address = makeUnixAddr(socketPath)
-        except ValueError:
-          raise newException(QummyError, "Unix socket path is too long")
         let connectResult = posix.connect(
-          probe, cast[ptr SockAddr](unsafeAddr address),
+          probe, cast[ptr SockAddr](addr address),
           sizeof(Sockaddr_un).SockLen
         )
         if connectResult == 0:
@@ -144,11 +145,6 @@ proc createUnixListenerSocket*(
       )
     var bound = false
     try:
-      var address: Sockaddr_un
-      try:
-        address = makeUnixAddr(socketPath)
-      except ValueError:
-        raise newException(QummyError, "Unix socket path is too long")
       if bindAddr(
         result, cast[ptr SockAddr](addr address), sizeof(Sockaddr_un).SockLen
       ) < 0:
@@ -173,12 +169,6 @@ proc createUnixListenerSocket*(
       if bound:
         discard unlink(socketPath.cstring) # Remove newly bound socket on setup failure
       raise e
-    except OSError as e:
-      result.close()
-      result = osInvalidSocket
-      if bound:
-        discard unlink(socketPath.cstring) # Remove newly bound socket on setup failure
-      raise newException(QummyError, "Unix listener setup failed: " & e.msg)
 
 proc unlinkUnixSocketIfOwned*(
   socketPath: string,
