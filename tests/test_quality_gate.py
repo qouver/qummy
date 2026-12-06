@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import docs_lint as dl
 import lock_order_lint as lol
 import port_lint as pl
 import quality_gate as qg
@@ -429,6 +430,27 @@ class PortLintTest(unittest.TestCase):
                 owners,
                 {8300: {"b.nim"}, 8301: {"b.nim"}, 8302: {"a.nim"}},
             )
+
+
+class DocsLintTest(unittest.TestCase):
+    def test_handles_nested_fences_and_double_backtick_spans(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / "doc.md"
+            doc.write_text(
+                "````markdown\n"
+                "```nim\n"
+                'let x = "a — b"\n'
+                "```\n"
+                "~~~\n"
+                "````\n"
+                "Keep ``foo `bar` — baz`` clean.\n"
+                "Real — dash.\n",
+                encoding="utf-8",
+            )
+            prose = dl.prose_lines(doc)
+            self.assertEqual([num for num, _ in prose], [7, 8])
+            self.assertIsNone(dl.DASH.search(prose[0][1]))
+            self.assertIsNotNone(dl.DASH.search(prose[1][1]))
 
 
 class UnusedImportCanaryTest(unittest.TestCase):

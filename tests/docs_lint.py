@@ -3,7 +3,7 @@
 
 Scope: the tracked prose docs (README.md, CONTRIBUTING.md, SECURITY.md,
 MIGRATING.md, CHANGELOG.md, CODE_OF_CONDUCT.md, docs/*.md). docs/internal/
-is un tracked scratch and docs/audits/ is generated; neither is checked.
+is untracked scratch and docs/audits/ is generated; neither is checked.
 
 Rules (the docs-voice house rule, EXECUTION-GUIDE section 1):
   a. No em dashes or en dashes in prose. Fenced code blocks and inline code
@@ -37,8 +37,8 @@ MARKETING = re.compile(
     r"best-in-class)\b",
     re.IGNORECASE,
 )
-FENCE = re.compile(r"^\s*(```|~~~)")
-INLINE_CODE = re.compile(r"`[^`]*`")
+FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})")
+INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 # A table cell whose whole content is one dash is an empty marker, not prose.
 DASH_ONLY_CELL = re.compile(r"\|\s*[—–]\s*(?=\|)")
 
@@ -50,24 +50,32 @@ def tracked_docs() -> list[pathlib.Path]:
 
 
 def prose_lines(path: pathlib.Path) -> list[tuple[int, str]]:
-    """Lines outside fenced code blocks, with inline code spans removed."""
+    """Return lines outside fenced code blocks, with inline code spans removed."""
     lines: list[tuple[int, str]] = []
-    in_fence = False
+    fence: tuple[str, int] | None = None
     for number, raw in enumerate(
         path.read_text(errors="ignore").splitlines(), start=1
     ):
-        if FENCE.match(raw):
-            in_fence = not in_fence
+        if fence is not None:
+            fence_char, fence_len = fence
+            stripped = raw.strip()
+            if len(stripped) >= fence_len and set(stripped) == {fence_char}:
+                fence = None
             continue
-        if in_fence:
-            continue
+        match = FENCE_OPEN.match(raw)
+        if match:
+            marker = match.group(1)
+            if not (marker[0] == "`" and "`" in raw[match.end() :]):
+                fence = (marker[0], len(marker))
+                continue
         lines.append((number, INLINE_CODE.sub(" ", raw)))
     return lines
 
 
 def main() -> int:
     violations: list[str] = []
-    for path in tracked_docs():
+    docs = tracked_docs()
+    for path in docs:
         rel = path.relative_to(ROOT)
         for number, line in prose_lines(path):
             if DASH.search(DASH_ONLY_CELL.sub("|", line)):
@@ -83,7 +91,7 @@ def main() -> int:
         for violation in violations:
             print(f"  {violation}")
         return 1
-    print(f"docs lint: OK ({len(tracked_docs())} tracked prose docs)")
+    print(f"docs lint: OK ({len(docs)} tracked prose docs)")
     return 0
 
 
