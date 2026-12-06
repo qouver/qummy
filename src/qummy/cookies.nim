@@ -3,8 +3,7 @@
 ## attacker-controlled text that ends up in a response header, so anything that
 ## could break the header out of its line is rejected with `ValueError`.
 
-import ./http_parse, ./server_types, ./response_io, std/strutils,
-  webby/httpheaders
+import ./http_parse, ./server_types, std/strutils, webby/httpheaders
 
 const
   hostPrefix = "__host-"
@@ -167,9 +166,7 @@ proc setCookie*(headers: var HttpHeaders, cookie: Cookie) {.raises: [ValueError]
 
 proc setCookie*(request: Request, cookie: Cookie) {.raises: [ValueError], gcsafe.} =
   ## Queues a `Set-Cookie` header on the request's deferred response headers.
-  var headers: HttpHeaders
-  headers.setCookie(cookie)
-  mergeResponseHeaders(request.responseHeaders, headers)
+  request.responseHeaders.setCookie(cookie)
 
 proc newCookie*(
   name: string,
