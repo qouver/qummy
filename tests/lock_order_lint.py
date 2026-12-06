@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """Lock order lint: responseQueueLock -> sendQueueLock, never the reverse.
 
-The one sanctioned nesting site is stream_registry.nim's dispatchStream,
-which takes sendQueueLock INSIDE a responseQueueLock block. Everywhere else
-the two locks are taken separately, and a sendQueueLock block must never
-reach responseQueueLock (directly or by calling a proc that takes it).
+Only `dispatchStream` in `src/qummy/stream_registry.nim` may nest
+`sendQueueLock` inside `responseQueueLock`. Every other `sendQueueLock`
+block must never acquire `responseQueueLock`, directly or via a called proc.
 
-Recorded site counts (Stage 0 StreamRegistry consolidation):
+Recorded site counts:
   withLock ...sendQueueLock:        10
   withLock ...responseQueueLock:     6
-Changing a count means a new acquisition site: re-audit the lock-order
-table in docs/internal/2026-12-04-design-audit/lens-e-concurrency.md and
-update the constants below in the same commit.
+When a count changes, audit docs/CONCURRENCY.md (Lock hierarchy) and update
+the constants below in the same commit.
 
 Scope: checks direct parenthesized calls (including UFCS) and withLock blocks.
 Transitive call chains, paren-free command syntax, and raw acquire()/tryAcquire()
@@ -177,7 +175,7 @@ def check_lock_order(
             f"site count changed: sendQueueLock {send_sites} "
             f"(expected {expected_send}), responseQueueLock "
             f"{response_sites} (expected {expected_response}); "
-            f"re-audit the lock-order table (see script header)"
+            f"re-audit docs/CONCURRENCY.md (Lock hierarchy) and update expected counts"
         )
 
     return violations, send_sites, response_sites

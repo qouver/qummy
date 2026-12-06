@@ -3,9 +3,8 @@
 
 Every fixed port literal in tests/*.nim (`Port(8xxx)`, `Port( 8xxx )`, or a
 `port = 8xxx`-style const) must be unique across test files and inside the
-registry range 8000-8999. Same-file reuse is fine; the same number in two
-different files is a cross-worktree collision waiting to hang a suite.
-New tests take 83xx (see docs/internal/EXECUTION-GUIDE.md, trap 6).
+registry range 8000-8999. Same-file reuse is allowed; reusing a port across
+files causes cross-worktree collisions. Assign new tests ports in 8300-8399.
 
 Exit 1 lists each collision as `port: file, file` and each out-of-range
 literal as `file:line: port`.

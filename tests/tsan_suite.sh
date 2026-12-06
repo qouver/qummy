@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Canonical ThreadSanitizer suite: the single source of truth for which
-# tests run under TSan and with which flags. ci.yml's asan job calls this
-# script; add a concurrency-touching test here, not inline in the workflow.
-# test_read_drain is in the documented battery (EXECUTION-GUIDE section 2)
-# and joined the CI list when this script became the source of truth.
+# Canonical ThreadSanitizer suite: single source of truth for TSan tests and
+# flags. ci.yml's asan job calls this script; add concurrency tests here.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -36,8 +33,8 @@ tests=(
   test_inline_handler
   test_websocket_upgrade_race
   test_close_drain
-  # The 0.13.0 Stage 0 stream/request guard surface: request generation
-  # lifetime guard and inline stream backpressure under maxQueuedBytes.
+  # The 0.13.0 stream/request guard surface: request generation lifetime
+  # guard and inline stream backpressure under maxQueuedBytes.
   test_request_lifetime
   test_inline_stream_backpressure
 )

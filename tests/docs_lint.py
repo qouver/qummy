@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Docs voice lint: no em/en dashes, no marketing filler in tracked prose.
 
-Scope: the tracked prose docs (README.md, CONTRIBUTING.md, SECURITY.md,
-MIGRATING.md, CHANGELOG.md, CODE_OF_CONDUCT.md, docs/*.md). docs/internal/
-is untracked scratch and docs/audits/ is generated; neither is checked.
+Scope: tracked prose docs (README.md, CONTRIBUTING.md, SECURITY.md,
+MIGRATING.md, CHANGELOG.md, CODE_OF_CONDUCT.md, docs/*.md).
 
-Rules (the docs-voice house rule, EXECUTION-GUIDE section 1):
-  a. No em dashes or en dashes in prose. Fenced code blocks and inline code
-     spans are exempt; a table cell consisting solely of a dash (an empty
-     marker) is exempt.
+Rules:
+  a. No em dashes or en dashes in prose. Fenced code blocks, inline code
+     spans, and table cells containing only a dash (empty markers) are exempt.
   b. No marketing filler: seamless, blazing, cutting-edge, state-of-the-art,
      best-in-class.
 

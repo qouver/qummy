@@ -1,67 +1,52 @@
 #!/usr/bin/env python3
-"""Qummy stability soak: one phase per stability row, plus a chaos mix.
+"""Qummy stability soak: nine targeted stability phases plus a chaos mix.
 
-    python3 tests/soak.py            # run all ten
+    python3 tests/soak.py            # run all ten phases
 
-The weekly `.github/workflows/soak.yml` run is the one CI use: it is not a
-required check on any pull request, and `--duration` shortens the chaos phase
-there so it fits the job timeout.
+The weekly `.github/workflows/soak.yml` workflow runs this script with a
+shorter `--duration` so the chaos phase fits the job timeout.
 
-Exit 0 only when all ten phases were measured and passed. A phase that fails
-prints the number that failed it; a phase that could not be measured prints why
-and is not a pass. `--skip` exists to iterate on one phase, and exit 0 is
-impossible with any phase skipped, so a subset run can never be mistaken for a
-green one.
+Exit 0 requires every phase to be measured and pass. A failing phase prints
+the failing metric; an unmeasurable phase prints why and exits non-zero.
+Use `--skip` to iterate on one phase; skipping any phase still exits non-zero.
 
 Phases, in run order:
 
-  1 churn        20k short connections, half completed, half aborted mid-header;
-                 measures RSS and TCP fd growth (verified clean, keeps it clean)
-  2 idle-deadline  250 silent and half-sent connections plus 5 idle keep-alive
-                 sockets; measures how many the server is still holding after
-                 --idle-wait seconds (stability row 1: no idle/read timeout)
-  3 accept-cap   two runs, because the two halves of row 2 are reached at
-                 different times: 200 keep-alive clients under a 48 fd limit
-                 (QSOAK_ACCEPT_FD_LIMIT; multi-reactor legs raise it),
-                 which measures whether an accept-failure line reached the log
-                 and that the server recovers; then clients past a live
-                 maxConnections of 20, which measures how many got 503 and
-                 whether the rejection reached the log (stability row 2)
-  4 queued-cap   5,000 concurrent /slow requests into a tight task-queue
-                 bound; measures how many were answered 503 and RSS growth
-                 (stability row 2)
-  5 sweep-scale  thousands of idle held connections plus wrk on /fast; measures
-                 whether the deadline sweep per select pass costs throughput
-                 (stability row 7)
-  6 sweep-burst  one burst of 10,000 connections; measures how many the server
-                 accepts and how many get an answer instead of a reset, which
-                 is the same defect from the accept side (stability row 7)
-  7 ws-cap       5 WebSocket clients that never read; measures RSS growth and
-                 whether a close frame arrives (stability row 3: unbounded send
-                 queue)
-  8 close-drain  a slow request in flight when close() is called at +300ms;
-                 measures bytes the client received and how long the process
-                 took to exit (stability row 4: close() discards responses)
-  9 half-close   a complete request followed by shutdown(SHUT_WR), 20 times;
-                 measures how many got a 200 (stability row 5: EOF is treated
-                 as abort)
- 10 chaos      24 threads mixing five request shapes (fast, big, `sendfile`
-                 dropped after 8KB, slow handler, request aborted mid-header)
-                for --duration seconds; measures peak RSS against
-                --max-rss-mb, growth against --max-growth-mb from a
-                post-warm-up baseline, and whether the open fd count returns
+  1 churn          20k short connections, half completed and half aborted
+                   mid-header; checks RSS and TCP fd growth.
+  2 idle-deadline  250 silent or half-sent connections plus 5 idle keep-alive
+                   sockets; checks that the server closes all of them within
+                   --idle-wait seconds.
+  3 accept-cap     two runs: 200 keep-alive clients under a 48 fd limit
+                   (QSOAK_ACCEPT_FD_LIMIT; multi-reactor legs raise it) to
+                   check accept-failure logging and recovery, then clients
+                   above maxConnections=20 to check 503 responses and
+                   rejection logging.
+  4 queued-cap     5,000 concurrent /slow requests into a tight task-queue
+                   bound; checks 503 responses and RSS growth.
+  5 sweep-scale    thousands of idle held connections plus wrk on /fast;
+                   checks that deadline sweeps do not degrade throughput.
+  6 sweep-burst    one burst of 10,000 connections; checks that the server
+                   accepts and answers them without resets.
+  7 ws-cap         5 WebSocket clients that never read; checks RSS growth and
+                   that each receives a 1013 Close frame.
+  8 close-drain    a slow request in flight when close() runs at +300ms;
+                   checks that the client gets the full response and the
+                   process exits within the deadline.
+  9 half-close     20 complete requests followed by shutdown(SHUT_WR); checks
+                   that every request returns 200.
+ 10 chaos          24 threads mixing five request shapes (fast, big, `sendfile`
+                   dropped after 8KB, slow handler, request aborted mid-header)
+                   for --duration seconds; checks peak RSS against
+                   --max-rss-mb, post-warm-up growth against --max-growth-mb,
+                   and open fd recovery.
 
-Every phase owns its own server process, started from tests/soak_server.nim,
-so one phase cannot leave state for the next. Build output goes to a temp
-directory; the repo is not written to.
+Each phase starts its own server process from tests/soak_server.nim so state
+never leaks between phases. Build output goes to a temporary directory.
 
-Environment: measured on macOS arm64 with Nim 2.4.2. Production runs Alpine
-musl, where the accept path is different code (accept4) and the allocator is
-musl's. A pass here is not a pass there. Budget: the whole run is a few
-minutes on this machine; the 20k churn phase dominates.
-
-Nothing here is a required check and it must not become one: it binds local
-ports, sleeps by design, and its thresholds are a regression net, not a gate.
+Notes: Linux/Alpine musl uses a different accept path (accept4) and allocator
+than macOS, so test on the target OS as well. This script binds local ports
+and sleeps by design; run it on a schedule or manually, not as a PR check.
 """
 import argparse
 import base64
@@ -100,34 +85,24 @@ ACCEPT_FD_LIMIT = int(os.environ.get("QSOAK_ACCEPT_FD_LIMIT", "48"))
 # fd limit allows to be reached at all: at 48 fds the server accepts about 45
 # connections, so a cap of 4096 would never answer 503 in this phase.
 ACCEPT_MAX_CONN = 20
-# The queued-requests phase. 5,000 is the number stability row 2 measured at
-# 94MB. The queue bound is tight on purpose, far below the 4096 default, so one
-# burst of a few thousand reaches it; the connection cap is above the burst, so
-# the queue is what answers and not the cap.
+# Queued-requests phase: a tight queue bound (far below the 4,096 default)
+# with a higher connection cap so the 5,000-request burst hits the queue bound
+# and triggers 503 responses instead of the connection cap.
 QUEUE_REQUESTS = 5000
 QUEUE_MAX_QUEUE = 256
 QUEUE_MAX_CONN = 6000
 QUEUE_READ_DEADLINE_S = 3.0
 QUEUE_RSS_LIMIT_MB = 64
-# The sweep-scale phase holds idle connections and measures /fast throughput.
-# Stability row 7 quotes 20,000; that is not reachable from one client host,
-# and measuring it proved it: the ephemeral port range here is 49152-65535, so
-# ~16.4k outbound connections exist at all, and at 16,333 held the wrk run could
-# not connect a single client (0 req/s, all socket errors). 10,000 is the
-# fallback the row allows, and it is enough to see the defect: the unfixed sweep
-# is 4x down at 10,000 on Putri's numbers and 0.56x here.
-# The floor keeps a phase that held almost nothing (port exhaustion left by an
-# earlier phase) from passing by accident. 6,000 is still enough to see the
-# defect: the unfixed sweep runs at 66% of baseline at that count here.
-SWEEP_HOLD_TARGET = 10_000  # this host runs out of ephemeral ports before 20,000
+# Sweep-scale phase: holds idle connections and measures /fast throughput.
+# One client host has ~16.4k ephemeral ports (49152-65535), so target 10,000
+# held connections and require at least 6,000 to avoid passing on an empty hold
+# set after port exhaustion.
+SWEEP_HOLD_TARGET = 10_000
 SWEEP_HOLD_FLOOR = 6_000
-SWEEP_RATIO = 0.95  # held throughput must stay within 5% of the baseline
+SWEEP_RATIO = 0.95  # held throughput must stay within 5% of baseline
 SWEEP_WRK_SECONDS = 5
 SWEEP_WRK_ROUNDS = 2
-# The connect burst. 10,000 is the number the defect dropped to about half at
-# the accept stage (main: ~5,200 connected, the rest refused). One in ten is the
-# slack for the listen backlog on a busy host; the unfixed tree is far outside
-# it.
+# Connect-burst phase: 10,000 connections with 10% listen-backlog slack.
 SWEEP_BURST_CONNECTIONS = 10_000
 SWEEP_BURST_FLOOR = 9_000
 WS_CLIENTS = 5
@@ -142,11 +117,8 @@ WS_DRAIN_TIMEOUT_S = 12.0
 # The Close frame a server sends when it stops reading to protect itself:
 # opcode 0x8, length 2, code 1013 (Try Again Later) big-endian.
 WS_CLOSE_1013 = b"\x88\x02\x03\xf5"
-# The chaos phase. One mixed workload, meant to be run for minutes on a
-# machine that is not this one: RSS may not cross the ceiling, may not grow
-# past the warm-up baseline, and the open fd count has to come back. Defaults
-# are the numbers the PR quotes; the flags exist so the weekly CI run can be
-# shorter than a hand-run soak.
+# Chaos phase: mixed workload under peak RSS, post-warm-up growth, and fd
+# bounds. Use CLI flags to adjust duration and thresholds for CI runs.
 CHAOS_THREADS = 24
 CHAOS_WARMUP_S = 5.0
 CHAOS_FILE_MB = 4
@@ -154,7 +126,7 @@ CHAOS_MAX_RSS_MB = 256
 CHAOS_MAX_GROWTH_MB = 16
 CHAOS_FD_SLACK = 8
 CLOSE_DRAIN_MS = 300
-CLOSE_EXIT_DEADLINE_S = 11.0  # row 4 promises deadline + 1s
+CLOSE_EXIT_DEADLINE_S = 11.0  # drain deadline (10s) plus 1s margin
 HALF_CLOSE_RUNS = 20
 
 results = []  # (phase, verdict, detail), verdict in PASS / FAIL / SKIP
@@ -424,12 +396,11 @@ def phase_idle_deadline(probe, wait):
 
 
 def _accept_cap_fd_exhaustion(binary, workdir):
-    """200 clients under a 48 fd limit: accept() has to fail, out loud.
+    """200 clients under a 48 fd limit must trigger accept-failure logging.
 
-    Every client sends a keep-alive request and stays open, so the accepted
-    sockets hold the descriptors until the limit is reached. That is the state
-    the row is about: accept fails and there is no socket to answer, so the only
-    record is the counter and one rate-limited log line.
+    Keep-alive clients hold descriptors until the process hits RLIMIT_NOFILE.
+    When accept() fails there is no client socket to answer, so the server
+    must record a rate-limited log line and recover once clients close.
     """
     with Probe(binary, workdir, fd_limit=ACCEPT_FD_LIMIT, workers=4) as probe:
         socks = []
@@ -448,9 +419,8 @@ def _accept_cap_fd_exhaustion(binary, workdir):
 
             time.sleep(0.5)
             log = probe.log_text().lower()
-            # One log line when accept() fails, per stability row 2. A normal
-            # request echo contains "GET /fast" and never these words, so both
-            # halves are required before the line counts.
+            # Require both "accept" and a failure keyword so normal request
+            # log lines ("GET /fast") never match.
             accept_lines = sum(
                 1 for line in log.splitlines()
                 if "accept" in line
@@ -522,9 +492,8 @@ def phase_accept_cap(binary, workdir):
     except RuntimeError as e:
         return record("accept-cap", False, f"could not measure: {e}",
                       skipped=True)
-    # Two separate runs, because the two halves of the row cannot be reached at
-    # the same time: filling the descriptor table is what makes accept fail, and
-    # a cap below that table is what makes 503 reachable.
+    # Two runs are needed: exhausting RLIMIT_NOFILE exercises accept() failure,
+    # while a lower maxConnections exercises 503 rejection.
     ok = (accept_lines > 0 and recovered and answered_503 > 0
           and reject_lines > 0)
     return record(
@@ -541,11 +510,8 @@ def phase_accept_cap(binary, workdir):
 def phase_queued_cap(binary, workdir):
     """5,000 concurrent /slow requests into a bounded task queue.
 
-    Before row 2 the queue had no bound at all: the same burst held all 5,000
-    requests and 94MB. This phase runs the queue cap tight on purpose (a few
-    hundred, not the 4,096 default) so the bound is reachable in one short
-    burst, and measures that the excess is answered 503 and that RSS stays
-    inside a limit the unbounded queue blew through.
+    Uses a tight queue cap (256 instead of the 4,096 default) so a short burst
+    fills the queue, verifies 503 shedding, and bounds RSS growth.
     """
     try:
         with Probe(binary, workdir, max_queue=QUEUE_MAX_QUEUE,
@@ -602,8 +568,8 @@ def phase_queued_cap(binary, workdir):
     except RuntimeError as e:
         return record("queued-cap", False, f"could not measure: {e}",
                       skipped=True)
-    # The excess has to be answered, and what stays queued has to fit in the
-    # limit. An unbounded queue fails both: no 503, and 94MB of growth.
+    # Excess requests must receive 503, and queued requests must stay under
+    # the RSS growth limit.
     ok = answered_503 > 0 and growth <= QUEUE_RSS_LIMIT_MB
     return record(
         "queued-cap",
@@ -630,12 +596,7 @@ def _wrk_requests_per_second(port, seconds):
 
 
 def _wrk_best_of(port, seconds, rounds):
-    """The best of several identical wrk runs.
-
-    The defect this phase measures is a 4x drop, so the best run cannot hide it;
-    taking the best removes scheduler noise from a single 5s window, which on
-    this machine moves a run by up to 6% and would make a 5% threshold flaky.
-    """
+    """Return the best of several identical wrk runs to reduce scheduler noise."""
     best = None
     for _ in range(rounds):
         rps = _wrk_requests_per_second(port, seconds)
@@ -662,23 +623,18 @@ def connect_for_hold(port):
 
 
 def phase_sweep_scale(binary, workdir):
-    """Idle held connections must not cost throughput (stability row 7).
+    """Idle held connections must not degrade /fast throughput by more than 5%.
 
-    The initial sweep closed every silent connection on every pass of the select
-    loop, so 20,000 idle sockets took a /fast wrk run from 74.9k to 10.4k req/s
-    (10,000: 18.7k). This phase measures the same build twice, once with nothing
-    held and once with thousands of idle sockets, and fails when the held number
-    is more than 5% below the baseline. Both deadlines and the connection cap are
-    disabled in the probe: the population has to survive the measurement, and
-    the sweep is still the code under measurement (it walks clientSockets either
-    way).
+    Measures the same server alone and then with thousands of idle sockets
+    held open. Both timeouts and the connection cap are disabled so the held
+    population survives the measurement while the deadline sweep still runs.
     """
     if shutil.which("wrk") is None:
         return record("sweep-scale", False, "could not measure: wrk not found",
                       skipped=True)
     try:
-        # max_conn=0 disables row 2's cap, no_timeouts disables both sweeps that
-        # would otherwise empty the population inside the measurement window.
+        # Disable maxConnections and timeouts so held sockets stay open during
+        # the wrk run.
         with Probe(binary, workdir, workers=0, max_conn=0,
                    no_timeouts=True) as probe:
             baseline = _wrk_best_of(
@@ -790,13 +746,10 @@ def _burst_connect(port, count, batch=400):
 
 
 def phase_sweep_burst(binary, workdir):
-    """A 10,000-connection burst: accepted and answered, not refused.
+    """A 10,000-connection burst must be accepted and answered with HTTP 200.
 
-    At the unfixed tree the sweep per select pass starved the accept loop, so a
-    10,000 burst got about 5,200 connections and the rest were refused at
-    connect (or reset right after). This is the same cost as sweep-scale seen
-    from the accept side. Every connection sends one /fast request and has to
-    get 200 back.
+    Verifies that per-tick sweeps do not starve the accept loop under a large
+    connect burst.
     """
     try:
         with Probe(binary, workdir, max_conn=0, no_timeouts=True) as probe:
@@ -1149,8 +1102,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--idle-wait", type=float, default=15.0,
                    help="seconds the idle phase holds its connections before "
-                        "checking (default 15; the landed deadline must be "
-                        "under this)")
+                        "checking (default 15; server idle deadline must be "
+                        "shorter)")
     p.add_argument("--ws-wait", type=float, default=15.0,
                    help="seconds the ws phase holds its non-reading clients "
                         "(default 15)")
