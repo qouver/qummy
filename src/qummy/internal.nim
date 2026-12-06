@@ -1,5 +1,4 @@
-import common, ws_frames, std/nativesockets, webby/httpheaders, std/endians,
-    std/strutils
+import common, ws_frames, std/nativesockets, webby/httpheaders, std/endians
 export unmaskPayload
 
 template currentExceptionAsQummyError*(): untyped =
@@ -12,14 +11,10 @@ proc encodeFrameHeader*(
 ): string {.raises: [], gcsafe.} =
   assert (opcode and 0b11110000) == 0
 
-  # Calculate the frame header buffer len in advance to just do one allocation
-  var frameHeaderLen = 2
-  if payloadLen <= 125:
-    discard
-  elif payloadLen <= uint16.high.int:
-    frameHeaderLen += 2
-  else:
-    frameHeaderLen += 8
+  let frameHeaderLen =
+    if payloadLen <= 125: 2
+    elif payloadLen <= uint16.high.int: 4
+    else: 10
 
   result = newStringOfCap(frameHeaderLen)
   result.add cast[char](0b10000000 or opcode)
@@ -153,32 +148,38 @@ proc strictParseInt*(s: openArray[char]): int =
   if i == s.len: # "-"
     invalidIntegerError()
 
-  if i < s.len:
-    if (i == 0 and s.len - i == 1 and s[i] == '0') or s[i] in {'1'..'9'}:
-      result = 0
-      while i < s.len and s[i] in {'0'..'9'}:
-        let c = ord(s[i]) - ord('0')
-        if result >= (int.low + c) div 10:
-          result = result * 10 - c
-        else:
-          integerOutOfRangeError()
-        inc i
-      if sign == -1 and result == int.low:
-        integerOutOfRangeError()
+  if (i == 0 and s.len - i == 1 and s[i] == '0') or s[i] in {'1'..'9'}:
+    result = 0
+    while i < s.len and s[i] in {'0'..'9'}:
+      let c = ord(s[i]) - ord('0')
+      if result >= (int.low + c) div 10:
+        result = result * 10 - c
       else:
-        result = result * sign
+        integerOutOfRangeError()
+      inc i
+    if sign == -1 and result == int.low:
+      integerOutOfRangeError()
+    else:
+      result = result * sign
 
-  if i == 0 or i != s.len:
+  if i != s.len:
     invalidIntegerError()
 
 proc toHexWithoutLeadingZeroes*(i: int): string =
   if i == 0:
     return "0"
-  result = toHex(i)
-  for i, c in result:
-    if c != '0':
-      result = result[i .. ^1]
-      break
+  const hexChars = "0123456789ABCDEF"
+  var
+    v = cast[uint](i)
+    buf: array[sizeof(uint) * 2, char]
+    pos = buf.len
+  while v != 0:
+    dec pos
+    buf[pos] = hexChars[int(v and 0xF'u)]
+    v = v shr 4
+  let n = buf.len - pos
+  result = newString(n)
+  copyMem(result[0].addr, buf[pos].addr, n)
 
 proc strictParseHex*(s: openArray[char]): int =
   var
