@@ -320,9 +320,9 @@ proc newServer*(
 ): Server {.raises: [QummyError].} =
   ## Creates a new HTTP/1.1 and WebSocket server.
   ##
-  ## Pass `config = serverConfig(...)` to override bounds, thread counts, or
-  ## deadlines from `defaultServerConfig()`; `validate(config)` runs strictly
-  ## fail-closed on any invalid bound or negative timeout.
+  ## Start from `defaultServerConfig()` and override fields, or construct
+  ## `ServerConfig(...)` directly. `validate(config)` rejects invalid bounds
+  ## and negative timeouts with `QummyError`.
   ##
   ## Handlers execute on worker threads unless `config.inlineHandler` is
   ## `true` (opt-in for fast, non-blocking handlers only; blocking I/O in an

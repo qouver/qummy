@@ -202,9 +202,9 @@ type
     v6Net*, v6Mask*: array[16, uint8]
 
   ServerConfig* = object
-    ## Configuration options for `newServer`. Construct via
-    ## `defaultServerConfig()` or `serverConfig(...)` and validate via
-    ## `validate(config)`.
+    ## Configuration options for `newServer`. Start from `defaultServerConfig()`
+    ## and override fields, or construct `ServerConfig(...)` directly.
+    ## Call `validate(config)` to check bounds and timeouts.
     workerThreads*: int
     ioThreads*: int
     inlineHandler*: bool
