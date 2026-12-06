@@ -12,15 +12,9 @@ name: BSD check
 on:
   push:
     branches: [main]
-    # The typecheck below compiles the full import closure of the facade
-    # (reactor, workers, response_io with its per-OS sendfile branches, ...),
-    # not just the two files a narrow filter once named; any src/ change can
-    # break the FreeBSD target. This also gives every main commit a run, so
+    # No path filter on push to main so every main commit gets a run, making
     # the RELEASING.md pre-flight item "bsd-check green on the tagged commit"
-    # is satisfiable.
-    paths:
-      - 'src/**'
-      - '.github/workflows/bsd-check.yml'
+    # satisfiable even when the final pre-release commit only edits docs.
   pull_request:
     paths:
       - 'src/**'
@@ -55,10 +49,10 @@ jobs:
           nimble install -y
           "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
       - name: Typecheck against FreeBSD
-        # static_files.nim carries the openat containment walk that
-        # SECURITY.md scopes as a vulnerability boundary on the BSDs;
-        # qummy.nim is the facade a consumer imports.
+        # Check every module under src/, including static_files.nim (openat
+        # containment walk) and public modules not imported by src/qummy.nim.
         run: |
           set -euo pipefail
-          nim check --hints:off --os:freebsd --cpu:amd64 src/qummy/static_files.nim
-          nim check --hints:off --os:freebsd --cpu:amd64 src/qummy.nim
+          for f in src/qummy.nim src/qummy/*.nim; do
+            nim check --hints:off --os:freebsd --cpu:amd64 "$f"
+          done

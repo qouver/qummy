@@ -94,7 +94,9 @@ jobs:
           for f in src/qummy.nim src/qummy/*.nim; do
             nim check --hints:off --styleCheck:error --warningAsError:UnusedImport "$f"
           done
-          nim check --hints:off --os:windows --cpu:amd64 src/qummy.nim
+          for f in src/qummy.nim src/qummy/*.nim; do
+            nim check --hints:off --os:windows --cpu:amd64 "$f"
+          done
           python3 -m unittest tests/test_quality_gate.py
           python3 tests/quality_gate.py
       - name: Check examples compile
