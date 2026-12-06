@@ -94,9 +94,7 @@ proc afterRecvWebSocket*(
     var pos = 2
 
     var payloadLen = (b1 and 0b01111111).int
-    if payloadLen <= 125:
-      discard
-    elif payloadLen == 126:
+    if payloadLen == 126:
       if dataEntry.bytesReceived < 4:
         return false
       var l: uint16
@@ -107,7 +105,7 @@ proc afterRecvWebSocket*(
         # RFC 6455 5.2: minimal number of bytes MUST be used to encode length.
         server.log(DebugLevel, "Dropped WebSocket, non-minimal 16-bit length")
         return true
-    else:
+    elif payloadLen == 127:
       if dataEntry.bytesReceived < 10:
         return false
       # RFC 6455 5.2: all 8 bytes are the length, big-endian. Reading only the
