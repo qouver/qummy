@@ -2,15 +2,13 @@
 ##
 ## `serve` installs handlers for SIGTERM and SIGHUP so `docker stop`,
 ## `systemctl stop`, and a bare `kill` run the same drain `close()` performs
-## instead of terminating the process outright. The handler itself only sets
-## an atomic flag — the one operation that is safe in a signal context — and
-## a watcher thread performs the actual `close()` call, which is documented
-## safe to call concurrently while the server is running. The previously
-## installed handlers are restored when `serve` returns. Signals are
-## process-wide and the flag stays set, so one SIGTERM closes *every*
-## watching server in the process — the right behavior for a supervisor
-## stopping the whole process. There is still no config reload — restart
-## is the reload story.
+## instead of terminating the process outright. The handler sets an atomic
+## flag (the one operation safe in a signal context), and a watcher thread
+## calls `close()`, which is safe to call concurrently while the server
+## runs. `serve` restores the previous handlers when it returns. Signals are
+## process-wide and the flag stays set, so one SIGTERM closes every watching
+## server in the process, matching a supervisor stopping the whole process.
+## There is no config reload; restart the process to reload configuration.
 ##
 ## On Windows this module is empty: the equivalent (`SetConsoleCtrlHandler`)
 ## is out of scope for now, and `close()` from application code remains the
@@ -48,10 +46,10 @@ when defined(posix) and not defined(nimdoc):
     closeProc: proc (server: Server) {.raises: [], gcsafe.}
   ): ShutdownSignalWatch {.raises: [], gcsafe.} =
     ## Installs the SIGTERM/SIGHUP handlers and starts the watcher thread
-    ## that turns a signal into `closeProc(server)` — `serve` passes the
-    ## public `close()`, so a signal runs the full shutdown drain. Returns
-    ## nil if signal installation or watcher thread startup fails; serving
-    ## then proceeds without signal handling.
+    ## that turns a signal into `closeProc(server)`. `serve` passes the public
+    ## `close()`, so a signal runs the full shutdown drain. Returns nil if
+    ## signal installation or watcher thread startup fails; serving then
+    ## proceeds without signal handling.
     shutdownSignalSeen.store(false, moRelease)
     result = cast[ShutdownSignalWatch](
       allocShared0(sizeof(ShutdownSignalWatchObj))

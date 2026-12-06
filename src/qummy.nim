@@ -51,8 +51,8 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
   ## In-flight request handler calls will be allowed to finish.
   ## No additional handler calls will be dispatched even if they are queued.
   ## Safe to call concurrently from multiple threads while the server is
-  ## running. Once `close` or `serve` has returned the handle is invalid —
-  ## do not call `close` again on it.
+  ## running. After `close` or `serve` returns, the handle is invalid; do not
+  ## call `close` on it again.
   # Before any state transition: a readiness probe must see the drain the
   # moment shutdown begins, not after the reactors wind down.
   server.impl.drainingFlag.store(true, moRelease)
@@ -486,9 +486,9 @@ proc bytesWritten*(server: Server): int {.raises: [], gcsafe.} =
   server.impl.totalBytesWritten.load(moRelaxed)
 
 proc waitUntilReady*(server: Server, timeout: float = 10) {.raises: [QummyError].} =
-  ## Blocks until the server is ready to receive requests or the timeout
-  ## (in seconds) has passed — useful in tests that must know the server is
-  ## ready before sending requests. Returns immediately if already ready.
+  ## Blocks until the server accepts requests or `timeout` seconds elapse.
+  ## Use this in tests before sending requests. Returns immediately if the
+  ## server is already ready.
   let start = getMonoTime()
   while true:
     if server.impl.serving.load(moAcquire):
