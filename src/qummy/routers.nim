@@ -289,12 +289,7 @@ proc defaultNotFoundHandler(request: Request) =
 
   var headers: HttpHeaders
   headers["Content-Type"] = "text/html"
-
-  if request.httpMethod == "HEAD":
-    headers["Content-Length"] = $body.len
-    request.respond(404, headers)
-  else:
-    request.respond(404, headers, body)
+  request.respond(404, headers, body)
 
 proc defaultMethodNotAllowedHandler(request: Request) =
   const body = "<h1>Method Not Allowed</h1>"
@@ -304,12 +299,7 @@ proc defaultMethodNotAllowedHandler(request: Request) =
   let allow = request.allowedMethods()
   if allow.len > 0:
     headers["Allow"] = allow
-
-  if request.httpMethod == "HEAD":
-    headers["Content-Length"] = $body.len
-    request.respond(405, headers)
-  else:
-    request.respond(405, headers, body)
+  request.respond(405, headers, body)
 
 const maxStackSegments = 32
 
