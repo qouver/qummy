@@ -6,7 +6,7 @@ name: macOS retry
 # test result, so it is retried automatically here — but only that kind: a
 # cancelled or failure-conclusion run (GitHub records a never-started
 # cancelled job as a run-level failure) that executed any step was stopped
-# or a human and stays cancelled.
+# by a timeout or a human and stays cancelled.
 
 on:
   workflow_run:
@@ -45,4 +45,4 @@ jobs:
             exit 0
           fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
-          echo "run $RUN_ID had zero executed steps (runner never acquired); rerun kicked, attempt $((ATTEMPT + 1)) of 2"
+          echo "run $RUN_ID had zero executed steps (runner never acquired); rerun kicked, attempt $((ATTEMPT + 1)) of 3"
