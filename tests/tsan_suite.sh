@@ -42,8 +42,12 @@ tests=(
   test_inline_stream_backpressure
 )
 
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
 for t in "${tests[@]}"; do
   nim c -r -d:useMalloc \
     --passC:-fsanitize=thread --passL:-fsanitize=thread \
-    -o:"/tmp/tsan_$t" "tests/$t.nim"
+    --nimcache:"$work/nimcache" \
+    -o:"$work/tsan_$t" "tests/$t.nim"
 done
