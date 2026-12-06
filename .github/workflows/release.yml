@@ -17,7 +17,7 @@ concurrency:
 jobs:
   verify:
     # The tag is only published after this job has rebuilt it and re-proved the
-    # overlap fix, so a broken tag never reaches qouver-api's pinned version.
+    # overlap fix, so a broken tag never reaches downstream consumers.
     name: verify ${{ github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -29,7 +29,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Tagged commit must be on main
-        # The tag ruleset (id 28286082) restricts creation as well as deletion
+        # The tag ruleset restricts creation as well as deletion
         # and force-moves, so a tag on a stale commit is already refused at
         # push time. This gate is defence-in-depth behind that restriction:
         # fail closed unless the tagged commit is reachable from main.
@@ -110,10 +110,10 @@ jobs:
           set -euo pipefail
           nim c -r -d:useMalloc \
             --passC:-fsanitize=address --passL:-fsanitize=address \
-            tests/test_overlappingrecv.nim
+            -o:/tmp/test_overlappingrecv tests/test_overlappingrecv.nim
           nim c -r -d:useMalloc \
             --passC:-fsanitize=address --passL:-fsanitize=address \
-            tests/test_multipart_stream.nim
+            -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
       - name: Every overlapping shift must still abort under ASan with copyMem
         env:
           ASAN_OPTIONS: detect_leaks=0
