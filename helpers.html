@@ -134,12 +134,12 @@
 
 </ul>
 <ul class="simple nested-toc-section">sendComment
-  <li><a class="reference" href="#sendComment%2CResponseStream%2Cstring" title="sendComment(stream: var ResponseStream; comment = &quot;keep-alive&quot;): bool">sendComment(stream: var ResponseStream; comment = &quot;keep-alive&quot;): bool</a></li>
+  <li><a class="reference" href="#sendComment%2CResponseStream%2Csinkstring" title="sendComment(stream: var ResponseStream; comment: sink string = &quot;keep-alive&quot;): bool">sendComment(stream: var ResponseStream; comment: sink string = &quot;keep-alive&quot;): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">sendEvent
-  <li><a class="reference" href="#sendEvent%2CResponseStream%2Cstring%2Cstring%2Cstring%2Cint" title="sendEvent(stream: var ResponseStream; data: string; event = &quot;&quot;; id = &quot;&quot;;
-          retryMs = -1): bool">sendEvent(stream: var ResponseStream; data: string; event = &quot;&quot;; id = &quot;&quot;;
+  <li><a class="reference" href="#sendEvent%2CResponseStream%2Csinkstring%2Cstring%2Cstring%2Cint" title="sendEvent(stream: var ResponseStream; data: sink string; event = &quot;&quot;; id = &quot;&quot;;
+          retryMs = -1): bool">sendEvent(stream: var ResponseStream; data: sink string; event = &quot;&quot;; id = &quot;&quot;;
           retryMs = -1): bool</a></li>
 
 </ul>
@@ -171,7 +171,7 @@
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="response_io.html">response_io</a>
+    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="stream_registry.html">stream_registry</a>, <a class="reference external" href="response_io.html">response_io</a>
   </dl>
 </div>
 <div class="section" id="12">
@@ -343,9 +343,9 @@
 
 </div>
 <div id="sendComment-procs-all">
-  <div id="sendComment,ResponseStream,string">
-  <dt><pre><span class="Keyword">proc</span> <a href="#sendComment%2CResponseStream%2Cstring"><span class="Identifier">sendComment</span></a><span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="server_types.html#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">;</span> <span class="Identifier">comment</span> <span class="Other">=</span> <span class="StringLit">&quot;keep-alive&quot;</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span>
+  <div id="sendComment,ResponseStream,sinkstring">
+  <dt><pre><span class="Keyword">proc</span> <a href="#sendComment%2CResponseStream%2Csinkstring"><span class="Identifier">sendComment</span></a><span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="server_types.html#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">;</span> <span class="Identifier">comment</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;keep-alive&quot;</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -356,10 +356,10 @@
 
 </div>
 <div id="sendEvent-procs-all">
-  <div id="sendEvent,ResponseStream,string,string,string,int">
-  <dt><pre><span class="Keyword">proc</span> <a href="#sendEvent%2CResponseStream%2Cstring%2Cstring%2Cstring%2Cint"><span class="Identifier">sendEvent</span></a><span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="server_types.html#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">event</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">id</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span>
-               <span class="Identifier">retryMs</span> <span class="Other">=</span> <span class="DecNumber">-1</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">,</span>
-    <span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <div id="sendEvent,ResponseStream,sinkstring,string,string,int">
+  <dt><pre><span class="Keyword">proc</span> <a href="#sendEvent%2CResponseStream%2Csinkstring%2Cstring%2Cstring%2Cint"><span class="Identifier">sendEvent</span></a><span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="server_types.html#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">;</span> <span class="Identifier">data</span><span class="Other">:</span> <span class="Identifier">sink</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">event</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span>
+               <span class="Identifier">id</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">retryMs</span> <span class="Other">=</span> <span class="DecNumber">-1</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Writes one Server-Sent Event. Every line of <tt class="docutils literal"><span class="pre"><span class="Identifier">data</span></span></tt> becomes its own <tt class="docutils literal"><span class="pre"><span class="Identifier">data</span><span class="Punctuation">:</span></span></tt> line, as the EventSource algorithm requires; <tt class="docutils literal"><span class="pre"><span class="Operator">\</span><span class="Identifier">r</span><span class="Operator">\</span><span class="Identifier">n</span></span></tt>, <tt class="docutils literal"><span class="pre"><span class="Operator">\</span><span class="Identifier">r</span></span></tt> and <tt class="docutils literal"><span class="pre"><span class="Operator">\</span><span class="Identifier">n</span></span></tt> all separate lines. Returns false once the stream is closed or the peer has disconnected, so a broadcaster can stop without a second write.
@@ -415,7 +415,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-04 11:18:03 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-06 09:29:19 UTC</small>
       </div>
     </div>
   </div>

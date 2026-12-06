@@ -109,7 +109,7 @@
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="http_parse.html">http_parse</a>
+    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="http_parse.html">http_parse</a>
   </dl>
 </div>
 <div class="section" id="7">
@@ -133,7 +133,7 @@
     <div id="compressBody-procs-all">
   <div id="compressBody,string,CompressionEncoding">
   <dt><pre><span class="Keyword">proc</span> <a href="#compressBody%2Cstring%2CCompressionEncoding"><span class="Identifier">compressBody</span></a><span class="Other">(</span><span class="Identifier">body</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">encoding</span><span class="Other">:</span> <a href="#CompressionEncoding"><span class="Identifier">CompressionEncoding</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ZippyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><a href="common.html#QummyError"><span class="Identifier">QummyError</span></a><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Compresses <tt class="docutils literal"><span class="pre"><span class="Identifier">body</span></span></tt> using zippy at BestSpeed for the negotiated encoding.
@@ -188,7 +188,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-04 11:17:57 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-06 09:29:12 UTC</small>
       </div>
     </div>
   </div>

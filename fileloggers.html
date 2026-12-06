@@ -109,6 +109,10 @@
   <li><a class="reference" href="#log%2CFileLogger%2CLogLevel%2Cvarargs%5Bstring%2C%5D" title="log(logger: FileLogger; level: LogLevel; args: varargs[string, `$`])">log(logger: FileLogger; level: LogLevel; args: varargs[string, `$`])</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">logHandler
+  <li><a class="reference" href="#logHandler%2CFileLogger%2CLogLevel" title="logHandler(logger: FileLogger; minLevel: LogLevel = DebugLevel): LogHandler">logHandler(logger: FileLogger; minLevel: LogLevel = DebugLevel): LogHandler</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">newFileLogger
   <li><a class="reference" href="#newFileLogger%2CFile%2Cint" title="newFileLogger(file: File; maxQueuedLines = 65536; format = lfText): FileLogger">newFileLogger(file: File; maxQueuedLines = 65536; format = lfText): FileLogger</a></li>
 <li><a class="reference" href="#newFileLogger%2Cstring%2Cint" title="newFileLogger(filePath: string; maxQueuedLines = 65536; format = lfText): FileLogger">newFileLogger(filePath: string; maxQueuedLines = 65536; format = lfText): FileLogger</a></li>
@@ -247,6 +251,18 @@
 </div>
 
 </div>
+<div id="logHandler-procs-all">
+  <div id="logHandler,FileLogger,LogLevel">
+  <dt><pre><span class="Keyword">proc</span> <a href="#logHandler%2CFileLogger%2CLogLevel"><span class="Identifier">logHandler</span></a><span class="Other">(</span><span class="Identifier">logger</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a><span class="Other">;</span> <span class="Identifier">minLevel</span><span class="Other">:</span> <a href="common.html#LogLevel"><span class="Identifier">LogLevel</span></a> <span class="Other">=</span> <span class="Identifier">DebugLevel</span><span class="Other">)</span><span class="Other">:</span> <a href="common.html#LogHandler"><span class="Identifier">LogHandler</span></a> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    Returns a <tt class="docutils literal"><span class="pre"><span class="Identifier">LogHandler</span></span></tt> forwarding entries at or above <tt class="docutils literal"><span class="pre"><span class="Identifier">minLevel</span></span></tt> to <tt class="docutils literal"><span class="pre"><span class="Identifier">logger</span></span></tt>, so a <tt class="docutils literal"><span class="pre"><span class="Identifier">FileLogger</span></span></tt> plugs directly into <tt class="docutils literal"><span class="pre"><span class="Identifier">newServer</span></span></tt>.
+    
+  </dd>
+</div>
+
+</div>
 <div id="newFileLogger-procs-all">
   <div id="newFileLogger,File,int">
   <dt><pre><span class="Keyword">proc</span> <a href="#newFileLogger%2CFile%2Cint"><span class="Identifier">newFileLogger</span></a><span class="Other">(</span><span class="Identifier">file</span><span class="Other">:</span> <span class="Identifier">File</span><span class="Other">;</span> <span class="Identifier">maxQueuedLines</span> <span class="Other">=</span> <span class="DecNumber">65536</span><span class="Other">;</span> <span class="Identifier">format</span> <span class="Other">=</span> <span class="Identifier">lfText</span><span class="Other">)</span><span class="Other">:</span> <a href="#FileLogger"><span class="Identifier">FileLogger</span></a> {.
@@ -278,7 +294,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-04 11:17:54 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-06 09:29:16 UTC</small>
       </div>
     </div>
   </div>

@@ -72,6 +72,8 @@
   isIpv6*: bool
   v4Net*, v4Mask*: uint32
   v6Net*, v6Mask*: array[16, uint8]">CidrBlock</a></li>
+<li><a class="reference" href="#ClearStreamProc" title="ClearStreamProc = proc (reactor: Reactor; clientSocket: SocketHandle;
+                        clientId: uint64) {.raises: [], gcsafe.}">ClearStreamProc</a></li>
 <li><a class="reference" href="#CloseReason" title="CloseReason = enum
   crNone,                   ## Not closed through a counted path
   crRecvEof,                ## recv() == 0: the peer half-closed and the connection closed
@@ -118,6 +120,7 @@
     pipelinedQueued*: bool
     sendsWaitingForUpgrade*: seq[OutgoingBuffer]
     requestCounter*: int
+    activeRequestGen*: uint64
     armedEvents*: set[Event]
     lastActivityAt*: int64
     lastWriteAt*: int64
@@ -128,6 +131,12 @@
                           clientDataEntry: DataEntry;
                           encodedResponse: sink OutgoingBuffer): bool {.
     raises: [IOSelectorsException], gcsafe.}">DeliverInlineProc</a></li>
+<li><a class="reference" href="#DeliverResponseProc" title="DeliverResponseProc = proc (request: Request;
+                            encodedResponse: sink OutgoingBuffer) {.raises: [],
+    gcsafe.}">DeliverResponseProc</a></li>
+<li><a class="reference" href="#EnqueueStreamProc" title="EnqueueStreamProc = proc (reactor: Reactor; stream: ResponseStream;
+                          encoded: sink OutgoingBuffer; op: StreamOp): bool {.
+    raises: [], gcsafe.}">EnqueueStreamProc</a></li>
 <li><a class="reference" href="#IncomingConnection" title="IncomingConnection = tuple[clientSocket: SocketHandle, remoteAddress: string]">IncomingConnection</a></li>
 <li><a class="reference" href="#IncomingFrameState" title="IncomingFrameState = object
   opcode*: uint8
@@ -153,12 +162,14 @@
   data*: string">Message</a></li>
 <li><a class="reference" href="#MessageKind" title="MessageKind = enum
   TextMessage, BinaryMessage, Ping, Pong">MessageKind</a></li>
+<li><a class="reference" href="#Middleware" title="Middleware = proc (request: Request; next: RequestHandler) {.gcsafe.}">Middleware</a></li>
 <li><a class="reference" href="#OutgoingBuffer" title="OutgoingBuffer = object
   clientSocket*: SocketHandle
   clientId*: uint64
   closeConnection*, isWebSocketUpgrade*, isCloseFrame*: bool
   isStreamContinuation*: bool
   countedBytes*: int
+  requestGeneration*: uint64
   buffer1*, buffer2*: string
   bytesSent*: int
   hasFile*: bool             ## True when the body streams from `fileFd`.
@@ -222,35 +233,30 @@
   closingWebSockets*: HashSet[WebSocket]
   activeWebSockets*: HashSet[WebSocket]
   activeWebSocketsLen*: Atomic[int]
-  activeStreams*: HashSet[tuple[clientSocket: SocketHandle, clientId: uint64]]
   activeStreamsLen*: Atomic[int]
   activeStreamSerials*: Table[tuple[clientSocket: SocketHandle, clientId: uint64],
                               uint64]
+  activeStreamGens*: Table[tuple[clientSocket: SocketHandle, clientId: uint64],
+                           uint64]
   streamSerial*: Atomic[uint64]
+  requestSerial*: uint64
+  activeInlineRequestGen*: Atomic[uint64]
   liveWebSocketCount*: int
   goneEventQueuesPending*: int
   closeDancesPending*: int
   rrNextReactor*: int
-  deliverInline*: DeliverInlineProc">ReactorObj</a></li>
+  deliverInline*: DeliverInlineProc
+  clearStreamHook*: ClearStreamProc
+  streamRegisteredHook*: StreamRegisteredProc
+  enqueueStreamHook*: EnqueueStreamProc">ReactorObj</a></li>
 <li><a class="reference" href="#Request" title="Request = ptr RequestObj">Request</a></li>
+<li><a class="reference" href="#RequestErrorHandler" title="RequestErrorHandler = proc (request: Request; e: ref Exception) {.gcsafe.}">RequestErrorHandler</a></li>
 <li><a class="reference" href="#RequestHandler" title="RequestHandler = proc (request: Request) {.gcsafe.}">RequestHandler</a></li>
-<li><a class="reference" href="#RequestObj" title="RequestObj = object
-  httpVersion*: HttpVersion  ## HTTP version from the request line.
-  httpMethod*: string        ## HTTP method from the request line.
-  uri*: string               ## Raw URI from the HTTP request line.
-  path*: string              ## Decoded request URI path.
-  queryParams*: QueryParams  ## Decoded request query parameter key-value pairs.
-  pathParams*: PathParams    ## Router named path parameter key-value pairs.
-  headers*: HttpHeaders      ## HTTP headers key-value pairs.
-  body*: string              ## Request body.
-  responseHeaders*: HttpHeaders ## Headers merged into the response on `respond`/`startStream`.
+<li><a class="reference" href="#RequestInternalObj" title="RequestInternalObj = object
   cookiesParsed*: bool       ## Per-request cookie parse cache, reset with the pool slot.
   parsedCookies*: seq[(string, string)] ## Cached result of `cookies()`.
   clientIpCached*: bool      ## Per-request `clientIp()` cache, reset with the pool slot.
   cachedClientIp*: string    ## Cached result of `clientIp()`.
-  remoteAddress*: string     ## Network address of the request sender.
-  locals*: RequestLocals     ## Per-request key-value storage reset on pool reuse.
-  responseStatus*: int       ## HTTP status code written for this request (0 if none yet).
   server*: Server
   clientSocket*: SocketHandle
   clientId*: uint64
@@ -261,21 +267,38 @@
   allowMethods*: string
   inlineDataEntry*: DataEntry
   inlineNeedsClose*: ptr bool
-  streamSerial*: uint64      ## Serial of the stream this request started (0 = none); copied by the termination fallback.">RequestObj</a></li>
+  streamSerial*: uint64      ## Serial of the stream this request started (0 = none); copied by the termination fallback.
+  requestGeneration*: uint64 ## Per-request generation stamp (0 = inactive/pooled).
+  deliverResponse*: DeliverResponseProc ## Optional internal delivery port (socket-free tests).">RequestInternalObj</a></li>
+<li><a class="reference" href="#RequestObj" title="RequestObj = object
+  httpVersion*: HttpVersion  ## HTTP version from the request line.
+  httpMethod*: string        ## HTTP method from the request line.
+  uri*: string               ## Raw URI from the HTTP request line.
+  path*: string              ## Decoded request URI path.
+  queryParams*: QueryParams  ## Decoded request query parameter key-value pairs.
+  pathParams*: PathParams    ## Router named path parameter key-value pairs.
+  headers*: HttpHeaders      ## HTTP headers key-value pairs.
+  body*: string              ## Request body.
+  responseHeaders*: HttpHeaders ## Headers merged into the response on `respond`/`startStream`.
+  remoteAddress*: string     ## Network address of the request sender.
+  locals*: RequestLocals     ## Per-request key-value storage reset on pool reuse.
+  responseStatus*: int       ## HTTP status code written for this request (0 if none yet).">RequestObj</a></li>
 <li><a class="reference" href="#ResponseState" title="ResponseState = enum
   rsFresh, rsStreaming, rsResponded, rsUpgraded">ResponseState</a></li>
-<li><a class="reference" href="#ResponseStream" title="ResponseStream = object
+<li><a class="reference" href="#ResponseStream" title="ResponseStream = object">ResponseStream</a></li>
+<li><a class="reference" href="#ResponseStreamInternalObj" title="ResponseStreamInternalObj = object
   server*: Server
   clientSocket*: SocketHandle
   clientId*: uint64
   reactorIdx*: uint16
   serial*: uint64            ## Distinguishes this stream from a later one on the same connection.
+  requestGeneration*: uint64 ## Generation of the Request that started this stream.
   request*: Request
   inlineDataEntry*: DataEntry
   inlineNeedsClose*: ptr bool
   closeConnection*: bool
   isHead*: bool
-  closed*: bool">ResponseStream</a></li>
+  closed*: bool">ResponseStreamInternalObj</a></li>
 <li><a class="reference" href="#SendResult" title="SendResult = enum
   srSent, srWouldBlock, srError">SendResult</a></li>
 <li><a class="reference" href="#Server" title="Server = ptr ServerObj">Server</a></li>
@@ -304,45 +327,13 @@
   fileTransferTimeout*: float64
   trustedProxies*: seq[string] ## CIDR blocks (or the literal `&quot;unix&quot;`) whose `X-Forwarded-For` is read.
   maxConnectionsPerPeer*: int ## Cap on simultaneous connections from one transport peer (0 = no cap).
-  overloadRetryAfter*: int   ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).">ServerConfig</a></li>
-<li><a class="reference" href="#ServerLifecycleState" title="ServerLifecycleState = enum
-  ssInit = 0, ssServing = 1, ssClosing = 2, ssClosed = 3">ServerLifecycleState</a></li>
-<li><a class="reference" href="#ServerMetrics" title="ServerMetrics = object
-  activeConnections*: int
-  activeWebSockets*: int
-  queuedTasks*: int
-  busyWorkers*: int
-  requestsTotal*: int
-  responses2xxTotal*: int
-  responses3xxTotal*: int
-  responses4xxTotal*: int
-  responses5xxTotal*: int
-  bytesReadTotal*: int
-  bytesWrittenTotal*: int
-  connectionsRejectedTotal*: int
-  perPeerConnectionsRejectedTotal*: int
-  tasksRejectedTotal*: int
-  acceptFailuresTotal*: int
-  slowConsumersClosedTotal*: int
-  websocketsDroppedTotal*: int
-  retainedEventBytes*: int
-  eventBytesDroppedTotal*: int">ServerMetrics</a></li>
-<li><a class="reference" href="#ServerObj" title="ServerObj = object
+  overloadRetryAfter*: int   ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).
+  compressionThreshold*: int = 2048 ## Minimum response body length in bytes eligible for automatic
+                                    ## gzip/deflate compression (0 disables automatic compression).">ServerConfig</a></li>
+<li><a class="reference" href="#ServerInternalObj" title="ServerInternalObj = object
   handler*: RequestHandler
   websocketHandler*: WebSocketHandler
   logHandler*: LogHandler
-  maxHeadersLen*, maxBodyLen*, maxMessageLen*: int
-  maxConnections*, maxQueuedTasks*, maxQueuedBytes*: int
-  tcpNoDelay*: bool
-  inlineHandler*: bool
-  ioThreads*: int
-  headerTimeout*, bodyTimeout*, idleTimeout*, writeTimeout*: float64
-  websocketIdleTimeout*: float64
-  shutdownDrainTimeout*: float64
-  fileTransferTimeout*: float64
-  trustedProxies*: seq[string] ## CIDR blocks (or the literal `&quot;unix&quot;`) whose `X-Forwarded-For` is read.
-  maxConnectionsPerPeer*: int ## Cap on simultaneous connections from one transport peer (0 = no cap).
-  overloadRetryAfter*: int   ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).
   closeReasonsPrinted*: bool
   unixSocketPath*: string
   unixSocketDev*: uint64
@@ -369,12 +360,6 @@
   serving*: Atomic[bool]
   drainingFlag*: Atomic[bool] ## Set by `close()` before the drain wait begins; read lock-free by
                               ## `isDraining()` and the readiness probe.
-  destroyCalled*: bool
-  taskQueueLock*: Lock
-  taskQueueCond*: Cond
-  taskQueue*: Deque[WorkerTask] ## Retained for the public surface and partial-init teardown; live
-                                ## queues are the per-reactor `lanes` below.
-  waitingWorkers*: int       ## Retained for the public surface; the live count is per lane.
   lanes*: seq[WorkerLaneObj] ## Per-reactor worker lanes, set once in `newServer` and never resized,
                              ## so `addr lanes[i]` is stable for the life of the server.
   laneLocksInitialized*: bool
@@ -402,21 +387,45 @@
   websocketsDropped*, eventBytesDropped*: Atomic[int]
   lastRejectedLogAt*, lastAcceptFailureLogAt*: Atomic[int64]
   logHandlerFailed*: Atomic[bool]
-  maxAwaitingDispatch*: int
-  maxQueuedEventBytes*: int
   lastDroppedLogAt*, lastEventDropLogAt*: Atomic[int64]
-  retainedEventBytes*: Atomic[int]">ServerObj</a></li>
+  retainedEventBytes*: Atomic[int]">ServerInternalObj</a></li>
+<li><a class="reference" href="#ServerLifecycleState" title="ServerLifecycleState = enum
+  ssInit = 0, ssServing = 1, ssClosing = 2, ssClosed = 3">ServerLifecycleState</a></li>
+<li><a class="reference" href="#ServerMetrics" title="ServerMetrics = object
+  activeConnections*: int
+  activeWebSockets*: int
+  queuedTasks*: int
+  busyWorkers*: int
+  requestsTotal*: int
+  responses2xxTotal*: int
+  responses3xxTotal*: int
+  responses4xxTotal*: int
+  responses5xxTotal*: int
+  bytesReadTotal*: int
+  bytesWrittenTotal*: int
+  connectionsRejectedTotal*: int
+  perPeerConnectionsRejectedTotal*: int
+  tasksRejectedTotal*: int
+  acceptFailuresTotal*: int
+  slowConsumersClosedTotal*: int
+  websocketsDroppedTotal*: int
+  retainedEventBytes*: int
+  eventBytesDroppedTotal*: int">ServerMetrics</a></li>
+<li><a class="reference" href="#ServerObj" title="ServerObj = object
+  config*: ServerConfig">ServerObj</a></li>
 <li><a class="reference" href="#StreamOp" title="StreamOp = enum
   soStart, soChunk, soFinish">StreamOp</a></li>
-<li><a class="reference" href="#WebSocket" title="WebSocket = object
-  server*: Server
-  clientSocket*: SocketHandle
-  clientId*: uint64
-  reactorIdx*: uint16">WebSocket</a></li>
+<li><a class="reference" href="#StreamRegisteredProc" title="StreamRegisteredProc = proc (stream: ResponseStream): bool {.raises: [], gcsafe.}">StreamRegisteredProc</a></li>
+<li><a class="reference" href="#WebSocket" title="WebSocket = object">WebSocket</a></li>
 <li><a class="reference" href="#WebSocketEvent" title="WebSocketEvent = enum
   OpenEvent, MessageEvent, ErrorEvent, CloseEvent">WebSocketEvent</a></li>
 <li><a class="reference" href="#WebSocketHandler" title="WebSocketHandler = proc (websocket: WebSocket; event: WebSocketEvent;
                          message: Message) {.gcsafe.}">WebSocketHandler</a></li>
+<li><a class="reference" href="#WebSocketInternalObj" title="WebSocketInternalObj = object
+  server*: Server
+  clientSocket*: SocketHandle
+  clientId*: uint64
+  reactorIdx*: uint16">WebSocketInternalObj</a></li>
 <li><a class="reference" href="#WebSocketUpdate" title="WebSocketUpdate = object
   event*: WebSocketEvent
   message*: Message
@@ -514,8 +523,35 @@
                     encoded: sink OutgoingBuffer; op: StreamOp): bool</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">hash
+  <li><a class="reference" href="#hash%2CWebSocket" title="hash(websocket: WebSocket): Hash">hash(websocket: WebSocket): Hash</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">hasSelectEvent
   <li><a class="reference" href="#hasSelectEvent%2CSelectEvent" title="hasSelectEvent(ev: SelectEvent): bool">hasSelectEvent(ev: SelectEvent): bool</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">impl
+  <li><a class="reference" href="#impl%2CRequest" title="impl(request: Request): ptr RequestInternalObj">impl(request: Request): ptr RequestInternalObj</a></li>
+<li><a class="reference" href="#impl%2CServer" title="impl(server: Server): ptr ServerInternalObj">impl(server: Server): ptr ServerInternalObj</a></li>
+<li><a class="reference" href="#impl%2CResponseStream" title="impl(stream: ResponseStream): lent ResponseStreamInternalObj">impl(stream: ResponseStream): lent ResponseStreamInternalObj</a></li>
+<li><a class="reference" href="#impl%2CWebSocket" title="impl(websocket: WebSocket): lent WebSocketInternalObj">impl(websocket: WebSocket): lent WebSocketInternalObj</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">implMut
+  <li><a class="reference" href="#implMut%2CResponseStream" title="implMut(stream: var ResponseStream): var ResponseStreamInternalObj">implMut(stream: var ResponseStream): var ResponseStreamInternalObj</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">initResponseStream
+  <li><a class="reference" href="#initResponseStream%2CsinkResponseStreamInternalObj" title="initResponseStream(inner: sink ResponseStreamInternalObj): ResponseStream">initResponseStream(inner: sink ResponseStreamInternalObj): ResponseStream</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">initWebSocket
+  <li><a class="reference" href="#initWebSocket%2CsinkWebSocketInternalObj" title="initWebSocket(inner: sink WebSocketInternalObj): WebSocket">initWebSocket(inner: sink WebSocketInternalObj): WebSocket</a></li>
+
+</ul>
+<ul class="simple nested-toc-section">isResponded
+  <li><a class="reference" href="#isResponded%2CRequest" title="isResponded(request: Request): bool">isResponded(request: Request): bool</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">isStreamAlive
@@ -643,6 +679,15 @@
     
   </dd>
 </div>
+<div id="ClearStreamProc">
+  <dt><pre><a href="#ClearStreamProc"><span class="Identifier">ClearStreamProc</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">reactor</span><span class="Other">:</span> <a href="#Reactor"><span class="Identifier">Reactor</span></a><span class="Other">;</span> <span class="Identifier">clientSocket</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span><span class="Other">;</span>
+                        <span class="Identifier">clientId</span><span class="Other">:</span> <span class="Identifier">uint64</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
 <div id="CloseReason">
   <dt><pre><a href="#CloseReason"><span class="Identifier">CloseReason</span></a> <span class="Other">=</span> <span class="Keyword">enum</span>
   <span class="Identifier">crNone</span><span class="Other">,</span>                   <span class="Comment">## Not closed through a counted path</span>
@@ -697,6 +742,7 @@
     <span class="Identifier">pipelinedQueued</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
     <span class="Identifier">sendsWaitingForUpgrade</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="#OutgoingBuffer"><span class="Identifier">OutgoingBuffer</span></a><span class="Other">]</span>
     <span class="Identifier">requestCounter</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+    <span class="Identifier">activeRequestGen</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
     <span class="Identifier">armedEvents</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">set</span><span class="Other">[</span><span class="Identifier">Event</span><span class="Other">]</span>
     <span class="Identifier">lastActivityAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
     <span class="Identifier">lastWriteAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int64</span>
@@ -721,6 +767,26 @@
                           <span class="Identifier">clientDataEntry</span><span class="Other">:</span> <a href="#DataEntry"><span class="Identifier">DataEntry</span></a><span class="Other">;</span>
                           <span class="Identifier">encodedResponse</span><span class="Other">:</span> <span class="Identifier">sink</span> <a href="#OutgoingBuffer"><span class="Identifier">OutgoingBuffer</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">IOSelectorsException</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
+<div id="DeliverResponseProc">
+  <dt><pre><a href="#DeliverResponseProc"><span class="Identifier">DeliverResponseProc</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">;</span>
+                            <span class="Identifier">encodedResponse</span><span class="Other">:</span> <span class="Identifier">sink</span> <a href="#OutgoingBuffer"><span class="Identifier">OutgoingBuffer</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">gcsafe</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
+<div id="EnqueueStreamProc">
+  <dt><pre><a href="#EnqueueStreamProc"><span class="Identifier">EnqueueStreamProc</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">reactor</span><span class="Other">:</span> <a href="#Reactor"><span class="Identifier">Reactor</span></a><span class="Other">;</span> <span class="Identifier">stream</span><span class="Other">:</span> <a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">;</span>
+                          <span class="Identifier">encoded</span><span class="Other">:</span> <span class="Identifier">sink</span> <a href="#OutgoingBuffer"><span class="Identifier">OutgoingBuffer</span></a><span class="Other">;</span> <span class="Identifier">op</span><span class="Other">:</span> <a href="#StreamOp"><span class="Identifier">StreamOp</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span></span>.}</pre></dt>
   <dd>
     
     
@@ -787,6 +853,14 @@
     
   </dd>
 </div>
+<div id="Middleware">
+  <dt><pre><a href="#Middleware"><span class="Identifier">Middleware</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">;</span> <span class="Identifier">next</span><span class="Other">:</span> <a href="#RequestHandler"><span class="Identifier">RequestHandler</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.}</pre></dt>
+  <dd>
+    
+    Intercepts HTTP request handling. Call <tt class="docutils literal"><span class="pre"><span class="Identifier">next</span><span class="Punctuation">(</span><span class="Identifier">request</span><span class="Punctuation">)</span></span></tt> to continue down the chain, or write a response and return to short-circuit. Calling <tt class="docutils literal"><span class="pre"><span class="Identifier">next</span><span class="Punctuation">(</span><span class="Identifier">request</span><span class="Punctuation">)</span></span></tt> more than once is a deterministic no-op.
+    
+  </dd>
+</div>
 <div id="OutgoingBuffer">
   <dt><pre><a href="#OutgoingBuffer"><span class="Identifier">OutgoingBuffer</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">clientSocket</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span>
@@ -794,6 +868,7 @@
   <span class="Identifier">closeConnection</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">isWebSocketUpgrade</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">isCloseFrame</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
   <span class="Identifier">isStreamContinuation</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
   <span class="Identifier">countedBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">requestGeneration</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
   <span class="Identifier">buffer1</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">buffer2</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">bytesSent</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">hasFile</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>             <span class="Comment">## True when the body streams from `fileFd`.</span>
@@ -906,16 +981,22 @@
   <span class="Identifier">closingWebSockets</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">HashSet</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">]</span>
   <span class="Identifier">activeWebSockets</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">HashSet</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">]</span>
   <span class="Identifier">activeWebSocketsLen</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">activeStreams</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">HashSet</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">clientSocket</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span><span class="Other">,</span> <span class="Identifier">clientId</span><span class="Other">:</span> <span class="Identifier">uint64</span><span class="Other">]</span><span class="Other">]</span>
   <span class="Identifier">activeStreamsLen</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
   <span class="Identifier">activeStreamSerials</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">clientSocket</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span><span class="Other">,</span> <span class="Identifier">clientId</span><span class="Other">:</span> <span class="Identifier">uint64</span><span class="Other">]</span><span class="Other">,</span>
                               <span class="Identifier">uint64</span><span class="Other">]</span>
+  <span class="Identifier">activeStreamGens</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><span class="Keyword">tuple</span><span class="Other">[</span><span class="Identifier">clientSocket</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span><span class="Other">,</span> <span class="Identifier">clientId</span><span class="Other">:</span> <span class="Identifier">uint64</span><span class="Other">]</span><span class="Other">,</span>
+                           <span class="Identifier">uint64</span><span class="Other">]</span>
   <span class="Identifier">streamSerial</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">uint64</span><span class="Other">]</span>
+  <span class="Identifier">requestSerial</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
+  <span class="Identifier">activeInlineRequestGen</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">uint64</span><span class="Other">]</span>
   <span class="Identifier">liveWebSocketCount</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">goneEventQueuesPending</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">closeDancesPending</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
   <span class="Identifier">rrNextReactor</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">deliverInline</span><span class="Operator">*</span><span class="Other">:</span> <a href="#DeliverInlineProc"><span class="Identifier">DeliverInlineProc</span></a></pre></dt>
+  <span class="Identifier">deliverInline</span><span class="Operator">*</span><span class="Other">:</span> <a href="#DeliverInlineProc"><span class="Identifier">DeliverInlineProc</span></a>
+  <span class="Identifier">clearStreamHook</span><span class="Operator">*</span><span class="Other">:</span> <a href="#ClearStreamProc"><span class="Identifier">ClearStreamProc</span></a>
+  <span class="Identifier">streamRegisteredHook</span><span class="Operator">*</span><span class="Other">:</span> <a href="#StreamRegisteredProc"><span class="Identifier">StreamRegisteredProc</span></a>
+  <span class="Identifier">enqueueStreamHook</span><span class="Operator">*</span><span class="Other">:</span> <a href="#EnqueueStreamProc"><span class="Identifier">EnqueueStreamProc</span></a></pre></dt>
   <dd>
     
     Owns one independent IO event loop: selector, client socket table, response/send queues, Dekker wakeup flags, and per-reactor pools, with zero shared per-request locking on the IO hot path.
@@ -930,11 +1011,44 @@
     
   </dd>
 </div>
+<div id="RequestErrorHandler">
+  <dt><pre><a href="#RequestErrorHandler"><span class="Identifier">RequestErrorHandler</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">;</span> <span class="Identifier">e</span><span class="Other">:</span> <span class="Keyword">ref</span> <span class="Identifier">Exception</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
 <div id="RequestHandler">
   <dt><pre><a href="#RequestHandler"><span class="Identifier">RequestHandler</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.}</pre></dt>
   <dd>
     
     The Request (and any ResponseStream started from it) is valid only until the handler returns; retaining either past that is inert by design.
+    
+  </dd>
+</div>
+<div id="RequestInternalObj">
+  <dt><pre><a href="#RequestInternalObj"><span class="Identifier">RequestInternalObj</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">cookiesParsed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>       <span class="Comment">## Per-request cookie parse cache, reset with the pool slot.</span>
+  <span class="Identifier">parsedCookies</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Other">(</span><span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">]</span> <span class="Comment">## Cached result of `cookies()`.</span>
+  <span class="Identifier">clientIpCached</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Per-request `clientIp()` cache, reset with the pool slot.</span>
+  <span class="Identifier">cachedClientIp</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>    <span class="Comment">## Cached result of `clientIp()`.</span>
+  <span class="Identifier">server</span><span class="Operator">*</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a>
+  <span class="Identifier">clientSocket</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span>
+  <span class="Identifier">clientId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
+  <span class="Identifier">reactorIdx</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>
+  <span class="Identifier">reqClose</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">reqKeepAlive</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">responseState</span><span class="Operator">*</span><span class="Other">:</span> <a href="#ResponseState"><span class="Identifier">ResponseState</span></a>
+  <span class="Identifier">allowMethods</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
+  <span class="Identifier">inlineDataEntry</span><span class="Operator">*</span><span class="Other">:</span> <a href="#DataEntry"><span class="Identifier">DataEntry</span></a>
+  <span class="Identifier">inlineNeedsClose</span><span class="Operator">*</span><span class="Other">:</span> <span class="Keyword">ptr</span> <span class="Identifier">bool</span>
+  <span class="Identifier">streamSerial</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>      <span class="Comment">## Serial of the stream this request started (0 = none); copied by the termination fallback.</span>
+  <span class="Identifier">requestGeneration</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span> <span class="Comment">## Per-request generation stamp (0 = inactive/pooled).</span>
+  <span class="Identifier">deliverResponse</span><span class="Operator">*</span><span class="Other">:</span> <a href="#DeliverResponseProc"><span class="Identifier">DeliverResponseProc</span></a> <span class="Comment">## Optional internal delivery port (socket-free tests).</span></pre></dt>
+  <dd>
+    
+    
     
   </dd>
 </div>
@@ -949,24 +1063,9 @@
   <span class="Identifier">headers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">HttpHeaders</span>      <span class="Comment">## HTTP headers key-value pairs.</span>
   <span class="Identifier">body</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>              <span class="Comment">## Request body.</span>
   <span class="Identifier">responseHeaders</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">HttpHeaders</span> <span class="Comment">## Headers merged into the response on `respond`/`startStream`.</span>
-  <span class="Identifier">cookiesParsed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>       <span class="Comment">## Per-request cookie parse cache, reset with the pool slot.</span>
-  <span class="Identifier">parsedCookies</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Other">(</span><span class="Identifier">string</span><span class="Other">,</span> <span class="Identifier">string</span><span class="Other">)</span><span class="Other">]</span> <span class="Comment">## Cached result of `cookies()`.</span>
-  <span class="Identifier">clientIpCached</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>      <span class="Comment">## Per-request `clientIp()` cache, reset with the pool slot.</span>
-  <span class="Identifier">cachedClientIp</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>    <span class="Comment">## Cached result of `clientIp()`.</span>
   <span class="Identifier">remoteAddress</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>     <span class="Comment">## Network address of the request sender.</span>
   <span class="Identifier">locals</span><span class="Operator">*</span><span class="Other">:</span> <a href="common.html#RequestLocals"><span class="Identifier">RequestLocals</span></a>     <span class="Comment">## Per-request key-value storage reset on pool reuse.</span>
-  <span class="Identifier">responseStatus</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## HTTP status code written for this request (0 if none yet).</span>
-  <span class="Identifier">server</span><span class="Operator">*</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a>
-  <span class="Identifier">clientSocket</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span>
-  <span class="Identifier">clientId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
-  <span class="Identifier">reactorIdx</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>
-  <span class="Identifier">reqClose</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">reqKeepAlive</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">responseState</span><span class="Operator">*</span><span class="Other">:</span> <a href="#ResponseState"><span class="Identifier">ResponseState</span></a>
-  <span class="Identifier">allowMethods</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
-  <span class="Identifier">inlineDataEntry</span><span class="Operator">*</span><span class="Other">:</span> <a href="#DataEntry"><span class="Identifier">DataEntry</span></a>
-  <span class="Identifier">inlineNeedsClose</span><span class="Operator">*</span><span class="Other">:</span> <span class="Keyword">ptr</span> <span class="Identifier">bool</span>
-  <span class="Identifier">streamSerial</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>      <span class="Comment">## Serial of the stream this request started (0 = none); copied by the termination fallback.</span></pre></dt>
+  <span class="Identifier">responseStatus</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## HTTP status code written for this request (0 if none yet).</span></pre></dt>
   <dd>
     
     
@@ -983,12 +1082,21 @@
   </dd>
 </div>
 <div id="ResponseStream">
-  <dt><pre><a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <dt><pre><a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a> <span class="Other">=</span> <span class="Keyword">object</span></pre></dt>
+  <dd>
+    
+    Handle for writing an HTTP/1.1 chunked response incrementally (e.g. Server-Sent Events) via <tt class="docutils literal"><span class="pre"><span class="Identifier">startStream</span></span></tt>, <tt class="docutils literal"><span class="pre"><span class="Identifier">writeChunk</span></span></tt>, and <tt class="docutils literal"><span class="pre"><span class="Identifier">finish</span></span></tt>. Valid only until the handler returns: the server terminates any stream still open then, and a retained copy is inert.
+    
+  </dd>
+</div>
+<div id="ResponseStreamInternalObj">
+  <dt><pre><a href="#ResponseStreamInternalObj"><span class="Identifier">ResponseStreamInternalObj</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
   <span class="Identifier">server</span><span class="Operator">*</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a>
   <span class="Identifier">clientSocket</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span>
   <span class="Identifier">clientId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
   <span class="Identifier">reactorIdx</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span>
   <span class="Identifier">serial</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>            <span class="Comment">## Distinguishes this stream from a later one on the same connection.</span>
+  <span class="Identifier">requestGeneration</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span> <span class="Comment">## Generation of the Request that started this stream.</span>
   <span class="Identifier">request</span><span class="Operator">*</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a>
   <span class="Identifier">inlineDataEntry</span><span class="Operator">*</span><span class="Other">:</span> <a href="#DataEntry"><span class="Identifier">DataEntry</span></a>
   <span class="Identifier">inlineNeedsClose</span><span class="Operator">*</span><span class="Other">:</span> <span class="Keyword">ptr</span> <span class="Identifier">bool</span>
@@ -997,7 +1105,7 @@
   <span class="Identifier">closed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span></pre></dt>
   <dd>
     
-    Handle for writing an HTTP/1.1 chunked response incrementally (e.g. Server-Sent Events) via <tt class="docutils literal"><span class="pre"><span class="Identifier">startStream</span></span></tt>, <tt class="docutils literal"><span class="pre"><span class="Identifier">writeChunk</span></span></tt>, and <tt class="docutils literal"><span class="pre"><span class="Identifier">finish</span></span></tt>. Valid only until the handler returns: the server terminates any stream still open then, and a retained copy is inert.
+    
     
   </dd>
 </div>
@@ -1044,10 +1152,78 @@
   <span class="Identifier">fileTransferTimeout</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float64</span>
   <span class="Identifier">trustedProxies</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> <span class="Comment">## CIDR blocks (or the literal `&quot;unix&quot;`) whose `X-Forwarded-For` is read.</span>
   <span class="Identifier">maxConnectionsPerPeer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Comment">## Cap on simultaneous connections from one transport peer (0 = no cap).</span>
-  <span class="Identifier">overloadRetryAfter</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>   <span class="Comment">## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).</span></pre></dt>
+  <span class="Identifier">overloadRetryAfter</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>   <span class="Comment">## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).</span>
+  <span class="Identifier">compressionThreshold</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">2048</span> <span class="Comment">## Minimum response body length in bytes eligible for automatic</span>
+                                    <span class="Comment">## gzip/deflate compression (0 disables automatic compression).</span></pre></dt>
   <dd>
     
     Configuration options for <tt class="docutils literal"><span class="pre"><span class="Identifier">newServer</span></span></tt>. Construct via <tt class="docutils literal"><span class="pre"><span class="Identifier">defaultServerConfig</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> or <tt class="docutils literal"><span class="pre"><span class="Identifier">serverConfig</span><span class="Punctuation">(</span><span class="Operator">...</span><span class="Punctuation">)</span></span></tt> and validate via <tt class="docutils literal"><span class="pre"><span class="Identifier">validate</span><span class="Punctuation">(</span><span class="Identifier">config</span><span class="Punctuation">)</span></span></tt>.
+    
+  </dd>
+</div>
+<div id="ServerInternalObj">
+  <dt><pre><a href="#ServerInternalObj"><span class="Identifier">ServerInternalObj</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">handler</span><span class="Operator">*</span><span class="Other">:</span> <a href="#RequestHandler"><span class="Identifier">RequestHandler</span></a>
+  <span class="Identifier">websocketHandler</span><span class="Operator">*</span><span class="Other">:</span> <a href="#WebSocketHandler"><span class="Identifier">WebSocketHandler</span></a>
+  <span class="Identifier">logHandler</span><span class="Operator">*</span><span class="Other">:</span> <a href="common.html#LogHandler"><span class="Identifier">LogHandler</span></a>
+  <span class="Identifier">closeReasonsPrinted</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">unixSocketPath</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
+  <span class="Identifier">unixSocketDev</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
+  <span class="Identifier">unixSocketIno</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
+  <span class="Identifier">unixSocketOwned</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">unixListener</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">trustedCidrs</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="#CidrBlock"><span class="Identifier">CidrBlock</span></a><span class="Other">]</span>
+  <span class="Identifier">trustUnixPeer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">peerLimiter</span><span class="Operator">*</span><span class="Other">:</span> <a href="#PeerConnectionLimiter"><span class="Identifier">PeerConnectionLimiter</span></a>
+  <span class="Identifier">rejectedPerPeer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">responses2xx</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">responses3xx</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">responses4xx</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">responses5xx</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">reactors</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="#Reactor"><span class="Identifier">Reactor</span></a><span class="Other">]</span>
+  <span class="Identifier">reactorThreads</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">Thread</span><span class="Other">[</span><a href="#Reactor"><span class="Identifier">Reactor</span></a><span class="Other">]</span><span class="Other">]</span>
+  <span class="Identifier">reactorThreadsStarted</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">exitedReactors</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">reactorFailed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span>
+  <span class="Identifier">activeConnections</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">workerThreads</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">Thread</span><span class="Other">[</span><a href="#Server"><span class="Identifier">Server</span></a><span class="Other">]</span><span class="Other">]</span>
+  <span class="Identifier">threadsStarted</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">exitedWorkers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">locksInitialized</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">lifecycleState</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">uint8</span><span class="Other">]</span>
+  <span class="Identifier">closeSignalingDone</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span>
+  <span class="Identifier">serving</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span>
+  <span class="Identifier">drainingFlag</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Comment">## Set by `close()` before the drain wait begins; read lock-free by</span>
+                              <span class="Comment">## `isDraining()` and the readiness probe.</span>
+  <span class="Identifier">lanes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="#WorkerLaneObj"><span class="Identifier">WorkerLaneObj</span></a><span class="Other">]</span> <span class="Comment">## Per-reactor worker lanes, set once in `newServer` and never resized,</span>
+                             <span class="Comment">## so `addr lanes[i]` is stable for the life of the server.</span>
+  <span class="Identifier">laneLocksInitialized</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">requestPoolLock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Lock</span> <span class="Comment">## Guards `requestPool`/`requestPoolLen` now that the task queue lock</span>
+                         <span class="Comment">## is per lane.</span>
+  <span class="Identifier">laneAssignCounter</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> <span class="Comment">## Round-robin claim counter handing each spawned worker its lane.</span>
+  <span class="Identifier">requestPool</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="Identifier">requestPoolCap</span><span class="Other">,</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">]</span>
+  <span class="Identifier">requestPoolLen</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">websocketClaimed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">,</span> <span class="Identifier">bool</span><span class="Other">]</span>
+  <span class="Identifier">websocketQueues</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">,</span> <span class="Identifier">Deque</span><span class="Other">[</span><a href="#WebSocketUpdate"><span class="Identifier">WebSocketUpdate</span></a><span class="Other">]</span><span class="Other">]</span>
+  <span class="Identifier">websocketQueuesLock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Lock</span>
+  <span class="Identifier">websocketsAwaitingDispatch</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">,</span> <span class="Identifier">float64</span><span class="Other">]</span>
+  <span class="Identifier">awaitingDispatchPending</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">queuedEventBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">,</span> <span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">websocketGoneSince</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">,</span> <span class="Identifier">float64</span><span class="Other">]</span>
+  <span class="Identifier">queuedTasks</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">busyWorkers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">totalRequests</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">enqueueEpoch</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> <span class="Comment">## Bumped on every lane enqueue; an idle worker re-woken by the steal</span>
+                             <span class="Comment">## poll re-sleeps on one load when nothing was enqueued anywhere.</span>
+  <span class="Identifier">totalBytesRead</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">totalBytesWritten</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">acceptFailures</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">rejectedConnections</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">rejectedTasks</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">slowConsumerCloses</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">websocketsDropped</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">eventBytesDropped</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
+  <span class="Identifier">lastRejectedLogAt</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">lastAcceptFailureLogAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int64</span><span class="Other">]</span>
+  <span class="Identifier">logHandlerFailed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span>
+  <span class="Identifier">lastDroppedLogAt</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">lastEventDropLogAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int64</span><span class="Other">]</span>
+  <span class="Identifier">retainedEventBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span></pre></dt>
+  <dd>
+    
+    
     
   </dd>
 </div>
@@ -1089,84 +1265,7 @@
 </div>
 <div id="ServerObj">
   <dt><pre><a href="#ServerObj"><span class="Identifier">ServerObj</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
-  <span class="Identifier">handler</span><span class="Operator">*</span><span class="Other">:</span> <a href="#RequestHandler"><span class="Identifier">RequestHandler</span></a>
-  <span class="Identifier">websocketHandler</span><span class="Operator">*</span><span class="Other">:</span> <a href="#WebSocketHandler"><span class="Identifier">WebSocketHandler</span></a>
-  <span class="Identifier">logHandler</span><span class="Operator">*</span><span class="Other">:</span> <a href="common.html#LogHandler"><span class="Identifier">LogHandler</span></a>
-  <span class="Identifier">maxHeadersLen</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">maxBodyLen</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">maxMessageLen</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">maxConnections</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">maxQueuedTasks</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">maxQueuedBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">tcpNoDelay</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">inlineHandler</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">ioThreads</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">headerTimeout</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">bodyTimeout</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">idleTimeout</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">writeTimeout</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float64</span>
-  <span class="Identifier">websocketIdleTimeout</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float64</span>
-  <span class="Identifier">shutdownDrainTimeout</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float64</span>
-  <span class="Identifier">fileTransferTimeout</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float64</span>
-  <span class="Identifier">trustedProxies</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> <span class="Comment">## CIDR blocks (or the literal `&quot;unix&quot;`) whose `X-Forwarded-For` is read.</span>
-  <span class="Identifier">maxConnectionsPerPeer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Comment">## Cap on simultaneous connections from one transport peer (0 = no cap).</span>
-  <span class="Identifier">overloadRetryAfter</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>   <span class="Comment">## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).</span>
-  <span class="Identifier">closeReasonsPrinted</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">unixSocketPath</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
-  <span class="Identifier">unixSocketDev</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
-  <span class="Identifier">unixSocketIno</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
-  <span class="Identifier">unixSocketOwned</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">unixListener</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">trustedCidrs</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="#CidrBlock"><span class="Identifier">CidrBlock</span></a><span class="Other">]</span>
-  <span class="Identifier">trustUnixPeer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">peerLimiter</span><span class="Operator">*</span><span class="Other">:</span> <a href="#PeerConnectionLimiter"><span class="Identifier">PeerConnectionLimiter</span></a>
-  <span class="Identifier">rejectedPerPeer</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">responses2xx</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">responses3xx</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">responses4xx</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">responses5xx</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">reactors</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="#Reactor"><span class="Identifier">Reactor</span></a><span class="Other">]</span>
-  <span class="Identifier">reactorThreads</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">Thread</span><span class="Other">[</span><a href="#Reactor"><span class="Identifier">Reactor</span></a><span class="Other">]</span><span class="Other">]</span>
-  <span class="Identifier">reactorThreadsStarted</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">exitedReactors</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">reactorFailed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span>
-  <span class="Identifier">activeConnections</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">workerThreads</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">Thread</span><span class="Other">[</span><a href="#Server"><span class="Identifier">Server</span></a><span class="Other">]</span><span class="Other">]</span>
-  <span class="Identifier">threadsStarted</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">exitedWorkers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">locksInitialized</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">lifecycleState</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">uint8</span><span class="Other">]</span>
-  <span class="Identifier">closeSignalingDone</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span>
-  <span class="Identifier">serving</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span>
-  <span class="Identifier">drainingFlag</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span> <span class="Comment">## Set by `close()` before the drain wait begins; read lock-free by</span>
-                              <span class="Comment">## `isDraining()` and the readiness probe.</span>
-  <span class="Identifier">destroyCalled</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">taskQueueLock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Lock</span>
-  <span class="Identifier">taskQueueCond</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Cond</span>
-  <span class="Identifier">taskQueue</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Deque</span><span class="Other">[</span><a href="#WorkerTask"><span class="Identifier">WorkerTask</span></a><span class="Other">]</span> <span class="Comment">## Retained for the public surface and partial-init teardown; live</span>
-                                <span class="Comment">## queues are the per-reactor `lanes` below.</span>
-  <span class="Identifier">waitingWorkers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>       <span class="Comment">## Retained for the public surface; the live count is per lane.</span>
-  <span class="Identifier">lanes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><a href="#WorkerLaneObj"><span class="Identifier">WorkerLaneObj</span></a><span class="Other">]</span> <span class="Comment">## Per-reactor worker lanes, set once in `newServer` and never resized,</span>
-                             <span class="Comment">## so `addr lanes[i]` is stable for the life of the server.</span>
-  <span class="Identifier">laneLocksInitialized</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">requestPoolLock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Lock</span> <span class="Comment">## Guards `requestPool`/`requestPoolLen` now that the task queue lock</span>
-                         <span class="Comment">## is per lane.</span>
-  <span class="Identifier">laneAssignCounter</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> <span class="Comment">## Round-robin claim counter handing each spawned worker its lane.</span>
-  <span class="Identifier">requestPool</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">array</span><span class="Other">[</span><span class="Identifier">requestPoolCap</span><span class="Other">,</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">]</span>
-  <span class="Identifier">requestPoolLen</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">websocketClaimed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">,</span> <span class="Identifier">bool</span><span class="Other">]</span>
-  <span class="Identifier">websocketQueues</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">,</span> <span class="Identifier">Deque</span><span class="Other">[</span><a href="#WebSocketUpdate"><span class="Identifier">WebSocketUpdate</span></a><span class="Other">]</span><span class="Other">]</span>
-  <span class="Identifier">websocketQueuesLock</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Lock</span>
-  <span class="Identifier">websocketsAwaitingDispatch</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">,</span> <span class="Identifier">float64</span><span class="Other">]</span>
-  <span class="Identifier">awaitingDispatchPending</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">queuedEventBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">,</span> <span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">websocketGoneSince</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Table</span><span class="Other">[</span><a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">,</span> <span class="Identifier">float64</span><span class="Other">]</span>
-  <span class="Identifier">queuedTasks</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">busyWorkers</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">totalRequests</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">enqueueEpoch</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span> <span class="Comment">## Bumped on every lane enqueue; an idle worker re-woken by the steal</span>
-                             <span class="Comment">## poll re-sleeps on one load when nothing was enqueued anywhere.</span>
-  <span class="Identifier">totalBytesRead</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">totalBytesWritten</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">acceptFailures</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">rejectedConnections</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">rejectedTasks</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">slowConsumerCloses</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">websocketsDropped</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">eventBytesDropped</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span>
-  <span class="Identifier">lastRejectedLogAt</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">lastAcceptFailureLogAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int64</span><span class="Other">]</span>
-  <span class="Identifier">logHandlerFailed</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">bool</span><span class="Other">]</span>
-  <span class="Identifier">maxAwaitingDispatch</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">maxQueuedEventBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">lastDroppedLogAt</span><span class="Operator">*</span><span class="Other">,</span> <span class="Identifier">lastEventDropLogAt</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int64</span><span class="Other">]</span>
-  <span class="Identifier">retainedEventBytes</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">Atomic</span><span class="Other">[</span><span class="Identifier">int</span><span class="Other">]</span></pre></dt>
+  <span class="Identifier">config</span><span class="Operator">*</span><span class="Other">:</span> <a href="#ServerConfig"><span class="Identifier">ServerConfig</span></a></pre></dt>
   <dd>
     
     
@@ -1182,12 +1281,16 @@
     
   </dd>
 </div>
+<div id="StreamRegisteredProc">
+  <dt><pre><a href="#StreamRegisteredProc"><span class="Identifier">StreamRegisteredProc</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
 <div id="WebSocket">
-  <dt><pre><a href="#WebSocket"><span class="Identifier">WebSocket</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
-  <span class="Identifier">server</span><span class="Operator">*</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a>
-  <span class="Identifier">clientSocket</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span>
-  <span class="Identifier">clientId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
-  <span class="Identifier">reactorIdx</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span></pre></dt>
+  <dt><pre><a href="#WebSocket"><span class="Identifier">WebSocket</span></a> <span class="Other">=</span> <span class="Keyword">object</span></pre></dt>
   <dd>
     
     
@@ -1206,6 +1309,18 @@
 <div id="WebSocketHandler">
   <dt><pre><a href="#WebSocketHandler"><span class="Identifier">WebSocketHandler</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">websocket</span><span class="Other">:</span> <a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">;</span> <span class="Identifier">event</span><span class="Other">:</span> <a href="#WebSocketEvent"><span class="Identifier">WebSocketEvent</span></a><span class="Other">;</span>
                          <span class="Identifier">message</span><span class="Other">:</span> <a href="#Message"><span class="Identifier">Message</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
+<div id="WebSocketInternalObj">
+  <dt><pre><a href="#WebSocketInternalObj"><span class="Identifier">WebSocketInternalObj</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">server</span><span class="Operator">*</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a>
+  <span class="Identifier">clientSocket</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span>
+  <span class="Identifier">clientId</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint64</span>
+  <span class="Identifier">reactorIdx</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">uint16</span></pre></dt>
   <dd>
     
     
@@ -1522,10 +1637,14 @@
 <div id="clearActiveStream-procs-all">
   <div id="clearActiveStream,Reactor,SocketHandle,uint64">
   <dt><pre><span class="Keyword">proc</span> <a href="#clearActiveStream%2CReactor%2CSocketHandle%2Cuint64"><span class="Identifier">clearActiveStream</span></a><span class="Other">(</span><span class="Identifier">reactor</span><span class="Other">:</span> <a href="#Reactor"><span class="Identifier">Reactor</span></a><span class="Other">;</span> <span class="Identifier">clientSocket</span><span class="Other">:</span> <span class="Identifier">SocketHandle</span><span class="Other">;</span>
-                       <span class="Identifier">clientId</span><span class="Other">:</span> <span class="Identifier">uint64</span><span class="Other">)</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+                       <span class="Identifier">clientId</span><span class="Other">:</span> <span class="Identifier">uint64</span><span class="Other">)</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+    <span class="Identifier">deprecated</span><span class="Other">:</span> <span class="StringLit">&quot;use stream_registry.unregisterStream&quot;</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
+    <div class="deprecation-message">
+  <b>Deprecated:</b> use stream_registry.unregisterStream
+</div>
+
     
     
   </dd>
@@ -1560,8 +1679,24 @@
   <div id="enqueueStreamBuffer,Reactor,ResponseStream,sinkOutgoingBuffer,StreamOp">
   <dt><pre><span class="Keyword">proc</span> <a href="#enqueueStreamBuffer%2CReactor%2CResponseStream%2CsinkOutgoingBuffer%2CStreamOp"><span class="Identifier">enqueueStreamBuffer</span></a><span class="Other">(</span><span class="Identifier">reactor</span><span class="Other">:</span> <a href="#Reactor"><span class="Identifier">Reactor</span></a><span class="Other">;</span> <span class="Identifier">stream</span><span class="Other">:</span> <a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">;</span>
                          <span class="Identifier">encoded</span><span class="Other">:</span> <span class="Identifier">sink</span> <a href="#OutgoingBuffer"><span class="Identifier">OutgoingBuffer</span></a><span class="Other">;</span> <span class="Identifier">op</span><span class="Other">:</span> <a href="#StreamOp"><span class="Identifier">StreamOp</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.
-    <span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">,</span> <span class="Identifier">WriteIOEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+    <span class="Identifier">deprecated</span><span class="Other">:</span> <span class="StringLit">&quot;use stream_registry.dispatchStream&quot;</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    <div class="deprecation-message">
+  <b>Deprecated:</b> use stream_registry.dispatchStream
+</div>
+
+    
+    
+  </dd>
+</div>
+
+</div>
+<div id="hash-procs-all">
+  <div id="hash,WebSocket">
+  <dt><pre><span class="Keyword">proc</span> <a href="#hash%2CWebSocket"><span class="Identifier">hash</span></a><span class="Other">(</span><span class="Identifier">websocket</span><span class="Other">:</span> <a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">Hash</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+                                        <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     
@@ -1582,12 +1717,103 @@
 </div>
 
 </div>
-<div id="isStreamAlive-procs-all">
-  <div id="isStreamAlive,ResponseStream">
-  <dt><pre><span class="Keyword">proc</span> <a href="#isStreamAlive%2CResponseStream"><span class="Identifier">isStreamAlive</span></a><span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+<div id="impl-procs-all">
+  <div id="impl,Request">
+  <dt><pre><span class="Keyword">proc</span> <a href="#impl%2CRequest"><span class="Identifier">impl</span></a><span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">ptr</span> <a href="#RequestInternalObj"><span class="Identifier">RequestInternalObj</span></a> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
+<div id="impl,Server">
+  <dt><pre><span class="Keyword">proc</span> <a href="#impl%2CServer"><span class="Identifier">impl</span></a><span class="Other">(</span><span class="Identifier">server</span><span class="Other">:</span> <a href="#Server"><span class="Identifier">Server</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">ptr</span> <a href="#ServerInternalObj"><span class="Identifier">ServerInternalObj</span></a> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
+    
+    
+  </dd>
+</div>
+<div id="impl,ResponseStream">
+  <dt><pre><span class="Keyword">proc</span> <a href="#impl%2CResponseStream"><span class="Identifier">impl</span></a><span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">lent</span> <a href="#ResponseStreamInternalObj"><span class="Identifier">ResponseStreamInternalObj</span></a> {.<span class="Identifier">inline</span><span class="Other">,</span>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
+<div id="impl,WebSocket">
+  <dt><pre><span class="Keyword">proc</span> <a href="#impl%2CWebSocket"><span class="Identifier">impl</span></a><span class="Other">(</span><span class="Identifier">websocket</span><span class="Other">:</span> <a href="#WebSocket"><span class="Identifier">WebSocket</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">lent</span> <a href="#WebSocketInternalObj"><span class="Identifier">WebSocketInternalObj</span></a> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
+
+</div>
+<div id="implMut-procs-all">
+  <div id="implMut,ResponseStream">
+  <dt><pre><span class="Keyword">proc</span> <a href="#implMut%2CResponseStream"><span class="Identifier">implMut</span></a><span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Keyword">var</span> <a href="#ResponseStreamInternalObj"><span class="Identifier">ResponseStreamInternalObj</span></a> {.
+    <span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
+
+</div>
+<div id="initResponseStream-procs-all">
+  <div id="initResponseStream,sinkResponseStreamInternalObj">
+  <dt><pre><span class="Keyword">proc</span> <a href="#initResponseStream%2CsinkResponseStreamInternalObj"><span class="Identifier">initResponseStream</span></a><span class="Other">(</span><span class="Identifier">inner</span><span class="Other">:</span> <span class="Identifier">sink</span> <a href="#ResponseStreamInternalObj"><span class="Identifier">ResponseStreamInternalObj</span></a><span class="Other">)</span><span class="Other">:</span> <a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a> {.
+    <span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
+
+</div>
+<div id="initWebSocket-procs-all">
+  <div id="initWebSocket,sinkWebSocketInternalObj">
+  <dt><pre><span class="Keyword">proc</span> <a href="#initWebSocket%2CsinkWebSocketInternalObj"><span class="Identifier">initWebSocket</span></a><span class="Other">(</span><span class="Identifier">inner</span><span class="Other">:</span> <span class="Identifier">sink</span> <a href="#WebSocketInternalObj"><span class="Identifier">WebSocketInternalObj</span></a><span class="Other">)</span><span class="Other">:</span> <a href="#WebSocket"><span class="Identifier">WebSocket</span></a> {.<span class="Identifier">inline</span><span class="Other">,</span>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    
+    
+  </dd>
+</div>
+
+</div>
+<div id="isResponded-procs-all">
+  <div id="isResponded,Request">
+  <dt><pre><span class="Keyword">proc</span> <a href="#isResponded%2CRequest"><span class="Identifier">isResponded</span></a><span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    True once this request has been responded to. Informational responses (1xx status codes) do not mark a request responded.
+    
+  </dd>
+</div>
+
+</div>
+<div id="isStreamAlive-procs-all">
+  <div id="isStreamAlive,ResponseStream">
+  <dt><pre><span class="Keyword">proc</span> <a href="#isStreamAlive%2CResponseStream"><span class="Identifier">isStreamAlive</span></a><span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+    <span class="Identifier">deprecated</span><span class="Other">:</span> <span class="StringLit">&quot;use stream_registry.isStreamOpen&quot;</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    <div class="deprecation-message">
+  <b>Deprecated:</b> use stream_registry.isStreamOpen
+</div>
+
     
     
   </dd>
@@ -1705,11 +1931,15 @@
 </div>
 <div id="responded-procs-all">
   <div id="responded,Request">
-  <dt><pre><span class="Keyword">proc</span> <a href="#responded%2CRequest"><span class="Identifier">responded</span></a><span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dt><pre><span class="Keyword">proc</span> <a href="#responded%2CRequest"><span class="Identifier">responded</span></a><span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="#Request"><span class="Identifier">Request</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+    <span class="Identifier">deprecated</span><span class="Other">:</span> <span class="StringLit">&quot;Use isResponded instead; responded will be removed in 0.14.0&quot;</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
-    
-    True once this request has been responded to. Informational responses (1xx status codes) do not mark a request responded.
+    <div class="deprecation-message">
+  <b>Deprecated:</b> Use isResponded instead; responded will be removed in 0.14.0
+</div>
+
+    Deprecated alias for <tt class="docutils literal"><span class="pre"><span class="Identifier">isResponded</span></span></tt>.
     
   </dd>
 </div>
@@ -1743,10 +1973,14 @@
 <div id="streamRegistered-procs-all">
   <div id="streamRegistered,ResponseStream">
   <dt><pre><span class="Keyword">proc</span> <a href="#streamRegistered%2CResponseStream"><span class="Identifier">streamRegistered</span></a><span class="Other">(</span><span class="Identifier">stream</span><span class="Other">:</span> <a href="#ResponseStream"><span class="Identifier">ResponseStream</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">bool</span> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
-    <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">deprecated</span><span class="Other">:</span> <span class="StringLit">&quot;use stream_registry.isStreamRegistered&quot;</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
+    <div class="deprecation-message">
+  <b>Deprecated:</b> use stream_registry.isStreamRegistered
+</div>
+
     
-    Shared liveness oracle for one stream (key → serial): present from <tt class="docutils literal"><span class="pre"><span class="Identifier">startStream</span></span></tt> until finish/teardown; a mismatch means an inert copy.
     
   </dd>
 </div>
@@ -1824,7 +2058,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-04 11:18:13 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-06 09:29:34 UTC</small>
       </div>
     </div>
   </div>
