@@ -82,6 +82,24 @@ template raiseInvalidBody(extra = "") =
 template raiseInvalidContentDisposition() =
   raise newException(BadRequestError, "Invalid Content-Disposition header")
 
+template raiseTooManyParts(limit: int) =
+  raise newException(
+    BadRequestError,
+    "Multipart body has more than " & $limit & " parts"
+  )
+
+template raiseTooManyPartHeaders(limit: int) =
+  raise newException(
+    BadRequestError,
+    "Multipart part has more than " & $limit & " headers"
+  )
+
+template raisePartHeadersTooLong(limit: int) =
+  raise newException(
+    BadRequestError,
+    "Multipart part headers longer than " & $limit & " bytes"
+  )
+
 proc normalizeContentType(contentType, userAgent: string): string =
   result = contentType
   # Wolfram HTTPClient in Wolfram Language uses a comma instead of
@@ -242,113 +260,6 @@ proc parseContentDisposition(
   result.name = move entryName.get
   result.filename = contentDisposition.formDataValue("filename")
 
-proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyError].} =
-  let contentType = normalizeContentType(
-    request.headers["Content-Type"],
-    request.headers["User-Agent"]
-  )
-  let
-    boundary = extractBoundary(contentType)
-    realBoundary = "--" & boundary
-    crlfBoundary = "\r\n" & realBoundary
-
-  var i: int
-  while true:
-    if i + realBoundary.len + 2 > request.body.len:
-      raiseInvalidBody("no room for boundary line")
-
-    if not equalMem(
-      request.body[i].addr,
-      realBoundary.cstring,
-      realBoundary.len
-    ):
-      raiseInvalidBody("entry does not start with boundary")
-
-    i += realBoundary.len
-
-    if request.body[i] == '-' and request.body[i + 1] == '-':
-      i += 2
-      if i == request.body.len:
-        break
-      # If we are not, allow \r\n at the end of the request body
-      if request.body.len == i + 2:
-        if request.body[i] == '\r' and request.body[i + 1] == '\n':
-          break
-      raiseInvalidBody("error with multipart body end marker")
-
-    if request.body[i] != '\r' or request.body[i + 1] != '\n':
-      raiseInvalidBody("boundary line does not end with \\r\\n")
-
-    if result.len >= defaultMaxParts:
-      raise newException(
-        BadRequestError,
-        "Multipart body has more than " & $defaultMaxParts & " parts"
-      )
-
-    i += 2
-
-    var entry: MultipartEntry
-
-    block: # Entry headers
-      var headerBytes = 0
-      while true:
-        if i >= request.body.len:
-          raiseInvalidBody("header line does not end with \\r\\n")
-
-        let
-          remaining = defaultMaxPartHeadersLen - headerBytes
-          searchLast = min(request.body.len - 1, i + max(remaining, 2) - 1)
-          lineEnd = request.body.find("\r\n", start = i, last = searchLast)
-        if lineEnd == -1:
-          if request.body.len - i > remaining:
-            raise newException(
-              BadRequestError,
-              "Multipart part headers longer than " & $defaultMaxPartHeadersLen & " bytes"
-            )
-          raiseInvalidBody("header line does not end with \\r\\n")
-
-        if lineEnd == i:
-          i += 2
-          break
-
-        if entry.headers.len >= defaultMaxPartHeaders:
-          raise newException(
-            BadRequestError,
-            "Multipart part has more than " & $defaultMaxPartHeaders & " headers"
-          )
-
-        headerBytes += (lineEnd - i) + 2
-        if headerBytes > defaultMaxPartHeadersLen:
-          raise newException(
-            BadRequestError,
-            "Multipart part headers longer than " & $defaultMaxPartHeadersLen & " bytes"
-          )
-
-        let headerLine = request.body[i ..< lineEnd]
-        entry.headers.addPartHeader(headerLine, headerLine.len)
-
-        i = lineEnd + 2
-
-    let nextBoundary =
-      if i < request.body.len:
-        request.body.find(crlfBoundary, start = i)
-      else:
-        -1
-    if nextBoundary == -1:
-      raiseInvalidBody("entry missing next boundary")
-
-    if nextBoundary > i:
-      entry.data = some((i, nextBoundary - 1))
-
-    i = nextBoundary + 2
-
-    result.add(move entry)
-
-  for entry in result.mitems:
-    let (name, filename) = parseContentDisposition(entry.headers)
-    entry.name = name
-    entry.filename = filename
-
 proc appendSlice(
   dst: var string,
   src: openArray[char],
@@ -438,10 +349,7 @@ proc feed*(
         parser.state = msEpilogue
       elif parser.buf[0] == '\r' and parser.buf[1] == '\n':
         if parser.partCount >= parser.maxParts:
-          raise newException(
-            BadRequestError,
-            "Multipart body has more than " & $parser.maxParts & " parts"
-          )
+          raiseTooManyParts(parser.maxParts)
         inc parser.partCount
         parser.buf.setLen(0)
         parser.curHeaders.setLen(0)
@@ -452,9 +360,30 @@ proc feed*(
 
     of msHeaders:
       while pos < chunk.len:
-        let ch = chunk[pos]
-        inc pos
-        parser.buf.add(ch)
+        let
+          remaining = parser.maxPartHeadersLen - parser.curHeaderBytes
+          lineLimit = max(remaining, 2)
+          allow = lineLimit - parser.buf.len
+        if allow <= 0:
+          raisePartHeadersTooLong(parser.maxPartHeadersLen)
+        let
+          scanLen = min(chunk.len - pos, allow)
+          hit = cMemchr(
+            chunk[pos].unsafeAddr,
+            cint(ord('\n')),
+            csize_t(scanLen)
+          )
+        if hit == nil:
+          parser.buf.appendSlice(chunk, pos, scanLen)
+          pos += scanLen
+          if pos < chunk.len:
+            raisePartHeadersTooLong(parser.maxPartHeadersLen)
+          break
+        let
+          lfIdx = int(cast[uint](hit) - cast[uint](chunk[0].unsafeAddr))
+          take = lfIdx - pos + 1
+        parser.buf.appendSlice(chunk, pos, take)
+        pos += take
         if parser.buf.len >= 2 and
             parser.buf[^2] == '\r' and parser.buf[^1] == '\n':
           if parser.buf.len == 2:
@@ -470,27 +399,13 @@ proc feed*(
             if onPartStart != nil:
               onPartStart(meta)
             break
-          else:
-            if parser.curHeaders.len >= parser.maxPartHeaders:
-              raise newException(
-                BadRequestError,
-                "Multipart part has more than " & $parser.maxPartHeaders & " headers"
-              )
-            if parser.curHeaderBytes + parser.buf.len > parser.maxPartHeadersLen:
-              raise newException(
-                BadRequestError,
-                "Multipart part headers longer than " & $parser.maxPartHeadersLen & " bytes"
-              )
-            parser.curHeaderBytes += parser.buf.len
-            parser.curHeaders.addPartHeader(parser.buf, parser.buf.len - 2)
-            parser.buf.setLen(0)
-        else:
-          let remaining = parser.maxPartHeadersLen - parser.curHeaderBytes
-          if parser.buf.len > max(remaining, 2):
-            raise newException(
-              BadRequestError,
-              "Multipart part headers longer than " & $parser.maxPartHeadersLen & " bytes"
-            )
+          if parser.curHeaders.len >= parser.maxPartHeaders:
+            raiseTooManyPartHeaders(parser.maxPartHeaders)
+          if parser.curHeaderBytes + parser.buf.len > parser.maxPartHeadersLen:
+            raisePartHeadersTooLong(parser.maxPartHeadersLen)
+          parser.curHeaderBytes += parser.buf.len
+          parser.curHeaders.addPartHeader(parser.buf, parser.buf.len - 2)
+          parser.buf.setLen(0)
 
     of msBody:
       let m = parser.crlfBoundary.len
@@ -579,13 +494,48 @@ proc finish*(parser: var MultipartStreamParser) {.raises: [QummyError].} =
     raiseInvalidBody("no room for boundary line")
   of msHeaders:
     if parser.curHeaderBytes + parser.buf.len > parser.maxPartHeadersLen:
-      raise newException(
-        BadRequestError,
-        "Multipart part headers longer than " & $parser.maxPartHeadersLen & " bytes"
-      )
+      raisePartHeadersTooLong(parser.maxPartHeadersLen)
     raiseInvalidBody("header line does not end with \\r\\n")
   of msBody:
     raiseInvalidBody("entry missing next boundary")
+
+proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyError].} =
+  let contentType = normalizeContentType(
+    request.headers["Content-Type"],
+    request.headers["User-Agent"]
+  )
+  var
+    parser = initMultipartParser(contentType)
+    entries: seq[MultipartEntry]
+    cur: MultipartEntry
+  let baseAddr =
+    if request.body.len > 0: cast[uint](request.body[0].unsafeAddr)
+    else: 0'u
+
+  proc onStart(meta: MultipartPartMeta) {.raises: [].} =
+    cur = MultipartEntry(
+      name: meta.name,
+      filename: meta.filename,
+      headers: meta.headers
+    )
+
+  proc onData(data: openArray[char]) {.raises: [].} =
+    if data.len > 0:
+      let start = int(cast[uint](data[0].unsafeAddr) - baseAddr)
+      cur.data = some((start, start + data.len - 1))
+
+  proc onEnd() {.raises: [].} =
+    entries.add(move cur)
+
+  if request.body.len > 0:
+    parser.feed(
+      request.body.toOpenArray(0, request.body.len - 1),
+      onStart,
+      onData,
+      onEnd
+    )
+  parser.finish()
+  result = move entries
 
 proc cleanup*(entries: seq[SpilledMultipartEntry]) {.raises: [], gcsafe.} =
   ## Removes all temporary files created for spilled multipart entries.
