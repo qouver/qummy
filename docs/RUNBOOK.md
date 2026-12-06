@@ -167,10 +167,7 @@ shaped to become an issue:
    ~10-100 ms after consecutive accept failures.
 9. Startup fd-exhaustion error context: the bare `Too many open files`
    should name the address/port, `ioThreads`, and the fd formula above.
-10. Inline-mode HTTP streams bypass the `maxQueuedBytes` stream cap: the
-    producer there is the reactor thread itself, so a runaway inline
-    `writeChunk` loop grows `outgoingBuffers` unbounded (dispatched streams
-    are capped). Related residual, covered by contract rather than code:
-    retaining a `Request` past the handler's return is inert by design per
-    the `RequestHandler` doc, but the inline `dispatchEncoded` path still
-    reads the retained request's close flag.
+10. Closed in 0.13.0: inline-mode HTTP streams now enforce `maxQueuedBytes`
+    through `src/qummy/stream_registry.nim` (`test_inline_stream_backpressure.nim`),
+    and retained `Request` copies past handler return are rejected by a
+    per-request generation stamp (`test_request_lifetime.nim`).

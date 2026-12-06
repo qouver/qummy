@@ -76,7 +76,7 @@ fixed in 2.4.2) and no 2.4.1 exists.
 Pin a specific release:
 
 ```sh
-nimble install qummy@0.12.0
+nimble install qummy@0.13.0
 ```
 
 The dependency floors in

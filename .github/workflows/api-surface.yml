@@ -29,7 +29,7 @@ name: API surface
 on:
   pull_request:
   push:
-    branches: [main, 'release/0.12.0']
+    branches: [main, 'release/0.13.0']
   workflow_dispatch:
 
 permissions:
