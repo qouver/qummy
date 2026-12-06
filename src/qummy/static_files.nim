@@ -116,6 +116,45 @@ when defined(posix) and not defined(nimdoc):
       if seg.len > 0 and seg != ".":
         dest.add seg
 
+  proc expandSymlink(
+    curFd: cint,
+    seg, root, canonicalRoot: string,
+    dirParts, parts: seq[string],
+    idx: int,
+    hopsLeft: var int,
+    nextParts: var seq[string]
+  ): bool {.raises: [].} =
+    ## Reads one symlink under `curFd` and resolves it into root-relative
+    ## `nextParts`, enforcing `hopsLeft` and root containment.
+    if hopsLeft <= 0:
+      return false
+    dec hopsLeft
+    var linkBuf = newString(maxResolvedPathLen)
+    let n = readlinkatFd(curFd, seg.cstring, linkBuf.cstring, linkBuf.len)
+    if n <= 0 or n >= linkBuf.len:
+      return false
+    linkBuf.setLen(n)
+    nextParts.setLen(0)
+    if linkBuf[0] == '/':
+      if linkBuf.startsWith(canonicalRoot):
+        linkBuf = linkBuf[canonicalRoot.len .. ^1]
+      elif linkBuf == root:
+        linkBuf.setLen(0)
+      else:
+        return false
+    else:
+      nextParts = dirParts
+    for s in linkBuf.split('/'):
+      if s == "..":
+        if nextParts.len == 0:
+          return false
+        nextParts.setLen(nextParts.len - 1)
+      elif s.len > 0 and s != ".":
+        nextParts.add s
+    for k in idx + 1 ..< parts.len:
+      nextParts.add parts[k]
+    true
+
   proc resolveStaticFile(
     rootDir: string,
     relativePath: string,
@@ -183,38 +222,17 @@ when defined(posix) and not defined(nimdoc):
         # rejected even on POSIX targets with no descriptor-path lookup.
         return
       if S_ISLNK(statBuf.st_mode):
-        if hopsLeft <= 0:
-          return
-        dec hopsLeft
-        var linkBuf = newString(maxResolvedPathLen)
-        let n = readlinkatFd(curFd, seg.cstring, linkBuf.cstring, linkBuf.len)
-        if n <= 0 or n >= linkBuf.len:
-          return
-        linkBuf.setLen(n)
         var nextParts: seq[string]
-        if linkBuf[0] == '/':
-          if linkBuf.startsWith(canonicalRoot):
-            linkBuf = linkBuf[canonicalRoot.len .. ^1]
-          elif linkBuf == root:
-            linkBuf.setLen(0)
-          else:
-            return
-        else:
-          nextParts = dirParts
-        for s in linkBuf.split('/'):
-          if s == "..":
-            if nextParts.len == 0:
-              return
-            nextParts.setLen(nextParts.len - 1)
-          elif s.len > 0 and s != ".":
-            nextParts.add s
-        for k in idx + 1 ..< parts.len:
-          nextParts.add parts[k]
+        if not expandSymlink(
+          curFd, seg, root, canonicalRoot, dirParts, parts, idx, hopsLeft,
+          nextParts
+        ):
+          return
         if curFd != rootFd:
           closeFd(curFd)
           curFd = rootFd
         dirParts.setLen(0)
-        parts = nextParts
+        parts = move nextParts
         idx = 0
         if parts.len == 0 and not tryAppendIndex():
           return
@@ -495,9 +513,7 @@ proc staticDirHandler*(
       if path.contains('\0') or '\\' in path:
         request.respond(404)
         return
-      var relative = path
-      while relative.startsWith("/"):
-        relative = relative[1 .. ^1]
+      let relative = path.strip(leading = true, trailing = false, chars = {'/'})
       for segment in relative.split('/'):
         if segment == ".." or
           (not cfg.allowDotfiles and segment.len > 1 and segment[0] == '.'):
