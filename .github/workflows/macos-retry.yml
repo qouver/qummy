@@ -1,12 +1,10 @@
 name: macOS retry
 
-# GitHub's hosted-macOS scheduler cancels a job that never acquires a runner
-# at a fixed ~15 minutes with zero steps executed, regardless of the job's
-# timeout-minutes (actions/runner#4833). That cancellation is capacity, not a
-# test result, so it is retried automatically here — but only that kind: a
-# cancelled or failure-conclusion run (GitHub records a never-started
-# cancelled job as a run-level failure) that executed any step was stopped
-# by a timeout or a human and stays cancelled.
+# GitHub's hosted macOS scheduler cancels jobs that fail to acquire a runner
+# after ~15 minutes with zero executed steps, regardless of timeout-minutes
+# (actions/runner#4833), and may mark the run as `failure`. This workflow
+# retries only runs with zero executed steps; any run that executed a step
+# was stopped by a timeout or a human and stays cancelled.
 
 on:
   workflow_run:

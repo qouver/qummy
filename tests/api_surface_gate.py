@@ -600,9 +600,9 @@ VERSION_MODULE = "src/qummy/metrics.nim"
 VERSION_VALUE = re.compile(r'const qummyversion\* = "[^"\n]*"')
 
 DEPRECATION_NOTE = (
-    " (deprecated at the baseline; the compatibility policy in MIGRATING.md "
-    "announces deprecation one minor release before removal — confirm that "
-    "window has passed and the removal is in the changelog)"
+    " (deprecated at the baseline; MIGRATING.md requires one minor release "
+    "of deprecation notice before removal: confirm that window has passed "
+    "and record the removal in the changelog)"
 )
 
 
@@ -969,7 +969,7 @@ def main() -> int:
             for sym in modules[module].unknown:
                 failures.append(
                     f"{module}: unparsed export shape {sym} ({side}); "
-                    "the parser does not know this declaration form — teach "
+                    "the parser does not know this declaration form. Update "
                     "the gate before merging"
                 )
 

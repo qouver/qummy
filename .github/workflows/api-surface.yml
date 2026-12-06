@@ -1,19 +1,14 @@
 name: API surface
 
-# Diffs the exported declaration surface of src/ (params, return types,
-# pragma/effect tags, const values, object fields, enum members) against the
-# most recent release tag reachable from the merge base, and fails on any
-# removal or structural signature change. Additions are reported, not failed.
-# Default-value-only changes are reported as default-changed, not failed:
-# they compile unchanged for every caller and the compatibility policy in
-# MIGRATING.md allows them in a minor release with a migration note. Adding
-# or rewording {.deprecated.} is reported under `deprecated`, not failed;
-# removing a deprecated symbol stays breaking. This is the enforcement half
-# of that policy.
+# Diffs the exported API surface of src/ (params, return types, pragmas, const
+# values, object fields, enum members) against the latest release tag reachable
+# from the merge base. Fails on removals or structural signature changes.
+# Additions, default-value-only changes, and {.deprecated.} changes are
+# reported without failing (see MIGRATING.md). Removing a deprecated symbol
+# still fails the check.
 #
-# No path filter on pull_request: docs-only PRs are cheap here (the diff is a
-# python script over a git archive). The push trigger covers direct pushes to
-# main, which bypass PR-required checks.
+# Runs on all pull requests (no path filter; the Python diff over git archive
+# is fast) and on direct pushes to main.
 on:
   pull_request:
   push:
@@ -70,8 +65,8 @@ jobs:
         # 8000-8999; a collision hangs suites running in two worktrees.
         run: python3 tests/port_lint.py
       - name: Lint the docs voice
-        # Tracked prose docs: no em/en dashes outside code, no marketing
-        # filler. docs/internal is untracked scratch and stays out of scope.
+        # Checks tracked prose docs for em/en dashes outside code and
+        # marketing filler.
         run: python3 tests/docs_lint.py
       - name: Lint the lock order
         # responseQueueLock -> sendQueueLock, never the reverse; the one
@@ -90,9 +85,8 @@ jobs:
 
   coverage:
     name: coverage gate (gated src modules)
-    # Not on pull_request: the gate recompiles every driving test with
-    # coverage instrumentation (one nimcache per test), minutes per module,
-    # too slow to hold every PR. It runs on pushes to main and on demand.
+    # Runs on pushes to main and manual dispatch (recompiling every driving
+    # test with coverage instrumentation is too slow for every PR).
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 90

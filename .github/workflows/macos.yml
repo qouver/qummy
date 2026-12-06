@@ -22,13 +22,9 @@ jobs:
   macos:
     name: macos (sendfile, AF_UNIX)
     runs-on: macos-15
-    # Pinned off macos-latest, which since 2026-06 resolves to macOS 26 —
-    # the newest and most contended pool. 2026-12-02/03 saw eight runs
-    # cancelled at exactly 15m with zero steps executed (queue starvation,
-    # not slow tests; timeout-minutes never engaged). macos-15 keeps the
-    # same Apple Silicon architecture on a less contended pool; macos-14
-    # was retired 2026-11-02 and its label no longer runs. The tests need
-    # kqueue/sendfile/AF_UNIX, not the newest macOS.
+    # Pinned to macos-15 (Apple Silicon) instead of macos-latest (macOS 26,
+    # heavily contended) or retired macos-14. These tests only need kqueue,
+    # sendfile, and AF_UNIX.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -42,8 +38,7 @@ jobs:
             nim check --hints:off --styleCheck:error --warningAsError:UnusedImport "$f"
           done
       - name: sendfile and AF_UNIX tests
-        # The two suites that exercise macOS-specific syscalls. A build error
-        # here is the point: on Linux these take the other branch.
+        # Exercises macOS-specific sendfile and AF_UNIX code paths.
         run: |
           set -euo pipefail
           nim c -r tests/test_sendfile.nim

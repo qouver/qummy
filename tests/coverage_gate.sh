@@ -2,25 +2,17 @@
 # Line coverage for the gated src/qummy modules.
 #
 #     bash tests/coverage_gate.sh                  # build, measure, pass/fail
-#     bash tests/coverage_gate.sh --min-pct 80     # the default floor REL-0 quotes
+#     bash tests/coverage_gate.sh --min-pct 80     # default floor (REL-0)
 #     bash tests/coverage_gate.sh --keep /tmp/cov  # keep binaries and .gcda
 #
-# The gate covers the 0.9.0/0.10.0 modules plus the 0.11.x concurrency
-# campaign modules (workers.nim, reactor.nim). `src/qummy.nim` and the
-# remaining modules are still ungated: they are measured by the existing
-# suite and would drag the denominator toward code whose branches no test
-# can reach on a laptop (a kqueue error path, an accept failure). A gate
-# that cannot pass is not a gate.
+# Covers the modules listed in MODULES below. Each entry has an optional third
+# field for a per-module percentage floor (default: --min-pct). Lower floors
+# on workers.nim and reactor.nim reflect OS-specific selector branches and
+# should only ratchet upward.
 #
-# Each module carries its own floor: the third field of its MODULES entry,
-# defaulting to --min-pct. The 0.11.x modules entered below 80% (their
-# floors are the measured percentages, recorded with the entry); every
-# other module must hold 80%.
-#
-# One nimcache per driving test: gcov writes one .gcda per object file, and a
-# shared cache has the last-linked binary overwrite what the earlier ones
-# recorded. That costs a recompile per test, which is why this is a pre-release
-# check and not a required PR job. It needs gcov(1) and python3.
+# Each driving test uses its own nimcache because gcov writes one .gcda per
+# object file and a shared cache would overwrite earlier counts. Requires
+# gcov(1) (or llvm-cov) and python3.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,7 +24,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --min-pct) MIN_PCT="${2:?--min-pct needs a number}"; shift 2 ;;
     --keep) KEEP="${2:?--keep needs a directory}"; shift 2 ;;
-    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "coverage_gate: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
@@ -222,11 +214,11 @@ done
 
 echo
 if [ "$failures" -gt 0 ]; then
-  echo "coverage_gate: FAIL — $failures module(s) below their floor or unmeasurable"
+  echo "coverage_gate: FAIL: $failures module(s) below their floor or unmeasurable"
   echo "coverage_gate: artifacts in $OUT_DIR"
   exit 1
 fi
-echo "coverage_gate: PASS — every gated module at or above its floor"
+echo "coverage_gate: PASS: every gated module at or above its floor"
 if [ -z "$KEEP" ]; then
   rm -rf "$OUT_DIR"
 else

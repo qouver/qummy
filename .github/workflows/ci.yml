@@ -28,11 +28,10 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Scan the tree for secrets (gitleaks)
-        # Once per pull request, not per matrix leg: this scans files, not the
-        # compiler. The binary is pinned by version and verified against the
-        # SHA-256 published with that release. `.gitleaksignore` holds
-        # fingerprints, never whole paths, so a new finding in the same file
-        # still fails the job.
+        # Runs on one matrix leg because it scans repo files, not compiler
+        # output. The binary is pinned by version and verified against the
+        # release SHA-256. `.gitleaksignore` holds fingerprints rather than
+        # paths so new findings in the same file still fail the job.
         if: matrix.nim-version == '2.2.6'
         env:
           GITLEAKS_VERSION: 8.30.1
@@ -46,16 +45,13 @@ jobs:
           tar -xzf "/tmp/$archive" -C /tmp gitleaks
           /tmp/gitleaks dir . --redact --exit-code 1
       - name: Lint the PR title (conventional commits)
-        # Once per pull request, not on every matrix leg. The title arrives as
-        # an env var: an untrusted title must never reach the shell body. The
-        # title becomes the squash subject on main.
+        # Runs on one matrix leg. Passes the PR title via env to avoid shell
+        # injection. The title becomes the squash subject on main.
         #
-        # Dependabot is exempt by PR author: a grouped bump is titled "Bump the
-        # actions group with N updates", which no conventional type fits, so the
-        # required check would block every bump. The author, not github.actor, so
-        # a human re-run or edit on a bot PR does not turn the lint back on.
-        #
-        # Cost: a merged bot PR puts a non-conventional subject on main.
+        # Dependabot is exempt by PR author because its grouped titles ("Bump
+        # the actions group with N updates") do not use conventional commit
+        # syntax. Uses pull_request.user.login instead of github.actor so a
+        # human re-run or edit on a bot PR stays exempt.
         if: github.event_name == 'pull_request' && matrix.nim-version == '2.2.6' && github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -65,13 +61,11 @@ jobs:
           nim-version: ${{ matrix.nim-version }}
           with-test-deps: 'true'
       - name: Check the style of src/
-        # Compiler style + unused-import checks, Windows cross-target typecheck,
-        # and deterministic quality gate. Kept as a step in this job, not a job
-        # of its own: the five required contexts are the contract, and this
-        # takes seconds. Only the 2.4.2 leg, where the style rule rejects
-        # `openarray`; 2.2.6 accepts it, so checking there would add run time
-        # and prove less.
-        # Do NOT pass `--warnings:off`: that would silence
+        # Runs compiler style and unused-import checks, Windows cross-target
+        # typecheck, and quality_gate.py on the Nim 2.4.2 leg (2.4.2 rejects
+        # `openarray`, while 2.2.6 accepts it). Kept in this job to preserve
+        # the five required check contexts.
+        # Do NOT pass `--warnings:off`: it silences
         # `--warningAsError:UnusedImport` (guarded by the QG-3 canary test).
         if: matrix.nim-version == '2.4.2'
         run: |
@@ -99,10 +93,8 @@ jobs:
             nim check --hints:off "$f"
           done
       - name: Run every test in tests/
-        # `nimble test`, not a list of filenames: a new tests/test_*.nim is
-        # discovered without editing this workflow. The compile flags shared by
-        # every test live in tests/config.nims, so this is the same compile a
-        # developer gets locally.
+        # Uses `nimble test` so new tests/test_*.nim files run automatically
+        # with the shared flags from tests/config.nims.
         run: nimble test
       - name: Run the fuzzers
         # `nimble test` only runs `tests/test_*.nim`, so the fuzzers and the
@@ -134,15 +126,13 @@ jobs:
             --passC:-fsanitize=address --passL:-fsanitize=address \
             -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
       - name: Multithreaded tests under ThreadSanitizer
-        # Runs in the `asan` job so the five required check contexts stay unchanged.
-        # tests/tsan_suite.sh is the single source of truth for the test list
-        # and the sanitizer flags; add concurrency tests there, not here.
+        # Runs in the `asan` job to keep the five required check contexts
+        # unchanged. Add concurrency tests in tests/tsan_suite.sh.
         run: bash tests/tsan_suite.sh
 
   mutation:
-    # asan proves the tree is correct. This job proves the test would notice
-    # the regression: each overlapping shift is reverted to copyMem on its
-    # own and the build must abort under AddressSanitizer.
+    # Reverts each overlapping moveMem to copyMem one by one and verifies
+    # AddressSanitizer aborts on each mutation.
     name: mutation (copyMem at every overlapping shift must abort)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -160,9 +150,8 @@ jobs:
         run: bash tests/mutation_overlappingrecv.sh
 
   musl:
-    # Production runs on Alpine/musl, where the receive-buffer bug first showed
-    # up as a SIGILL. Run a portable subset against musl, not just the one
-    # test that motivated the job.
+    # Runs a portable test subset in Alpine/musl (where overlapping recv shifts
+    # previously caused SIGILL).
     name: musl (Alpine, Nim 2.2.6)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -175,21 +164,13 @@ jobs:
           key: ${{ runner.os }}-nimble-musl-2.2.6-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
           restore-keys: ${{ runner.os }}-nimble-musl-2.2.6-
       - name: Test on musl
-        # The digest is the 2.2.6-alpine-regular image index (linux/amd64,
-        # arm64, armv7). A mutable tag would let the toolchain change under us
-        # between runs; 2.4.x has no Alpine image, so musl stays on 2.2.6.
+        # Image is pinned by digest to the 2.2.6-alpine-regular multi-arch
+        # index (no 2.4.x Alpine image exists).
         #
-        # A portable subset, not `nimble test`. Included: the test that
-        # motivated the job plus the suites whose imports carry no
-        # glibc-specific assumptions and no AF_UNIX dependence (verified by
-        # import inspection; no Alpine Docker was available when this subset
-        # was chosen, so grow it by inspection, not by assumption):
-        # test_http, test_routers, test_helpers, test_middlewares,
-        # test_cookies. Excluded: test_unix_socket (AF_UNIX), test_sendfile
-        # (sendfile), and every suite not yet audited for musl. jsony is
-        # installed for test_helpers. tests/config.nims supplies
-        # --define:useMalloc and the src path for every suite, so no extra
-        # flags are needed here.
+        # Runs a musl-safe subset of tests (excluding AF_UNIX, sendfile, and
+        # unaudited suites). Inspect imports before adding suites here.
+        # jsony is installed for test_helpers; tests/config.nims supplies
+        # --define:useMalloc and the src path.
         run: |
           docker run --rm \
             -v "$PWD:/src" -v "$PWD/.nimble-musl:/root/.nimble" -w /src \

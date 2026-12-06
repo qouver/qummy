@@ -1,20 +1,14 @@
 name: BSD check
 
-# Isolated from CI so BSD coverage work cannot mark the main Linux CI
-# workflow red, mirroring the macOS and Windows workflows. Not a required
-# check.
-#
-# What this proves: the BSD static-file containment path
-# (src/qummy/static_files.nim, the openat walk) and the public facade
-# typecheck against a FreeBSD target. What it does not prove: a
-# cross-compile typecheck is not a runtime test. No BSD runner executes the
-# suite; a real BSD runtime runner remains the open item.
+# Isolated from main CI like macOS and Windows; not a required check.
+# Typechecks all src/ modules (including the openat walk in static_files.nim)
+# against a FreeBSD target. Cross-compile typechecking does not run the test
+# suite on a BSD host.
 on:
   push:
     branches: [main]
-    # No path filter on push to main so every main commit gets a run, making
-    # the RELEASING.md pre-flight item "bsd-check green on the tagged commit"
-    # satisfiable even when the final pre-release commit only edits docs.
+    # No path filter on push to main so every main commit runs this check
+    # (required by docs/RELEASING.md before tagging).
   pull_request:
     paths:
       - 'src/**'
