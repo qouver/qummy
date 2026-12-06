@@ -343,16 +343,18 @@ proc dispatchPendingWebSockets*(reactor: Reactor) {.raises: [], gcsafe.} =
       stillQueued: bool
       waitingSince: float64
     withLock server.impl.websocketQueuesLock:
-      # The Close may already have been delivered, which removes the entry.
+      # Close delivery may already have removed the queue entry.
       stillQueued = websocket in server.impl.websocketQueues
-      waitingSince = server.impl.websocketsAwaitingDispatch.getOrDefault(websocket)
-    if not stillQueued:
-      withLock server.impl.websocketQueuesLock:
+      if not stillQueued:
         server.impl.websocketsAwaitingDispatch.del(websocket)
         server.impl.awaitingDispatchPending.store(
           server.impl.websocketsAwaitingDispatch.len, moRelaxed
         )
-    elif not reactor.liveWebSocket(websocket) and
+      else:
+        waitingSince = server.impl.websocketsAwaitingDispatch.getOrDefault(websocket)
+    if not stillQueued:
+      continue
+    if not reactor.liveWebSocket(websocket) and
       now - waitingSince > webSocketDispatchRetryDeadline:
       # The connection that these events belong to is gone and the retry window
       # closed: nothing will ever dispatch them, and a task queue that stays
