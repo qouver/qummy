@@ -426,4 +426,25 @@ when defined(posix):
     doAssert not sawDuringClose, "info()/debug() after destroyCalled must not enqueue"
     echo "  queued log() ignored cleanly during close() drain"
 
+# 12. FileLogger.logHandler plugs directly into newServer with optional level filter.
+block:
+  let path = tempPath("log-handler")
+  removeFile(path)
+  var logger = newFileLogger(path)
+  let
+    allHandler: LogHandler = logger.logHandler()
+    infoOnly: LogHandler = logger.logHandler(InfoLevel)
+  allHandler(DebugLevel, "debug-all")
+  infoOnly(DebugLevel, "debug-filtered")
+  infoOnly(InfoLevel, "info-", "kept")
+  infoOnly(ErrorLevel, "error-kept")
+  logger.close()
+  let contents = readFile(path)
+  removeFile(path)
+  doAssert "debug-all\n" in contents, contents
+  doAssert "debug-filtered" notin contents, contents
+  doAssert "info-kept\n" in contents, contents
+  doAssert "error-kept\n" in contents, contents
+  echo "  FileLogger.logHandler() + level filter"
+
 echo "Done"

@@ -96,14 +96,14 @@ proc parseCookies*(cookieHeader: string): seq[(string, string)] {.raises: [], gc
 proc cookies*(request: Request): seq[(string, string)] {.raises: [], gcsafe.} =
   ## The request's cookies, parsed once across all `Cookie` headers and cached
   ## on the request until the pooled request is reused.
-  if request.cookiesParsed:
-    return request.parsedCookies
-  request.cookiesParsed = true
-  request.parsedCookies.setLen(0)
+  if request.impl.cookiesParsed:
+    return request.impl.parsedCookies
+  request.impl.cookiesParsed = true
+  request.impl.parsedCookies.setLen(0)
   for (k, v) in request.headers:
     if cmpIgnoreCase(k, "Cookie") == 0:
-      parseCookiesInto(v, request.parsedCookies)
-  request.parsedCookies
+      parseCookiesInto(v, request.impl.parsedCookies)
+  request.impl.parsedCookies
 
 proc getCookie*(request: Request, name: string, default = ""): string {.raises: [], gcsafe.} =
   ## Returns the value of cookie `name`, or `default` when it was not sent.

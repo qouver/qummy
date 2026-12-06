@@ -5,8 +5,11 @@
 import qummy, qummy/routers, ./raw_tcp
 import std/[atomics, nativesockets, strutils]
 
-# 1. Privacy (BK-03), routeCount(), joinRoutePath(), and validation.
+# 1. Privacy (BK-03), routeCount(), joinRoutePath(), Middleware identity, and validation.
 block:
+  static:
+    doAssert qummy.Middleware is routers.Middleware
+    doAssert qummy.RequestErrorHandler is routers.RequestErrorHandler
   var router: Router
   doAssert router.routeCount() == 0
   doAssert not compiles(router.routes)
@@ -285,7 +288,7 @@ testInProcessDispatch()
 #    verifying real HTTP responses, RFC 9110 Allow header on default 405,
 #    global middleware observing real responseStatus on 200/401/404/405,
 #    duplicate next() DebugLevel logging, and Clang TSan cleanliness.
-const serverPort = Port(8163)
+const serverPort = Port(8313)
 
 var
   testServer: Server

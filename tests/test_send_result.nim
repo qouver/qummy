@@ -2,6 +2,7 @@
 ## backpressure (`srWouldBlock`), and real socket errors (`srError`).
 
 include qummy
+import std/deques
 from std/strutils import repeat
 
 when defined(posix):

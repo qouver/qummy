@@ -6,10 +6,11 @@ when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
 import qummy/common, qummy/health, qummy/internal, qummy/ip_limits,
-    qummy/listener, qummy/metrics, qummy/reactor, qummy/response_io,
-    qummy/server_types, qummy/shutdown_signals, qummy/trusted_proxy,
-    qummy/workers, std/[atomics, cpuinfo, deques, locks, monotimes,
-    nativesockets, os, selectors, times], webby/[httpheaders, queryparams]
+    qummy/lifecycle, qummy/listener, qummy/metrics, qummy/reactor,
+    qummy/response_io, qummy/server_types, qummy/shutdown_signals,
+    qummy/trusted_proxy, qummy/workers, std/[atomics, cpuinfo, locks,
+    monotimes, nativesockets, os, selectors, times],
+    webby/[httpheaders, queryparams]
 
 when defined(posix) and not defined(nimdoc):
   import std/posix
@@ -23,9 +24,14 @@ export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.RequestObj, server_types.Request, server_types.ResponseStream,
   server_types.WebSocket, server_types.Message, server_types.WebSocketEvent,
   server_types.MessageKind, server_types.ServerConfig,
-  server_types.RequestHandler, server_types.WebSocketHandler,
+  server_types.RequestHandler, server_types.Middleware,
+  server_types.RequestErrorHandler, server_types.WebSocketHandler,
   server_types.Server, server_types.ServerMetrics, server_types.metrics,
-  server_types.`$`, server_types.responded, server_types.allowedMethods
+  server_types.`$`, server_types.hash, server_types.isResponded,
+  server_types.allowedMethods
+{.push warning[Deprecated]: off.}
+export server_types.responded
+{.pop.}
 export response_io.send, response_io.close, response_io.respond,
   response_io.startStream, response_io.writeChunk, response_io.finish,
   response_io.upgradeToWebSocket, response_io.mergeResponseHeaders
@@ -33,94 +39,12 @@ export metrics.prometheusMetrics, metrics.formatPrometheus,
   metrics.metricsHandler
 export health.ReadinessCheck, health.healthHandler, health.readinessHandler
 
-proc destroy(server: Server, joinThreads: bool) {.raises: [].} =
-  server.lifecycleState.store(ssClosed.uint8, moRelease)
-  if server.unixSocketOwned:
-    # PERF-7: remove the socket file only while it is still the one this
-    # server bound; another server may have replaced it in the meantime.
-    server.unixSocketOwned = false
-    unlinkUnixSocketIfOwned(
-      server.unixSocketPath, server.unixSocketDev, server.unixSocketIno
-    )
-  if server.locksInitialized:
-    withLock server.taskQueueLock:
-      server.destroyCalled = true
-    broadcast(server.taskQueueCond)
-  else:
-    server.destroyCalled = true
-  server.signalWorkerLanesShutdown()
-  if joinThreads:
-    server.closeReactorResources()
-    if server.peerLimiter != nil:
-      destroy(server.peerLimiter)
-      server.peerLimiter = nil
-    var allWorkersExited = true
-    if server.threadsStarted > 0:
-      let joinDeadline = getMonoTime().ticks + workerJoinGraceNs
-      while server.exitedWorkers.load(moAcquire) < server.threadsStarted:
-        if getMonoTime().ticks >= joinDeadline:
-          allWorkersExited = false
-          break
-        sleep(5)
-    if not allWorkersExited:
-      let stuck = server.threadsStarted - server.exitedWorkers.load(moAcquire)
-      server.log(
-        ErrorLevel,
-        "Shutdown timed out waiting for ", $stuck,
-        " stuck worker thread(s); leaving server allocated to avoid use-after-free"
-      )
-      return
-    for i in 0 ..< server.threadsStarted:
-      joinThread(server.workerThreads[i])
-    while server.taskQueue.len > 0:
-      let task = server.taskQueue.popFirst()
-      if task.request != nil:
-        {.gcsafe.}:
-          `=destroy`(task.request[])
-        deallocShared(task.request)
-    server.drainWorkerLanes()
-    for i in 0 ..< server.requestPoolLen:
-      deallocShared(server.requestPool[i])
-    server.requestPoolLen = 0
-    for r in server.reactors:
-      if r == nil:
-        continue
-      destroyReactor(r)
-    server.reactors.setLen(0)
-    if server.laneLocksInitialized:
-      server.deinitWorkerLanes()
-    if server.locksInitialized:
-      deinitLock(server.taskQueueLock)
-      deinitCond(server.taskQueueCond)
-      deinitLock(server.websocketQueuesLock)
-      deinitLock(server.requestPoolLock)
-    {.gcsafe.}:
-      # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
-      `=destroy`(server[])
-    deallocShared(server)
-  else:
-    # This is not a clean exit, leak to avoid potential segfaults for now
-    # The process is likely going to be exiting anyway
-    discard
-
-
-proc waitCloseSignaling(server: Server) {.raises: [].} =
-  ## Ensures a concurrent `close()` that won `ssServing -> ssClosing` has
-  ## finished iterating `server.reactors` before `destroy()` frees them.
-  var expected = ssServing.uint8
-  if not server.lifecycleState.compareExchange(
-    expected, ssClosed.uint8, moAcquireRelease, moAcquire
-  ):
-    if expected == ssClosing.uint8:
-      while not server.closeSignalingDone.load(moAcquire):
-        sleep(1)
-
 proc isDraining*(server: Server): bool {.raises: [], gcsafe.} =
   ## True once `close()` has begun shutting the server down: the flag is
   ## stored before the drain wait starts, so a readiness probe flips to 503
   ## while in-flight requests are still being answered. A nil server
   ## reports true (fail closed). Lock-free: one atomic load.
-  server == nil or server.drainingFlag.load(moAcquire)
+  server == nil or server.impl.drainingFlag.load(moAcquire)
 
 proc close*(server: Server) {.raises: [], gcsafe.} =
   ## Cleanly stops and deallocates the server.
@@ -131,74 +55,26 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
   ## do not call `close` again on it.
   # Before any state transition: a readiness probe must see the drain the
   # moment shutdown begins, not after the reactors wind down.
-  server.drainingFlag.store(true, moRelease)
-  var state = server.lifecycleState.load(moAcquire)
+  server.impl.drainingFlag.store(true, moRelease)
+  var state = server.impl.lifecycleState.load(moAcquire)
   while true:
     if state == ssInit.uint8:
-      if server.lifecycleState.compareExchange(
+      if server.impl.lifecycleState.compareExchange(
         state, ssClosing.uint8, moAcquireRelease, moAcquire
       ):
         server.destroy(true)
         return
     elif state == ssServing.uint8:
-      if server.lifecycleState.compareExchange(
+      if server.impl.lifecycleState.compareExchange(
         state, ssClosing.uint8, moAcquireRelease, moAcquire
       ):
-        for r in server.reactors:
+        for r in server.impl.reactors:
           if r != nil and hasSelectEvent(r.shutdown):
             server.trigger(r.shutdown)
-        server.closeSignalingDone.store(true, moRelease)
+        server.impl.closeSignalingDone.store(true, moRelease)
         return
     else:
       return
-
-proc stopStartedReactors(server: Server) {.raises: [].} =
-  for i in 1 ..< server.reactorThreadsStarted + 1:
-    server.trigger(server.reactors[i].shutdown)
-  for i in 0 ..< server.reactorThreadsStarted:
-    joinThread(server.reactorThreads[i])
-
-proc runReactors(
-  server: Server,
-  signalWatch: var ShutdownSignalWatch
-) {.raises: [QummyError].} =
-  when defined(linux) and not defined(nimdoc):
-    discard posix.signal(SIGPIPE, SIG_IGN)
-  server.serving.store(true, moRelease)
-
-  var loopFailed = false
-  try:
-    server.reactors[0].loopForever()
-  except Exception as e:
-    loopFailed = true
-    server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
-    server.reactorFailed.store(true, moRelease)
-    for i in 1 ..< server.ioThreads:
-      server.trigger(server.reactors[i].shutdown)
-    let joinDeadline = getMonoTime().ticks + workerJoinGraceNs
-    while server.exitedReactors.load(moAcquire) < server.reactorThreadsStarted:
-      if getMonoTime().ticks >= joinDeadline:
-        break
-      sleep(5)
-    if server.exitedReactors.load(moAcquire) == server.reactorThreadsStarted:
-      for i in 0 ..< server.reactorThreadsStarted:
-        joinThread(server.reactorThreads[i])
-    server.waitCloseSignaling()
-    # Stop (and join) the watcher before destroying the server it would
-    # close, or a signal landing in the gap calls into freed memory.
-    stopShutdownSignalWatch(signalWatch)
-    server.destroy(false)
-    raise currentExceptionAsQummyError()
-
-  if not loopFailed:
-    for i in 0 ..< server.reactorThreadsStarted:
-      joinThread(server.reactorThreads[i])
-    server.waitCloseSignaling()
-    stopShutdownSignalWatch(signalWatch)
-    if server.reactorFailed.load(moAcquire):
-      server.destroy(false)
-      raise newException(QummyError, "Reactor loop failed")
-    server.destroy(true)
 
 proc serve*(
   server: Server,
@@ -212,47 +88,38 @@ proc serve*(
   ## `shutdownDrainTimeout` drain via `close()`; the previous handlers are
   ## restored when `serve` returns. There is no config reload.
 
-  var expected = ssInit.uint8
-  if not server.lifecycleState.compareExchange(
-    expected, ssServing.uint8, moAcquireRelease, moAcquire
-  ):
-    raise newException(QummyError, "Server already serving or closed")
+  server.beginServing()
 
   try:
     when defined(linux) and not defined(nimdoc):
       let
-        reusePort = server.ioThreads > 1
+        reusePort = server.config.ioThreads > 1
         (_, listenerDomain) = listenerBindTarget(address)
-      server.reactors[0].socket = createListenerSocket(address, port, reusePort)
+      server.impl.reactors[0].socket = createListenerSocket(address, port, reusePort)
       let boundPort =
         if reusePort and port == Port(0):
-          server.reactors[0].socket.getLocalAddr(listenerDomain)[1]
+          server.impl.reactors[0].socket.getLocalAddr(listenerDomain)[1]
         else:
           port
-      server.reactors[0].selector.registerHandle2(
-        server.reactors[0].socket, {Read}, DataEntry(kind: ServerSocketEntry)
+      server.impl.reactors[0].selector.registerHandle2(
+        server.impl.reactors[0].socket, {Read}, DataEntry(kind: ServerSocketEntry)
       )
-      for i in 1 ..< server.ioThreads:
-        server.reactors[i].socket =
+      for i in 1 ..< server.config.ioThreads:
+        server.impl.reactors[i].socket =
           createListenerSocket(address, boundPort, reusePort = true)
-        server.reactors[i].selector.registerHandle2(
-          server.reactors[i].socket, {Read}, DataEntry(kind: ServerSocketEntry)
+        server.impl.reactors[i].selector.registerHandle2(
+          server.impl.reactors[i].socket, {Read}, DataEntry(kind: ServerSocketEntry)
         )
     else:
-      server.reactors[0].socket =
+      server.impl.reactors[0].socket =
         createListenerSocket(address, port, reusePort = false)
-      server.reactors[0].selector.registerHandle2(
-        server.reactors[0].socket, {Read}, DataEntry(kind: ServerSocketEntry)
+      server.impl.reactors[0].selector.registerHandle2(
+        server.impl.reactors[0].socket, {Read}, DataEntry(kind: ServerSocketEntry)
       )
 
-    for i in 1 ..< server.ioThreads:
-      createThread(server.reactorThreads[i - 1], reactorProc, server.reactors[i])
-      inc server.reactorThreadsStarted
+    server.startSecondaryReactors()
   except Exception:
-    # Stop secondary reactors already spawned before destroying shared state.
-    server.stopStartedReactors()
-    server.waitCloseSignaling()
-    server.destroy(true)
+    server.abortStartup()
     raise currentExceptionAsQummyError()
 
   var signalWatch = installShutdownSignalWatch(server, close)
@@ -275,39 +142,31 @@ proc serveUnix*(
   when not defined(posix) or defined(nimdoc):
     raise newException(QummyError, "serveUnix requires a POSIX target")
   else:
-    var expected = ssInit.uint8
-    if not server.lifecycleState.compareExchange(
-      expected, ssServing.uint8, moAcquireRelease, moAcquire
-    ):
-      raise newException(QummyError, "Server already serving or closed")
+    server.beginServing()
 
     try:
       let socket = createUnixListenerSocket(socketPath, permissions)
-      server.reactors[0].socket = socket
-      server.unixListener = true
+      server.impl.reactors[0].socket = socket
+      server.impl.unixListener = true
       var bound: Stat
       if lstat(socketPath.cstring, bound) == 0:
-        server.unixSocketPath = socketPath
-        server.unixSocketDev = bound.st_dev.uint64
-        server.unixSocketIno = bound.st_ino.uint64
-        server.unixSocketOwned = true
+        server.impl.unixSocketPath = socketPath
+        server.impl.unixSocketDev = bound.st_dev.uint64
+        server.impl.unixSocketIno = bound.st_ino.uint64
+        server.impl.unixSocketOwned = true
       try:
-        server.reactors[0].selector.registerHandle2(
+        server.impl.reactors[0].selector.registerHandle2(
           socket, {Read}, DataEntry(kind: ServerSocketEntry)
         )
       except IOSelectorsException:
-        server.reactors[0].socket = osInvalidSocket
+        server.impl.reactors[0].socket = osInvalidSocket
         socket.close()
-        if not server.unixSocketOwned:
+        if not server.impl.unixSocketOwned:
           discard unlink(socketPath.cstring)
         raise newException(QummyError, "Unable to register the Unix listener")
-      for i in 1 ..< server.ioThreads:
-        createThread(server.reactorThreads[i - 1], reactorProc, server.reactors[i])
-        inc server.reactorThreadsStarted
+      server.startSecondaryReactors()
     except Exception:
-      server.stopStartedReactors()
-      server.waitCloseSignaling()
-      server.destroy(true)
+      server.abortStartup()
       raise currentExceptionAsQummyError()
 
     var signalWatch = installShutdownSignalWatch(server, close)
@@ -338,7 +197,8 @@ proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
     fileTransferTimeout: 300.0,
     trustedProxies: @[],
     maxConnectionsPerPeer: 0,
-    overloadRetryAfter: 1
+    overloadRetryAfter: 1,
+    compressionThreshold: responseCompressionThreshold
   )
 
 proc serverConfig*(
@@ -364,7 +224,7 @@ proc serverConfig*(
   trustedProxies: seq[string] = @[],
   maxConnectionsPerPeer = 0,
   overloadRetryAfter = 1
-): ServerConfig {.raises: [], gcsafe.} =
+): ServerConfig {.raises: [], gcsafe, deprecated: "Construct ServerConfig(...) directly; serverConfig() will be removed in 0.14.0".} =
   ## Convenience constructor: unset fields keep production defaults.
   ##
   ## `inlineHandler = true` runs handlers on the reactor threads: any
@@ -439,6 +299,8 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
     raise newException(QummyError, "maxConnectionsPerPeer must be >= 0")
   if config.overloadRetryAfter < 0:
     raise newException(QummyError, "overloadRetryAfter must be >= 0")
+  if config.compressionThreshold < 0:
+    raise newException(QummyError, "compressionThreshold must be >= 0")
   for proxy in config.trustedProxies:
     if proxy.len == 0:
       raise newException(QummyError, "trustedProxies entries must not be empty")
@@ -489,50 +351,29 @@ proc newServer*(
   let ioThreadCount = config.ioThreads
 
   result = cast[Server](allocShared0(sizeof(ServerObj)))
-  result.handler = handler
-  result.websocketHandler = websocketHandler
-  result.logHandler = if logHandler != nil: logHandler else: echoLogger
-  result.maxHeadersLen = config.maxHeadersLen
-  result.maxBodyLen = config.maxBodyLen
-  result.maxMessageLen = config.maxMessageLen
-  result.maxConnections = config.maxConnections
-  result.maxQueuedTasks = config.maxQueuedTasks
-  result.maxQueuedBytes = config.maxQueuedBytes
-  result.maxQueuedEventBytes = config.maxQueuedEventBytes
-  result.maxAwaitingDispatch = config.maxAwaitingDispatch
-  result.tcpNoDelay = config.tcpNoDelay
-  result.inlineHandler = config.inlineHandler
-  result.ioThreads = ioThreadCount
-  result.headerTimeout = config.headerTimeout
-  result.bodyTimeout = config.bodyTimeout
-  result.idleTimeout = config.idleTimeout
-  result.writeTimeout = config.writeTimeout
-  result.websocketIdleTimeout = config.websocketIdleTimeout
-  result.shutdownDrainTimeout = config.shutdownDrainTimeout
-  result.fileTransferTimeout = config.fileTransferTimeout
-  result.maxConnectionsPerPeer = config.maxConnectionsPerPeer
-  result.overloadRetryAfter = config.overloadRetryAfter
-  result.peerLimiter = newPeerConnectionLimiter(config.maxConnectionsPerPeer)
+  result.config = config
+  result.impl.handler = handler
+  result.impl.websocketHandler = websocketHandler
+  result.impl.logHandler = if logHandler != nil: logHandler else: echoLogger
+  result.impl.peerLimiter = newPeerConnectionLimiter(config.maxConnectionsPerPeer)
   for proxy in config.trustedProxies:
     if proxy == "unix":
-      result.trustUnixPeer = true
+      result.impl.trustUnixPeer = true
     else:
       try:
-        result.trustedCidrs.add parseCidr(proxy)
+        result.impl.trustedCidrs.add parseCidr(proxy)
       except ValueError:
         discard # Already rejected by validate()
 
-  result.workerThreads.setLen(workerThreads)
-  result.reactors.setLen(ioThreadCount)
+  result.impl.workerThreads.setLen(workerThreads)
+  result.impl.reactors.setLen(ioThreadCount)
   if ioThreadCount > 1:
-    result.reactorThreads.setLen(ioThreadCount - 1)
+    result.impl.reactorThreads.setLen(ioThreadCount - 1)
 
   try:
-    initLock(result.taskQueueLock)
-    initCond(result.taskQueueCond)
-    initLock(result.websocketQueuesLock)
-    initLock(result.requestPoolLock)
-    result.locksInitialized = true
+    initLock(result.impl.websocketQueuesLock)
+    initLock(result.impl.requestPoolLock)
+    result.impl.locksInitialized = true
     # One lane per reactor, capped by the worker count so no lane is left
     # without a worker to drain it. With no workers at all (inline-only or
     # qummyNoWorkers) a single lane keeps the queue indexable.
@@ -542,97 +383,115 @@ proc newServer*(
       discard initReactor(result, i.uint16)
 
     for i in 0 ..< workerThreads:
-      createThread(result.workerThreads[i], workerProc, result)
-      inc result.threadsStarted
+      createThread(result.impl.workerThreads[i], workerProc, result)
+      inc result.impl.threadsStarted
   except Exception:
     # Whatever was initialised is torn down before the failure is
     # reported: a half-built server is never handed back.
     result.destroy(true)
     raise currentExceptionAsQummyError()
 
-proc connectionsRejected*(server: Server): int =
-  ## Connections answered 503 because `maxConnections` was already reached.
-  server.rejectedConnections.load(moRelaxed)
+proc newInlineServer*(
+  handler: RequestHandler,
+  websocketHandler: WebSocketHandler = nil,
+  logHandler: LogHandler = nil,
+  config: ServerConfig = defaultServerConfig()
+): Server {.raises: [QummyError].} =
+  ## Creates an inline-mode server (`config.inlineHandler = true`) where HTTP
+  ## handlers run directly on the owning IO reactor threads. Any blocking call
+  ## inside `handler` stalls every connection on that reactor until it returns;
+  ## use `newServer` when a handler can block. Defaults `workerThreads` to `0`
+  ## when `websocketHandler == nil` and `config.workerThreads` is unchanged.
+  var cfg = config
+  cfg.inlineHandler = true
+  if websocketHandler == nil and
+    cfg.workerThreads == max(countProcessors() * 10, 1):
+    cfg.workerThreads = 0
+  newServer(handler, websocketHandler, logHandler, cfg)
 
-proc activeWebSocketCount*(server: Server): int =
+proc connectionsRejected*(server: Server): int {.raises: [], gcsafe.} =
+  ## Connections answered 503 because `maxConnections` was already reached.
+  server.impl.rejectedConnections.load(moRelaxed)
+
+proc activeWebSocketCount*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections currently tracked as active. One entry is added when
   ## an upgrade is answered and removed at teardown; a peer that closes before
   ## its handler upgrades leaves an entry behind, and the deadline sweep heals
   ## it, so this returns to the number of live connections.
   server.activeWebSocketsTotal()
 
-proc perPeerConnectionsRejected*(server: Server): int =
+proc perPeerConnectionsRejected*(server: Server): int {.raises: [], gcsafe.} =
   ## Connections answered 503 because one transport peer already held
   ## `maxConnectionsPerPeer` connections.
-  server.rejectedPerPeer.load(moRelaxed)
+  server.impl.rejectedPerPeer.load(moRelaxed)
 
-proc tasksRejected*(server: Server): int =
+proc tasksRejected*(server: Server): int {.raises: [], gcsafe.} =
   ## Requests answered 503 and WebSockets closed because `maxQueuedTasks` was
   ## already reached.
-  server.rejectedTasks.load(moRelaxed)
+  server.impl.rejectedTasks.load(moRelaxed)
 
-proc acceptFailureCount*(server: Server): int =
+proc acceptFailureCount*(server: Server): int {.raises: [], gcsafe.} =
   ## Calls to `accept` that failed, usually from fd exhaustion. There is no
   ## socket to answer on this path: the counter and one rate-limited log
   ## line are the whole record of it.
-  server.acceptFailures.load(moRelaxed)
+  server.impl.acceptFailures.load(moRelaxed)
 
-proc slowConsumersClosed*(server: Server): int =
+proc slowConsumersClosed*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections closed because they stopped consuming: past
   ## `maxQueuedBytes` queued, or sending past `maxQueuedEventBytes` with no
   ## worker free. Each one was sent close code 1013.
-  server.slowConsumerCloses.load(moRelaxed)
+  server.impl.slowConsumerCloses.load(moRelaxed)
 
-proc websocketsDropped*(server: Server): int =
+proc websocketsDropped*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections whose queued events were dropped: the retry set
   ## was full, or the connection was gone and its events outlived the retry
   ## deadline. Bounded memory at the cost of an undelivered `onClose`.
-  server.websocketsDropped.load(moRelaxed)
+  server.impl.websocketsDropped.load(moRelaxed)
 
-proc retainedEventBytes*(server: Server): int =
+proc retainedEventBytes*(server: Server): int {.raises: [], gcsafe.} =
   ## Payload bytes of incoming WebSocket events queued and not yet handed
   ## to the handler, bounded by `maxQueuedEventBytes` per connection. It
   ## returns to 0 once events are delivered or dropped; a high RSS after
   ## that is allocator high-water. Lock-free, so `metrics()` reads it too.
-  server.retainedEventBytes.load(moRelaxed)
+  server.impl.retainedEventBytes.load(moRelaxed)
 
-proc eventBytesDropped*(server: Server): int =
+proc eventBytesDropped*(server: Server): int {.raises: [], gcsafe.} =
   ## Payload bytes of incoming WebSocket events dropped instead of
   ## delivered: past `maxQueuedEventBytes`, past `maxAwaitingDispatch`, or
   ## for a connection gone past the retry deadline.
-  server.eventBytesDropped.load(moRelaxed)
+  server.impl.eventBytesDropped.load(moRelaxed)
 
 proc activeConnections*(server: Server): int {.raises: [], gcsafe.} =
   ## Currently active client connections across all IO reactors.
-  server.activeConnections.load(moRelaxed)
+  server.impl.activeConnections.load(moRelaxed)
 
 proc queuedTaskCount*(server: Server): int {.raises: [], gcsafe.} =
   ## Tasks currently queued and waiting for a worker thread.
-  server.queuedTasks.load(moRelaxed)
+  server.impl.queuedTasks.load(moRelaxed)
 
 proc busyWorkerCount*(server: Server): int {.raises: [], gcsafe.} =
   ## Worker threads currently executing a request or WebSocket task.
-  server.busyWorkers.load(moRelaxed)
+  server.impl.busyWorkers.load(moRelaxed)
 
 proc requestsTotal*(server: Server): int {.raises: [], gcsafe.} =
   ## Total HTTP requests dispatched to handlers since the server started.
-  server.totalRequests.load(moRelaxed)
+  server.impl.totalRequests.load(moRelaxed)
 
 proc bytesRead*(server: Server): int {.raises: [], gcsafe.} =
   ## Total bytes read from client sockets across all IO reactors.
-  server.totalBytesRead.load(moRelaxed)
+  server.impl.totalBytesRead.load(moRelaxed)
 
 proc bytesWritten*(server: Server): int {.raises: [], gcsafe.} =
   ## Total bytes written to client sockets across all IO reactors.
-  server.totalBytesWritten.load(moRelaxed)
+  server.impl.totalBytesWritten.load(moRelaxed)
 
-proc waitUntilReady*(server: Server, timeout: float = 10) =
+proc waitUntilReady*(server: Server, timeout: float = 10) {.raises: [QummyError].} =
   ## Blocks until the server is ready to receive requests or the timeout
   ## (in seconds) has passed — useful in tests that must know the server is
   ## ready before sending requests. Returns immediately if already ready.
   let start = getMonoTime()
   while true:
-    if server.serving.load(moAcquire):
+    if server.impl.serving.load(moAcquire):
       return
     let delta = float64((getMonoTime() - start).inMilliseconds) / 1000.0
     if delta > timeout:

@@ -1,4 +1,5 @@
-import ../qummy, std/strutils, std/options, std/os, std/sysrand
+import ./common, ./server_types, std/[options, os, strutils, sysrand],
+  webby/httpheaders
 
 when defined(posix):
   from std/posix import open, close, O_WRONLY, O_CREAT, O_EXCL, Mode, errno, EEXIST
@@ -201,7 +202,7 @@ proc extractBoundary(contentType: string): string {.raises: [QummyError].} =
   var boundaryOpt: Option[string]
   try:
     boundaryOpt = formDataValue(contentType, "boundary")
-  except QummyError:
+  except BadRequestError:
     raiseInvalidContentType()
   if boundaryOpt.isNone:
     raiseInvalidContentType()

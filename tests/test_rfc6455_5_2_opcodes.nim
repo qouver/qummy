@@ -5,7 +5,7 @@
 import qummy, ./raw_ws
 import std/atomics, std/monotimes, std/nativesockets, std/os
 
-const port = Port(8146)
+const port = Port(8309)
 
 var
   messageEvents: Atomic[int]

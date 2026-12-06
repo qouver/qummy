@@ -3,7 +3,7 @@ when not defined(qummyNoWorkers):
 
 include qummy
 import qummy/[http_parse, http_conn, ws_conn]
-import std/[random, tables]
+import std/[deques, random, tables]
 from std/strutils import toLowerAscii
 
 randomize()
@@ -13,7 +13,7 @@ const iterations = 1000
 proc popLaneTask(server: Server): WorkerTask =
   ## qummyNoWorkers runs no worker threads, so the fuzzer drives the lane
   ## queue by hand. Single-threaded here, so no lane lock is needed.
-  server.lanes[0].queue.popFirst()
+  server.impl.lanes[0].queue.popFirst()
 
 proc randomWhitespace(): string =
   let len = rand(0 ..< 10)
@@ -287,20 +287,20 @@ block:
       let
         server = newServer(handler, websocketHandler)
         clientSocket = 1.SocketHandle
-        websocket = WebSocket(server: server, clientSocket: clientSocket)
+        websocket = initWebSocket(WebSocketInternalObj(server: server, clientSocket: clientSocket))
 
-      server.websocketQueues[websocket] = initDeque[WebSocketUpdate]()
-      server.websocketClaimed[websocket] = false
+      server.impl.websocketQueues[websocket] = initDeque[WebSocketUpdate]()
+      server.impl.websocketClaimed[websocket] = false
 
       let closingConnection = server.afterRecvWebSocket(
           clientSocket,
           dataEntry
         )
       if not closingConnection:
-        if server.lanes[0].queue.len > 0:
+        if server.impl.lanes[0].queue.len > 0:
           let websocket = server.popLaneTask().websocket
-          doAssert websocket.server == server
-          doAssert websocket.clientSocket == clientSocket
+          doAssert websocket.impl.server == server
+          doAssert websocket.impl.clientSocket == clientSocket
       server.close()
 
   block:
@@ -312,10 +312,10 @@ block:
       let
         server = newServer(handler, websocketHandler)
         clientSocket = 1.SocketHandle
-        websocket = WebSocket(server: server, clientSocket: clientSocket)
+        websocket = initWebSocket(WebSocketInternalObj(server: server, clientSocket: clientSocket))
 
-      server.websocketQueues[websocket] = initDeque[WebSocketUpdate]()
-      server.websocketClaimed[websocket] = false
+      server.impl.websocketQueues[websocket] = initDeque[WebSocketUpdate]()
+      server.impl.websocketClaimed[websocket] = false
 
       var combined: string
 
@@ -370,7 +370,7 @@ block:
 
       doAssert task.websocket == websocket
 
-      let update = server.websocketQueues[websocket].popFirst()
+      let update = server.impl.websocketQueues[websocket].popFirst()
 
       doAssert update.event == MessageEvent
       doAssert update.message.kind == TextMessage

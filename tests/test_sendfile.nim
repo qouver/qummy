@@ -10,7 +10,7 @@ import std/[nativesockets, os, sequtils, strutils]
 when defined(posix):
   import std/posix
 
-const port = Port(8147)
+const port = Port(8310)
 
 const
   testDir = "/tmp/qummy_sendfile_test"

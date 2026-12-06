@@ -122,7 +122,7 @@ proc afterRecvWebSocket*(
         server.log(DebugLevel, "Dropped WebSocket, non-minimal 64-bit length")
         return true
       if (l and 0x8000_0000_0000_0000'u64) != 0 or
-        l > server.maxMessageLen.uint64:
+        l > server.config.maxMessageLen.uint64:
         server.log(DebugLevel, "Dropped WebSocket, message too long")
         return true
       payloadLen = l.int
@@ -136,8 +136,8 @@ proc afterRecvWebSocket*(
       return true
 
     if not isControlFrame and
-      (dataEntry.frameState.frameLen > server.maxMessageLen or
-        payloadLen > server.maxMessageLen - dataEntry.frameState.frameLen):
+      (dataEntry.frameState.frameLen > server.config.maxMessageLen or
+        payloadLen > server.config.maxMessageLen - dataEntry.frameState.frameLen):
       server.log(DebugLevel, "Dropped WebSocket, message too long")
       return true
 
@@ -200,12 +200,7 @@ proc afterRecvWebSocket*(
       # not answer a Ping on its own: the application sends the Pong (RFC 6455
       # 5.5.2), and auto-answering would send a second one.
       message.kind = if opcode == 0x9: Ping else: Pong
-      let websocket = WebSocket(
-        server: server,
-        clientSocket: clientSocket,
-        clientId: dataEntry.clientId,
-        reactorIdx: reactor.id
-      )
+      let websocket = reactor.wsHandle(clientSocket, dataEntry.clientId)
       websocket.postWebSocketUpdate(WebSocketUpdate(
         event: MessageEvent,
         message: move message,
@@ -272,12 +267,7 @@ proc afterRecvWebSocket*(
 
       let
         messageBytes = message.data.len
-        websocket = WebSocket(
-          server: server,
-          clientSocket: clientSocket,
-          clientId: dataEntry.clientId,
-          reactorIdx: reactor.id
-        )
+        websocket = reactor.wsHandle(clientSocket, dataEntry.clientId)
         update = WebSocketUpdate(
           event: MessageEvent,
           message: move message,
@@ -291,16 +281,16 @@ proc afterRecvWebSocket*(
   dataEntry: DataEntry
 ): bool {.raises: [IOSelectorsException].} =
   ## Direct-test overload used by `tests/fuzz_recv.nim`.
-  server.reactors[0].afterRecvWebSocket(clientSocket, dataEntry)
+  server.impl.reactors[0].afterRecvWebSocket(clientSocket, dataEntry)
 
 proc liveWebSocket*(reactor: Reactor, websocket: WebSocket): bool {.raises: [], gcsafe.} =
   ## True when this exact connection (descriptor and clientId) is still
   ## registered on this reactor. Owning reactor loop only.
-  if websocket.clientSocket notin reactor.clientSockets:
+  if websocket.impl.clientSocket notin reactor.clientSockets:
     return false
   try:
-    let dataEntry = reactor.selector.getData(websocket.clientSocket)
-    dataEntry.clientId == websocket.clientId
+    let dataEntry = reactor.selector.getData(websocket.impl.clientSocket)
+    dataEntry.clientId == websocket.impl.clientId
   except IOSelectorsException:
     false
 
@@ -315,9 +305,9 @@ proc releaseGoneWebSocketQueues*(reactor: Reactor) {.raises: [], gcsafe.} =
   var pending = 0
   var gone: seq[WebSocket]
   let now = float64(reactor.loopNow()) / 1e9
-  withLock server.websocketQueuesLock:
-    for websocket, goneSince in server.websocketGoneSince.mpairs:
-      if websocket.reactorIdx != reactor.id:
+  withLock server.impl.websocketQueuesLock:
+    for websocket, goneSince in server.impl.websocketGoneSince.mpairs:
+      if websocket.impl.reactorIdx != reactor.id:
         continue
       if now - goneSince > webSocketGoneEventRetention:
         gone.add websocket
@@ -326,12 +316,12 @@ proc releaseGoneWebSocketQueues*(reactor: Reactor) {.raises: [], gcsafe.} =
   for websocket in gone:
     if reactor.liveWebSocket(websocket):
       # The descriptor was reused by a new connection: this stamp is stale.
-      withLock server.websocketQueuesLock:
-        server.websocketGoneSince.del(websocket)
+      withLock server.impl.websocketQueuesLock:
+        server.impl.websocketGoneSince.del(websocket)
       continue
     var droppedBytes: int
-    withLock server.websocketQueuesLock:
-      droppedBytes = server.queuedEventBytes.getOrDefault(websocket)
+    withLock server.impl.websocketQueuesLock:
+      droppedBytes = server.impl.queuedEventBytes.getOrDefault(websocket)
       server.dropQueuedEvents(websocket)
     server.countDroppedEventBytes(droppedBytes, "connection gone")
   reactor.goneEventQueuesPending = pending
@@ -340,27 +330,27 @@ proc dispatchPendingWebSockets*(reactor: Reactor) {.raises: [], gcsafe.} =
   ## Retries the WebSocket events (for connections owned by this reactor) whose
   ## worker task could not be posted because the task queue was full.
   let server = reactor.server
-  if server.awaitingDispatchPending.load(moRelaxed) == 0:
+  if server.impl.awaitingDispatchPending.load(moRelaxed) == 0:
     return
   var dispatchable: seq[WebSocket]
-  withLock server.websocketQueuesLock:
-    for websocket in server.websocketsAwaitingDispatch.keys:
-      if websocket.reactorIdx == reactor.id:
+  withLock server.impl.websocketQueuesLock:
+    for websocket in server.impl.websocketsAwaitingDispatch.keys:
+      if websocket.impl.reactorIdx == reactor.id:
         dispatchable.add websocket
   let now = float64(reactor.loopNow()) / 1e9
   for websocket in dispatchable:
     var
       stillQueued: bool
       waitingSince: float64
-    withLock server.websocketQueuesLock:
+    withLock server.impl.websocketQueuesLock:
       # The Close may already have been delivered, which removes the entry.
-      stillQueued = websocket in server.websocketQueues
-      waitingSince = server.websocketsAwaitingDispatch.getOrDefault(websocket)
+      stillQueued = websocket in server.impl.websocketQueues
+      waitingSince = server.impl.websocketsAwaitingDispatch.getOrDefault(websocket)
     if not stillQueued:
-      withLock server.websocketQueuesLock:
-        server.websocketsAwaitingDispatch.del(websocket)
-        server.awaitingDispatchPending.store(
-          server.websocketsAwaitingDispatch.len, moRelaxed
+      withLock server.impl.websocketQueuesLock:
+        server.impl.websocketsAwaitingDispatch.del(websocket)
+        server.impl.awaitingDispatchPending.store(
+          server.impl.websocketsAwaitingDispatch.len, moRelaxed
         )
     elif not reactor.liveWebSocket(websocket) and
       now - waitingSince > webSocketDispatchRetryDeadline:
@@ -369,9 +359,9 @@ proc dispatchPendingWebSockets*(reactor: Reactor) {.raises: [], gcsafe.} =
       # full under churn would otherwise retain one dead entry per connection.
       server.forgetAwaitingDispatch(websocket)
     elif server.postTask(WorkerTask(websocket: websocket)):
-      withLock server.websocketQueuesLock:
-        server.websocketsAwaitingDispatch.del(websocket)
-        server.awaitingDispatchPending.store(
-          server.websocketsAwaitingDispatch.len, moRelaxed
+      withLock server.impl.websocketQueuesLock:
+        server.impl.websocketsAwaitingDispatch.del(websocket)
+        server.impl.awaitingDispatchPending.store(
+          server.impl.websocketsAwaitingDispatch.len, moRelaxed
         )
 

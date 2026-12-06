@@ -1,7 +1,7 @@
 ## BK-01 / ARCH-5: verifies ServerConfig defaults, serverConfig() convenience
 ## constructor, fail-closed validate() bounds, and non-ambiguous newServer().
 
-import qummy, std/[cpuinfo, macros, strutils, typetraits]
+import qummy, qummy/fileloggers, std/[cpuinfo, macros, strutils, typetraits]
 
 proc noopHandler(request: Request) {.gcsafe.} =
   request.respond(200, body = "ok")
@@ -37,6 +37,7 @@ block:
   doAssert cfg.writeTimeout == 30.0
   doAssert cfg.websocketIdleTimeout == 0.0
   doAssert cfg.shutdownDrainTimeout == 10.0
+  doAssert cfg.compressionThreshold == 2048
   cfg.validate()
   echo "  defaultServerConfig(): ok"
 
@@ -90,13 +91,19 @@ block:
   cfg.validate()
   echo "  serverConfig() overrides + 0-disabled timeouts/bounds: ok"
 
-# 4. workerThreads = 0 is valid when inlineHandler = true.
+# 4. workerThreads = 0 is valid when inlineHandler = true, and ServerObj nests config.
 block:
-  let cfg = serverConfig(workerThreads = 0, inlineHandler = true)
+  let cfg = serverConfig(
+    workerThreads = 0,
+    inlineHandler = true,
+    maxHeadersLen = 16 * 1024,
+    overloadRetryAfter = 3
+  )
   cfg.validate()
   let s = newServer(noopHandler, config = cfg)
+  doAssert s.config == cfg
   s.close()
-  echo "  workerThreads=0 with inlineHandler=true: ok"
+  echo "  workerThreads=0 with inlineHandler=true + server.config nesting: ok"
 
 # 5. Non-ambiguous newServer call shapes.
 block:
@@ -115,7 +122,21 @@ block:
   s4.close()
   let s5 = newServer(noopHandler, config = serverConfig(workerThreads = 1))
   s5.close()
-  echo "  newServer() call shapes: ok"
+  let s6 = newInlineServer(noopHandler)
+  doAssert s6.config.inlineHandler
+  doAssert s6.config.workerThreads == 0
+  s6.close()
+  let s7 = newInlineServer(noopHandler, noopWsHandler)
+  doAssert s7.config.inlineHandler
+  doAssert s7.config.workerThreads >= 1
+  s7.close()
+  let s8 = newInlineServer(noopHandler, config = serverConfig(workerThreads = 2))
+  doAssert s8.config.inlineHandler
+  doAssert s8.config.workerThreads == 2
+  s8.close()
+  let s9 = newServer(noopHandler, logHandler = FileLogger(nil).logHandler(InfoLevel))
+  s9.close()
+  echo "  newServer() & newInlineServer() call shapes: ok"
 
 # 6. Fail-closed validation rejects every invalid bound and negative/NaN timeout.
 block:
@@ -165,6 +186,12 @@ block:
   expectInvalid serverConfig(websocketIdleTimeout = Inf)
   expectInvalid serverConfig(shutdownDrainTimeout = Inf)
   expectInvalid serverConfig(headerTimeout = NegInf)
+  block:
+    var cfg = defaultServerConfig()
+    cfg.compressionThreshold = 0
+    cfg.validate()
+    cfg.compressionThreshold = -1
+    expectInvalid cfg
   when not defined(qummyNoWorkers):
     doAssertRaises QummyError:
       let s = newServer(

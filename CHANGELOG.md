@@ -4,6 +4,75 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.13.0 - 2026-12-06
+
+Architectural cleanup, handle encapsulation, error-taxonomy unification, and
+API quality improvements. Contains targeted breaking changes documented with
+exact upgrade recipes in [MIGRATING.md](MIGRATING.md#012x-to-0130).
+
+### Breaking changes
+
+- **`ServerObj` nests `config: ServerConfig` and drops dead fields:** the 21
+  duplicated configuration fields moved under `server.config`, and five unused
+  legacy fields (`taskQueue`, `taskQueueLock`, `taskQueueCond`,
+  `waitingWorkers`, `destroyCalled`) were removed.
+- **Internal handle fields hidden:** internal runtime state on `ServerObj`,
+  `RequestObj`, `ResponseStream`, and `WebSocket` moved behind unexported
+  sub-objects unreachable via `import qummy`. Curated data fields, `metrics()`,
+  and accessors stay public.
+- **Unified `QummyError` taxonomy and explicit `{.raises.}` pragmas:**
+  `Router.mount` / `RouteGroup.mount` and `bodyLimitMiddleware` now raise
+  `QummyError` instead of `ValueError`; `compressBody` wraps `ZippyError` in
+  `QummyError`; `waitUntilReady`, router registration procs, and metric getters
+  declare explicit `{.raises.}` pragmas.
+- **Write-only `ReactorObj.activeStreams` removed:** collapsed into
+  `activeStreamSerials` inside `qummy/stream_registry`.
+- **`qummy/static_files` no longer re-exports `std/times`:** callers using
+  `times` symbols import `std/times` directly.
+
+### Added
+
+- **`newInlineServer`:** explicit, greppable constructor for inline mode
+  (`config.inlineHandler = true`, defaulting `workerThreads = 0` when
+  `websocketHandler == nil`).
+- **`FileLogger.logHandler(minLevel = DebugLevel)`:** returns a `LogHandler`
+  closure so `FileLogger` plugs directly into `newServer` without a manual
+  wrapper proc.
+- **`ServerConfig.compressionThreshold`:** configures the minimum body length
+  for automatic gzip/deflate compression (default `2048`; `0` disables).
+- **Consistent aliases and container accessors:** `request.isResponded()`,
+  `limiter.close()` on `RateLimiter`, `RequestLocals.items`, and `PathParams`
+  `len`/`items`/`clear`.
+- **Inline stream `maxQueuedBytes` cap and `Request` generation guard:**
+  `qummy/stream_registry` enforces per-connection stream byte limits in inline
+  mode and rejects retained `Request` copies past handler return.
+- **Internal `Request` delivery port (`DeliverResponseProc`):** enables
+  socket-free unit testing of `respond*`, routers, and middlewares
+  (`tests/test_delivery_port.nim`).
+- **Concurrency spec and CI lints:** `docs/CONCURRENCY.md`, single-sourced
+  20-leg `tests/tsan_suite.sh`, `tests/port_lint.py`, `tests/docs_lint.py`,
+  `tests/lock_order_lint.py`, `tests/commit_lint.sh`, and exact baseline
+  waivers plus re-export resolution in `tests/api_surface_gate.py`.
+
+### Changed
+
+- **Duplicate response calls log at `ErrorLevel`:** duplicate `respond()`,
+  `respondFile()`, `startStream()`, and `upgradeToWebSocket()` calls now log
+  at `ErrorLevel` instead of `InfoLevel`.
+- **`Middleware` and `RequestErrorHandler` relocated:** moved from
+  `qummy/routers` to `qummy/server_types` and re-exported from both `qummy`
+  and `qummy/routers` (source-compatible). `qummy/middlewares` and
+  `qummy/ratelimit` no longer import `qummy/routers`, and `qummy/routers` and
+  `qummy/multipart` no longer import the root facade.
+- **Deprecated symbols (scheduled for removal in 0.14.0):** `serverConfig()`,
+  `request.responded()`, `RateLimiter.destroy()`, and `PathParams` `toBase`
+  converters.
+- **`sendEvent` / `sendComment` take `sink string`.**
+- **Internal decomposition:** server lifecycle machinery evicted from
+  `src/qummy.nim` (632 to 499 lines) into `src/qummy/lifecycle.nim`;
+  `reactor.loopForever` and `http_conn.parseRequests` split into driver-aligned
+  inline helpers (`quality_gate.py` duplication down to 0.00%).
+
 ## 0.12.0 - 2026-12-04
 
 Zero breaking API changes. Remediation of the 2026-12-04 audit
@@ -613,7 +682,7 @@ Note: `0.7.0` was never tagged; all `0.7.0` work shipped directly in `0.7.1`.
 
 ### Verified & Benchmarked
 
-- Passed Autobahn|Testsuite RFC 6455 conformance (`1.*`–`10.*`, 301 cases:
+- Passed Autobahn|Testsuite RFC 6455 conformance (`1.*` to `10.*`, 301 cases:
   286 `OK`, 12 `NON-STRICT` with `behaviorClose=OK`, 3 `INFORMATIONAL`,
   0 `FAILED`).
 - Recorded fresh macOS benchmark results in
@@ -867,7 +936,7 @@ Note: `0.7.0` was never tagged; all `0.7.0` work shipped directly in `0.7.1`.
 - A WebSocket frame's 64-bit payload length is read as all 8 bytes. Before
   this only the low 32 bits were read, so a frame declaring 2^32 + 5 was
   served as a 5-byte frame and the rest of the declared payload was parsed as
-  frames of its own — the shape behind CVE-2026-27889 (NATS) and
+  frames of its own, the shape behind CVE-2026-27889 (NATS) and
   CVE-2026-43678 (swift-nio). A length with bit 63 set, or one past
   `maxMessageLen`, now closes the connection before the receive buffer is
   grown or the payload is unmasked, and no event reaches the handler.

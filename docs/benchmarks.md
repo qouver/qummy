@@ -437,7 +437,7 @@ alternating per pair; hello = plain `GET /` at `-t4 -c128`, sleep10 =
 
 | Workers | hello pair-Δ vs w80 | sleep10 pair-Δ vs w80 | Peak RSS hello | Peak RSS sleep10 |
 | ---: | ---: | ---: | ---: | ---: |
-| 80 (default) | — (76.9k req/s) | — (6.7k req/s) | 16.4 MB | 15.2 MB |
+| 80 (default) | n/a (76.9k req/s) | n/a (6.7k req/s) | 16.4 MB | 15.2 MB |
 | 64 | +2.6% (0.8..3.1) | -20.0% (-20.4..-19.5) | 14.4 MB | 13.5 MB |
 | 32 | +6.1% (4.7..7.9) | -60.0% (-63.8..-60.0) | 10.5 MB | 9.8 MB |
 

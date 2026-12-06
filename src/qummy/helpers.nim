@@ -3,9 +3,8 @@
 ## the EventSource algorithm in the HTML standard (one `data:` line per line of
 ## the payload).
 
-import ./common, ./server_types, ./response_io, std/strutils, webby/[
-  httpheaders, queryparams
-]
+import ./common, ./server_types, ./stream_registry, ./response_io,
+  std/strutils, webby/[httpheaders, queryparams]
 
 proc respondText*(
   request: Request,
@@ -58,8 +57,8 @@ proc redirect*(
   ## to build an absolute `location` itself; this does not rewrite the scheme
   ## or host from `X-Forwarded-Proto`/`X-Forwarded-Host`.
   if not validLocation(location):
-    if request.server != nil:
-      request.server.log(
+    if request.impl.server != nil:
+      request.impl.server.log(
         ErrorLevel,
         "Refusing redirect with invalid Location header value"
       )
@@ -103,11 +102,11 @@ proc isOpen*(stream: ResponseStream): bool {.raises: [], gcsafe.} =
   ## True until the stream is finished or the peer disconnects. A broadcaster
   ## should also cap its own lifetime (the SSE `retry` note, an idle deadline)
   ## so a silent client cannot pin a worker indefinitely.
-  stream.isStreamAlive()
+  stream.isStreamOpen()
 
 proc sendEvent*(
   stream: var ResponseStream,
-  data: string,
+  data: sink string,
   event = "",
   id = "",
   retryMs = -1
@@ -142,7 +141,7 @@ proc sendEvent*(
 
 proc sendComment*(
   stream: var ResponseStream,
-  comment = "keep-alive"
+  comment: sink string = "keep-alive"
 ): bool {.raises: [], gcsafe.} =
   ## Writes one SSE comment line (or one `: ` line per line of `comment`), the
   ## portable keep-alive. Returns false once the stream is closed or the peer

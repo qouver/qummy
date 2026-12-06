@@ -289,7 +289,7 @@ proc acceptClient*(
         )
     let sockAddrStr =
       if socket == osInvalidSocket: ""
-      elif server.unixListener: "unix"
+      elif server.impl.unixListener: "unix"
       else:
         try:
           getAddrString(cast[ptr SockAddr](sockAddr.addr))

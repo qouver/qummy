@@ -54,7 +54,7 @@ proc wireProbes(server: Server) =
   # Plain dispatch, not a Router: the probe handlers own their method gate
   # (GET/HEAD, 405 otherwise), and only a dispatcher that forwards every
   # method lets the tests see it.
-  server.handler = proc(request: Request) {.gcsafe.} =
+  server.impl.handler = proc(request: Request) {.gcsafe.} =
     case request.path
     of "/healthz": health(request)
     of "/readyz": ready(request)
@@ -132,7 +132,7 @@ proc clientProc() {.thread.} =
   block readinessFlipsTo503WhileDraining:
     # The drain flag is the same one close() stores before its wait; storing
     # it here exercises the wire behavior without tearing the server down.
-    server.drainingFlag.store(true, moRelease)
+    server.impl.drainingFlag.store(true, moRelease)
     doAssert server.isDraining()
     let raw = ask("GET /readyz HTTP/1.1")
     doAssert raw.contains("HTTP/1.1 503"), raw
@@ -143,7 +143,7 @@ proc clientProc() {.thread.} =
     # refusing new traffic.
     let live = ask("GET /healthz HTTP/1.1")
     doAssert live.contains("HTTP/1.1 200"), live
-    server.drainingFlag.store(false, moRelease)
+    server.impl.drainingFlag.store(false, moRelease)
     let after = ask("GET /readyz HTTP/1.1")
     doAssert after.contains("HTTP/1.1 200"), after
 

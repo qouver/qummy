@@ -1,7 +1,7 @@
 ## HTTP response content-coding negotiation, Vary merging, incompressible
 ## media-type detection, and zippy compression helpers.
 
-import ./http_parse, webby/httpheaders, zippy
+import ./common, ./http_parse, webby/httpheaders, zippy
 from std/strutils import find, cmpIgnoreCase
 
 type
@@ -177,13 +177,16 @@ proc ensureVaryAcceptEncoding*(headers: var HttpHeaders) {.raises: [], gcsafe.} 
 proc compressBody*(
   body: string,
   encoding: CompressionEncoding
-): string {.raises: [ZippyError], gcsafe.} =
+): string {.raises: [QummyError], gcsafe.} =
   ## Compresses `body` using zippy at BestSpeed for the negotiated encoding.
-  case encoding
-  of ceGzip:
-    compress(body.cstring, body.len, BestSpeed, dfGzip)
-  of ceDeflate:
-    # RFC 9110 8.4.1.2: HTTP "deflate" is the zlib format (RFC 1950), not raw DEFLATE.
-    compress(body.cstring, body.len, BestSpeed, dfZlib)
-  of ceNone:
-    body
+  try:
+    case encoding
+    of ceGzip:
+      compress(body.cstring, body.len, BestSpeed, dfGzip)
+    of ceDeflate:
+      # RFC 9110 8.4.1.2: HTTP "deflate" is the zlib format (RFC 1950), not raw DEFLATE.
+      compress(body.cstring, body.len, BestSpeed, dfZlib)
+    of ceNone:
+      body
+  except ZippyError as e:
+    raise newException(QummyError, "Compression failed: " & e.msg, e)

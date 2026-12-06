@@ -159,6 +159,147 @@ about:
 nimble install qummy@0.10.0
 ```
 
+## 0.12.x to 0.13.0
+
+### `ServerObj` nests `config: ServerConfig` and drops dead fields
+
+`newServer(...)`, `defaultServerConfig()`, and `serverConfig(...)` call sites
+are unchanged. Code that read configuration fields directly off a `Server`
+handle now reads them through `server.config`:
+
+```nim
+# Before (0.12.x):
+let limit = server.maxBodyLen
+let threads = server.ioThreads
+
+# After (0.13.0):
+let limit = server.config.maxBodyLen
+let threads = server.config.ioThreads
+```
+
+The 21 duplicated fields moved under `server.config` are: `ioThreads`,
+`inlineHandler`, `tcpNoDelay`, `maxHeadersLen`, `maxBodyLen`, `maxMessageLen`,
+`maxConnections`, `maxQueuedTasks`, `maxQueuedBytes`, `maxQueuedEventBytes`,
+`maxAwaitingDispatch`, `headerTimeout`, `bodyTimeout`, `idleTimeout`,
+`writeTimeout`, `websocketIdleTimeout`, `shutdownDrainTimeout`,
+`fileTransferTimeout`, `trustedProxies`, `maxConnectionsPerPeer`, and
+`overloadRetryAfter`.
+
+Five unused legacy fields were removed from `ServerObj`: `taskQueue`,
+`taskQueueLock`, `taskQueueCond`, `waitingWorkers`, and `destroyCalled`.
+
+### Internal handle fields hidden on `ServerObj`, `RequestObj`, `ResponseStream`, and `WebSocket`
+
+Internal runtime state on all four handle types is now unexported and
+unreachable via `import qummy`:
+
+- **`ServerObj`**: keeps `config: ServerConfig` public; internal reactors,
+  worker lanes, locks, queues, sockets, handlers, and raw atomic counters are
+  hidden. Use `server.metrics()`, `server.isDraining()`, and the counter
+  accessors (`activeConnections()`, `queuedTaskCount()`, `busyWorkerCount()`,
+  `requestsTotal()`, `bytesRead()`, `bytesWritten()`, and rejection counters).
+- **`RequestObj`**: keeps the 12 HTTP request fields public (`httpVersion`,
+  `httpMethod`, `uri`, `path`, `queryParams`, `pathParams`, `headers`, `body`,
+  `responseHeaders`, `remoteAddress`, `locals`, `responseStatus`). Transport,
+  inline-dispatch, stream, and memoization internals (`server`, `clientSocket`,
+  `clientId`, `reactorIdx`, `reqClose`, `reqKeepAlive`, `responseState`,
+  `allowMethods`, `inlineDataEntry`, `inlineNeedsClose`, `streamSerial`,
+  `requestGeneration`, `cookiesParsed`, `parsedCookies`, `clientIpCached`,
+  `cachedClientIp`) are hidden. Use `request.responded()`,
+  `request.allowedMethods()`, `request.cookies()`, and `request.clientIp()`.
+- **`ResponseStream`**: all internal fields (`server`, `clientSocket`,
+  `clientId`, `reactorIdx`, `serial`, `requestGeneration`, `request`,
+  `inlineDataEntry`, `inlineNeedsClose`, `closeConnection`, `isHead`, `closed`)
+  are hidden. Interact via `startStream`, `writeChunk`, `finish`, and
+  `qummy/helpers` (`isOpen`, `sendEvent`, `sendComment`).
+- **`WebSocket`**: all internal fields (`server`, `clientSocket`, `clientId`,
+  `reactorIdx`) are hidden and raw struct construction is disallowed. Interact
+  via `upgradeToWebSocket`, `send`, `close`, `$`, `hash`, and `==`.
+
+### `Middleware` and `RequestErrorHandler` relocated (no code change required)
+
+`Middleware` and `RequestErrorHandler` moved from `qummy/routers` to
+`qummy/server_types` and are re-exported from both `qummy` and `qummy/routers`
+with identical type identity. `qummy/middlewares` and `qummy/ratelimit` no
+longer pull in `qummy/routers`.
+
+### Predictability updates (`newInlineServer` and duplicate-response log level)
+
+- **`newInlineServer(...)`** is available as an explicit, greppable constructor
+  for inline mode (`config.inlineHandler = true`, defaulting `workerThreads = 0`
+  when `websocketHandler == nil`). Existing `newServer(..., config = serverConfig(inlineHandler = true))`
+  call sites keep working.
+- **Duplicate `respond()`, `respondFile()`, `startStream()`, and `upgradeToWebSocket()`**
+  calls on an already-answered request now log at `ErrorLevel` instead of
+  `InfoLevel`, so handler double-response bugs remain visible under error-only
+  log filters.
+
+### `serverConfig()` deprecated (removed in 0.14.0)
+
+`serverConfig(...)` is now marked `{.deprecated.}`. Start from
+`defaultServerConfig()` and override fields directly, or construct
+`ServerConfig` directly:
+
+```nim
+var cfg = defaultServerConfig()
+cfg.workerThreads = 8
+cfg.maxConnections = 2048
+let server = newServer(handler, config = cfg)
+```
+
+### Unified `QummyError` taxonomy and explicit `{.raises.}` annotations
+
+- **`Router.mount` / `RouteGroup.mount` and `bodyLimitMiddleware`** now raise
+  `QummyError` on invalid prefixes, detached groups, or negative limits
+  (previously `ValueError`), matching `addRoute`, `joinRoutePath`,
+  `corsMiddleware`, and `validate(config)`. Standalone value parsers and
+  formatters (`parseCidr`, `formatSetCookie`, `setCookie`, `deleteCookie`)
+  continue to raise `ValueError`.
+- **`compressBody`** (`qummy/compression`) now wraps `ZippyError` in
+  `QummyError` (`{.raises: [QummyError], gcsafe.}`), removing the third-party
+  exception from Qummy's effect contract.
+- **`waitUntilReady` and router registration procs** (`use`, `addRoute`,
+  `mount`, `get`, `head`, `post`, `put`, `delete`, `options`, `patch`) now
+  declare explicit `{.raises: [QummyError].}` pragmas; `toHandler` declares
+  `{.raises: [].}`.
+
+### `ReactorObj.activeStreams` removed
+
+The write-only `activeStreams` `HashSet` on `ReactorObj` was collapsed into
+`activeStreamSerials` inside `qummy/stream_registry` (`activeStreamsLen`
+remains as the atomic length mirror).
+
+### API quality additions, deprecations, and notes
+
+- **`FileLogger.logHandler(minLevel = DebugLevel)`** (`qummy/fileloggers`):
+  returns a `LogHandler` closure so `newServer(handler, logHandler = logger.logHandler(InfoLevel))`
+  works without a hand-written wrapper proc.
+- **`ServerConfig.compressionThreshold`**: configures the minimum body size in
+  bytes for automatic gzip/deflate compression (default `2048`, matching
+  `responseCompressionThreshold`; `0` disables automatic compression; negative
+  values fail `validate(config)` with `QummyError`).
+- **Naming aliases and deprecations (removed in 0.14.0)**:
+  - `request.isResponded()` replaces `request.responded()` (deprecated).
+  - `limiter.close()` replaces `limiter.destroy()` on `RateLimiter` (deprecated).
+  - `RequestLocals` gains `items`; `PathParams` gains `len`, `items`, and
+    `clear`, and its `toBase` converters are deprecated.
+- **Effect and `sink` tightenings**:
+  - Metric getters in `qummy` (`connectionsRejected`, `activeWebSocketCount`,
+    `perPeerConnectionsRejected`, `tasksRejected`, `acceptFailureCount`,
+    `slowConsumersClosed`, `websocketsDropped`, `retainedEventBytes`,
+    `eventBytesDropped`) now declare `{.raises: [], gcsafe.}`.
+  - `sendEvent` and `sendComment` (`qummy/helpers`) now accept `sink string`.
+- **`qummy/static_files` no longer re-exports `std/times`**: callers that
+  relied on transitive `times` symbols should add `import std/times`.
+- **Documented conventions kept for compatibility**:
+  - `respond(request, statusCode, headers, body)` keeps headers-before-body
+    for httpbeast/mummy lineage, `respondText`/`respondHtml`/`respondJson`
+    keep body-before-headers, `redirect(request, location, statusCode = 302, headers)`
+    keeps `location` second, and `getCookie` stays alongside `setCookie` and
+    `deleteCookie` in `qummy/cookies`.
+  - `qummy` re-exports `webby/httpheaders` and `webby/queryparams`;
+    `qummy/middlewares` re-exports `qummy/ratelimit`.
+
 ---
 
 ## One release at a time
@@ -203,9 +344,9 @@ warns at every call site. A deprecation is announced in the changelog one
 minor release before the symbol is removed, and the removal itself carries a
 migration note here.
 
-`ServerObj` stays public under this policy (the decision is recorded in
-`src/qummy/server_types.nim`): its exported fields are public surface, so
-renaming one is a breaking change like any other.
+`ServerObj` fields are governed by this policy: renaming or removing an
+exported field is a breaking change that ships in a minor release with a
+migration note.
 
 This policy governs API shape. The support window is the adjacent promise in
 [SECURITY.md](SECURITY.md): only the latest minor release gets security fixes.

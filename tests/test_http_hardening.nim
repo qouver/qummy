@@ -7,7 +7,7 @@
 import qummy, ./raw_ws
 import std/[nativesockets, strutils]
 
-const port = Port(8173)
+const port = Port(8317)
 
 proc handler(request: Request) {.gcsafe.} =
   case request.path

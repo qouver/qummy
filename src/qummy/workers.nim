@@ -1,6 +1,6 @@
 ## Internal worker pool, RequestObj pooling, task dispatch, and inline execution.
 
-import common, response_io, server_types, std/[
+import common, response_io, server_types, stream_registry, std/[
   atomics, deques, locks, monotimes, nativesockets, options, sets, tables
 ], webby/httpheaders
 
@@ -104,17 +104,17 @@ proc dropQueuedEvents*(
 ) {.raises: [].} =
   ## Deletes whatever is left of one connection's queued events and returns
   ## their payload bytes to the total. `websocketQueuesLock` must be held.
-  let bytes = server.queuedEventBytes.getOrDefault(websocket)
+  let bytes = server.impl.queuedEventBytes.getOrDefault(websocket)
   if bytes > 0:
-    discard server.retainedEventBytes.fetchSub(bytes, moRelaxed)
-  server.queuedEventBytes.del(websocket)
-  server.websocketQueues.del(websocket)
-  server.websocketClaimed.del(websocket)
-  server.websocketsAwaitingDispatch.del(websocket)
-  server.awaitingDispatchPending.store(
-    server.websocketsAwaitingDispatch.len, moRelaxed
+    discard server.impl.retainedEventBytes.fetchSub(bytes, moRelaxed)
+  server.impl.queuedEventBytes.del(websocket)
+  server.impl.websocketQueues.del(websocket)
+  server.impl.websocketClaimed.del(websocket)
+  server.impl.websocketsAwaitingDispatch.del(websocket)
+  server.impl.awaitingDispatchPending.store(
+    server.impl.websocketsAwaitingDispatch.len, moRelaxed
   )
-  server.websocketGoneSince.del(websocket)
+  server.impl.websocketGoneSince.del(websocket)
 
 proc subtractQueuedEventBytes*(
   server: Server,
@@ -126,15 +126,15 @@ proc subtractQueuedEventBytes*(
   if bytes <= 0:
     return
   let
-    current = server.queuedEventBytes.getOrDefault(websocket)
+    current = server.impl.queuedEventBytes.getOrDefault(websocket)
     subtracted = min(current, bytes)
     left = current - subtracted
   if left > 0:
-    server.queuedEventBytes[websocket] = left
+    server.impl.queuedEventBytes[websocket] = left
   else:
-    server.queuedEventBytes.del(websocket)
+    server.impl.queuedEventBytes.del(websocket)
   if subtracted > 0:
-    discard server.retainedEventBytes.fetchSub(subtracted, moRelaxed)
+    discard server.impl.retainedEventBytes.fetchSub(subtracted, moRelaxed)
 
 proc countDroppedEventBytes*(
   server: Server,
@@ -145,9 +145,9 @@ proc countDroppedEventBytes*(
   ## per interval, so a peer that keeps sending cannot fill the log.
   if bytes <= 0:
     return
-  let total = server.eventBytesDropped.fetchAdd(bytes, moRelaxed) + bytes
+  let total = server.impl.eventBytesDropped.fetchAdd(bytes, moRelaxed) + bytes
   let now = getMonoTime().ticks
-  if shouldLogRateLimited(server.lastEventDropLogAt, now):
+  if shouldLogRateLimited(server.impl.lastEventDropLogAt, now):
     server.log(
       DebugLevel,
       "Dropped WebSocket events, ", reason, " (", $total,
@@ -159,11 +159,11 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
   ## (426 / 400 / 500) and unresponded-handler guard. Shared by worker threads
   ## and the opt-in inline fast path so both paths behave identically.
   try:
-    server.handler(request)
+    server.impl.handler(request)
   except WebSocketVersionError:
     # RFC 6455 4.2.2: name the version we speak instead of a 500. A
     # deliberate rejection is not a server error, so no stack trace.
-    if request.responseState == rsFresh:
+    if request.impl.responseState == rsFresh:
       var headers: HttpHeaders
       headers["Sec-WebSocket-Version"] = "13"
       headers["Connection"] = "close"
@@ -172,7 +172,7 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
     # A request the library refused as malformed, answered 400 for the same
     # reason: no stack trace for a client's mistake. Nothing more is read
     # from it, so the connection closes with the response.
-    if request.responseState == rsFresh:
+    if request.impl.responseState == rsFresh:
       var headers: HttpHeaders
       headers["Connection"] = "close"
       request.respond(400, headers)
@@ -185,26 +185,27 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
       ErrorLevel,
       "Handler exception: " & e.msg & " " & e.getStackTrace()
     )
-    if request.responseState == rsFresh:
+    if request.impl.responseState == rsFresh:
       request.respond(500)
-  if request.responseState == rsStreaming:
+  if request.impl.responseState == rsStreaming:
     # A handler called `startStream()` and returned (or raised) without calling
     # `finish()`. Terminate the stream and close so `requestCounter` never leaks.
-    var fallback = ResponseStream(
-      server: request.server,
-      clientSocket: request.clientSocket,
-      clientId: request.clientId,
-      reactorIdx: request.reactorIdx,
-      serial: request.streamSerial,
+    var fallback = initResponseStream(ResponseStreamInternalObj(
+      server: request.impl.server,
+      clientSocket: request.impl.clientSocket,
+      clientId: request.impl.clientId,
+      reactorIdx: request.impl.reactorIdx,
+      serial: request.impl.streamSerial,
+      requestGeneration: request.impl.requestGeneration,
       request: request,
-      inlineDataEntry: request.inlineDataEntry,
-      inlineNeedsClose: request.inlineNeedsClose,
+      inlineDataEntry: request.impl.inlineDataEntry,
+      inlineNeedsClose: request.impl.inlineNeedsClose,
       closeConnection: true,
       isHead: request.httpMethod == "HEAD",
       closed: false
-    )
+    ))
     fallback.finish()
-  elif request.responseState == rsFresh:
+  elif request.impl.responseState == rsFresh:
     # A handler that returns without responding would otherwise leave
     # `requestCounter` incremented forever, bypassing `idleTimeout` and
     # holding `close()` until `shutdownDrainTimeout`.
@@ -218,36 +219,37 @@ proc workerProc*(server: Server) {.raises: [].} =
   # other lanes when their own is empty so blocking capacity stays global.
   let server = server
   defer:
-    discard server.exitedWorkers.fetchAdd(1, moRelease)
+    discard server.impl.exitedWorkers.fetchAdd(1, moRelease)
 
-  if server.lanes.len == 0:
+  if server.impl.lanes.len == 0:
     # A hand-built partially initialized server (see test_partial_init_destroy):
     # no lane storage exists, so there is nothing this thread could pop.
     return
   let laneIdx =
-    server.laneAssignCounter.fetchAdd(1, moRelaxed) mod server.lanes.len
-  let lane = addr server.lanes[laneIdx]
+    server.impl.laneAssignCounter.fetchAdd(1, moRelaxed) mod server.impl.lanes.len
+  let lane = addr server.impl.lanes[laneIdx]
 
   proc runTask(task: WorkerTask): Request =
     if task.request != nil:
       server.executeHttpRequest(task.request)
+      task.request.invalidateRequest()
       {.gcsafe.}:
         `=destroy`(task.request[])
       return task.request
     else: # WebSocket
-      withLock server.websocketQueuesLock:
-        if server.websocketClaimed.getOrDefault(task.websocket, true):
+      withLock server.impl.websocketQueuesLock:
+        if server.impl.websocketClaimed.getOrDefault(task.websocket, true):
           # If this websocket has been claimed or if it is not present in
           # the table (which indicates it has been closed), skip this task
           return
-        server.websocketClaimed[task.websocket] = true
+        server.impl.websocketClaimed[task.websocket] = true
 
       while true:
         var update: Option[WebSocketUpdate]
-        withLock server.websocketQueuesLock:
+        withLock server.impl.websocketQueuesLock:
           try:
-            if server.websocketQueues[task.websocket].len > 0:
-              update = some(server.websocketQueues[task.websocket].popFirst())
+            if server.impl.websocketQueues[task.websocket].len > 0:
+              update = some(server.impl.websocketQueues[task.websocket].popFirst())
               server.subtractQueuedEventBytes(
                 task.websocket,
                 update.get.countedBytes
@@ -255,7 +257,7 @@ proc workerProc*(server: Server) {.raises: [].} =
               if update.get.event == CloseEvent:
                 server.dropQueuedEvents(task.websocket)
             else:
-              server.websocketClaimed[task.websocket] = false
+              server.impl.websocketClaimed[task.websocket] = false
           except KeyError:
             # The connection left these tables under this lock between the
             # queue lookup and the claim (a teardown runs in the select loop),
@@ -266,7 +268,7 @@ proc workerProc*(server: Server) {.raises: [].} =
           break
 
         try:
-          server.websocketHandler(
+          server.impl.websocketHandler(
             task.websocket,
             update.get.event,
             move update.get.message
@@ -294,10 +296,10 @@ proc workerProc*(server: Server) {.raises: [].} =
   while true:
     if finishedRequest != nil:
       var pooled = false
-      withLock server.requestPoolLock:
-        if server.requestPoolLen < server.requestPool.len:
-          server.requestPool[server.requestPoolLen] = finishedRequest
-          inc server.requestPoolLen
+      withLock server.impl.requestPoolLock:
+        if server.impl.requestPoolLen < server.impl.requestPool.len:
+          server.impl.requestPool[server.impl.requestPoolLen] = finishedRequest
+          inc server.impl.requestPoolLen
           pooled = true
       if pooled:
         finishedRequest = nil
@@ -332,7 +334,7 @@ proc workerProc*(server: Server) {.raises: [].} =
       if finishedRequest != nil:
         deallocShared(finishedRequest)
         finishedRequest = nil
-      let epochNow = server.enqueueEpoch.load(moAcquire)
+      let epochNow = server.impl.enqueueEpoch.load(moAcquire)
       if epochNow != scannedEpoch:
         # Snapshot before scanning: an enqueue landing mid-scan bumps the
         # epoch again, so the next wake rescans instead of skipping it.
@@ -340,9 +342,9 @@ proc workerProc*(server: Server) {.raises: [].} =
         idlePolls = 0
         pollMs = workerStealPollMs
         var probed = 0
-        while probed < server.lanes.len - 1 and not haveTask:
+        while probed < server.impl.lanes.len - 1 and not haveTask:
           inc stealCursor
-          let victimIdx = stealCursor mod server.lanes.len
+          let victimIdx = stealCursor mod server.impl.lanes.len
           if victimIdx == laneIdx:
             # The own lane was already checked under its lock above; it does
             # not count as a probe. Skipping without counting keeps every
@@ -352,7 +354,7 @@ proc workerProc*(server: Server) {.raises: [].} =
             # enqueue anywhere.
             continue
           inc probed
-          let victim = addr server.lanes[victimIdx]
+          let victim = addr server.impl.lanes[victimIdx]
           if tryAcquire(victim.lock):
             # A shutdown-signalled lane keeps its queue for drainWorkerLanes:
             # stealing from it would dispatch a handler past close().
@@ -379,20 +381,20 @@ proc workerProc*(server: Server) {.raises: [].} =
       acquire(lane.lock)
       if lane.queue.len == 0 and not lane.destroyCalled:
         inc lane.waitingWorkers
-        if server.lanes.len > 1:
+        if server.impl.lanes.len > 1:
           waitTimed(lane.cond, lane.lock, pollMs)
         else:
           wait(lane.cond, lane.lock)
         dec lane.waitingWorkers
-    discard server.queuedTasks.fetchSub(1, moRelaxed)
+    discard server.impl.queuedTasks.fetchSub(1, moRelaxed)
 
     if finishedRequest != nil:
       deallocShared(finishedRequest)
       finishedRequest = nil
 
-    discard server.busyWorkers.fetchAdd(1, moRelaxed)
+    discard server.impl.busyWorkers.fetchAdd(1, moRelaxed)
     finishedRequest = runTask(task)
-    discard server.busyWorkers.fetchSub(1, moRelaxed)
+    discard server.impl.busyWorkers.fetchSub(1, moRelaxed)
 
     when defined(qummyCheck22398):
       # https://github.com/nim-lang/Nim/issues/22398
@@ -404,14 +406,14 @@ proc reserveQueuedTask*(server: Server): bool {.inline, raises: [].} =
   ## Atomically reserves one slot against `maxQueuedTasks` across all lanes,
   ## keeping the 503 bound exact now that no single lock covers every queue.
   ## The reservation is released by the worker's `fetchSub` when it pops.
-  if server.maxQueuedTasks <= 0:
-    discard server.queuedTasks.fetchAdd(1, moRelaxed)
+  if server.config.maxQueuedTasks <= 0:
+    discard server.impl.queuedTasks.fetchAdd(1, moRelaxed)
     return true
-  var cur = server.queuedTasks.load(moRelaxed)
+  var cur = server.impl.queuedTasks.load(moRelaxed)
   while true:
-    if cur >= server.maxQueuedTasks:
+    if cur >= server.config.maxQueuedTasks:
       return false
-    if server.queuedTasks.compareExchange(
+    if server.impl.queuedTasks.compareExchange(
       cur, cur + 1, moAcquireRelease, moRelaxed
     ):
       return true
@@ -421,19 +423,19 @@ proc postTask*(server: Server, task: WorkerTask): bool {.raises: [].} =
   ## the connection. Returns false, and queues nothing, when the queues
   ## already hold `maxQueuedTasks`, so the caller can answer 503 instead of
   ## growing the queue: 5,000 queued requests held 94MB.
-  if server.lanes.len == 0:
+  if server.impl.lanes.len == 0:
     return false
   if not server.reserveQueuedTask():
     return false
   let ownerIdx =
-    if task.request != nil: task.request.reactorIdx
-    else: task.websocket.reactorIdx
-  let lane = addr server.lanes[ownerIdx.int mod server.lanes.len]
+    if task.request != nil: task.request.impl.reactorIdx
+    else: task.websocket.impl.reactorIdx
+  let lane = addr server.impl.lanes[ownerIdx.int mod server.impl.lanes.len]
   var shouldSignal = false
   withLock lane.lock:
     lane.queue.addLast(task)
     shouldSignal = lane.waitingWorkers > 0
-  discard server.enqueueEpoch.fetchAdd(1, moRelease)
+  discard server.impl.enqueueEpoch.fetchAdd(1, moRelease)
   if shouldSignal:
     signal(lane.cond)
   true
@@ -451,7 +453,7 @@ proc rejectForCapacity*(
   let server = reactor.server
   let count = counter.fetchAdd(1, moRelaxed) + 1
   let now = getMonoTime().ticks
-  if shouldLogRateLimited(server.lastRejectedLogAt, now):
+  if shouldLogRateLimited(server.impl.lastRejectedLogAt, now):
     server.log(
       DebugLevel,
       "Answered 503, ", reason, " (", $count, " rejected so far)"
@@ -462,8 +464,9 @@ proc postWebSocketUpdate*(
   websocket: WebSocket,
   update: sink WebSocketUpdate
 ) {.raises: [].} =
-  if websocket.server.websocketHandler == nil:
-    websocket.server.log(DebugLevel, "WebSocket event but no WebSocket handler")
+  let server = websocket.impl.server
+  if server.impl.websocketHandler == nil:
+    server.log(DebugLevel, "WebSocket event but no WebSocket handler")
     return
 
   var
@@ -471,14 +474,14 @@ proc postWebSocketUpdate*(
     overCap: bool
     overCapDroppedBytes: int
 
-  withLock websocket.server.websocketQueuesLock:
-    if websocket notin websocket.server.websocketQueues:
+  withLock server.impl.websocketQueuesLock:
+    if websocket notin server.impl.websocketQueues:
       return
 
     let bytes = update.countedBytes
-    if bytes > 0 and websocket.server.maxQueuedEventBytes > 0 and
-      websocket.server.queuedEventBytes.getOrDefault(websocket) + bytes >
-        websocket.server.maxQueuedEventBytes:
+    if bytes > 0 and server.config.maxQueuedEventBytes > 0 and
+      server.impl.queuedEventBytes.getOrDefault(websocket) + bytes >
+        server.config.maxQueuedEventBytes:
       # This connection does not get a worker, so its events are not going to
       # leave the queue by themselves, and the peer keeps sending. Holding all
       # of it is what grew the server to 160 MB and kept it there. The events
@@ -487,17 +490,17 @@ proc postWebSocketUpdate*(
       # trade `maxAwaitingDispatch` already makes.
       overCap = true
       overCapDroppedBytes =
-        websocket.server.queuedEventBytes.getOrDefault(websocket) + bytes
-      websocket.server.dropQueuedEvents(websocket)
+        server.impl.queuedEventBytes.getOrDefault(websocket) + bytes
+      server.dropQueuedEvents(websocket)
       update = WebSocketUpdate()
     else:
       try:
-        websocket.server.websocketQueues[websocket].addLast(move update)
+        server.impl.websocketQueues[websocket].addLast(move update)
         if bytes > 0:
-          websocket.server.queuedEventBytes[websocket] =
-            websocket.server.queuedEventBytes.getOrDefault(websocket) + bytes
-          discard websocket.server.retainedEventBytes.fetchAdd(bytes, moRelaxed)
-        if not websocket.server.websocketClaimed[websocket]:
+          server.impl.queuedEventBytes[websocket] =
+            server.impl.queuedEventBytes.getOrDefault(websocket) + bytes
+          discard server.impl.retainedEventBytes.fetchAdd(bytes, moRelaxed)
+        if not server.impl.websocketClaimed[websocket]:
           needsTask = true
       except KeyError:
         # The connection left the tables between the check above and this add
@@ -505,20 +508,20 @@ proc postWebSocketUpdate*(
         discard
 
   if overCap:
-    websocket.server.countDroppedEventBytes(
+    server.countDroppedEventBytes(
       overCapDroppedBytes,
       "inbound events past maxQueuedEventBytes " &
-        $websocket.server.maxQueuedEventBytes
+        $server.config.maxQueuedEventBytes
     )
     # Counted like the send-queue close: the connection is dropped because its
     # peer kept sending into a queue no worker can drain. The byte total above
     # is the log line; one per connection here would be noise.
-    discard websocket.server.slowConsumerCloses.fetchAdd(1, moRelaxed)
+    discard server.impl.slowConsumerCloses.fetchAdd(1, moRelaxed)
     discard websocket.enqueueClose(webSocketOverloadedCloseCode)
     return
 
   if needsTask:
-    if websocket.server.postTask(WorkerTask(websocket: websocket)):
+    if server.postTask(WorkerTask(websocket: websocket)):
       return
     # The task queue is at its bound. A WebSocket has no HTTP response to
     # answer, so it is closed with a close frame instead of holding events that
@@ -535,47 +538,47 @@ proc postWebSocketUpdate*(
     var
       retained: bool
       droppedBytes: int
-    withLock websocket.server.websocketQueuesLock:
-      if websocket in websocket.server.websocketsAwaitingDispatch or
-        websocket.server.websocketsAwaitingDispatch.len <
-          websocket.server.maxAwaitingDispatch:
+    withLock server.impl.websocketQueuesLock:
+      if websocket in server.impl.websocketsAwaitingDispatch or
+        server.impl.websocketsAwaitingDispatch.len <
+          server.config.maxAwaitingDispatch:
         retained = true
-        if websocket notin websocket.server.websocketsAwaitingDispatch:
+        if websocket notin server.impl.websocketsAwaitingDispatch:
           # Monotonic seconds, matching the retry-deadline check in
           # dispatchPendingWebSockets.
-          websocket.server.websocketsAwaitingDispatch[websocket] =
+          server.impl.websocketsAwaitingDispatch[websocket] =
             float64(getMonoTime().ticks) / 1e9
-          websocket.server.awaitingDispatchPending.store(
-            websocket.server.websocketsAwaitingDispatch.len, moRelaxed
+          server.impl.awaitingDispatchPending.store(
+            server.impl.websocketsAwaitingDispatch.len, moRelaxed
           )
       else:
-        droppedBytes = websocket.server.queuedEventBytes.getOrDefault(websocket)
-        websocket.server.dropQueuedEvents(websocket)
+        droppedBytes = server.impl.queuedEventBytes.getOrDefault(websocket)
+        server.dropQueuedEvents(websocket)
 
     if not retained:
-      let count = websocket.server.websocketsDropped.fetchAdd(1, moRelaxed) + 1
+      let count = server.impl.websocketsDropped.fetchAdd(1, moRelaxed) + 1
       let now = getMonoTime().ticks
-      if shouldLogRateLimited(websocket.server.lastDroppedLogAt, now):
-        websocket.server.log(
+      if shouldLogRateLimited(server.impl.lastDroppedLogAt, now):
+        server.log(
           DebugLevel,
           "Dropped WebSocket events, too many awaiting dispatch (", $count,
           " dropped so far)"
         )
-      websocket.server.countDroppedEventBytes(
+      server.countDroppedEventBytes(
         droppedBytes,
         "too many awaiting dispatch"
       )
 
     var firstClose: bool
-    let reactor = websocket.server.owningReactor(websocket.reactorIdx)
+    let reactor = server.owningReactor(websocket.impl.reactorIdx)
     withLock reactor.sendQueueLock:
       firstClose = websocket notin reactor.closingWebSockets
 
     if firstClose:
-      let count = websocket.server.rejectedTasks.fetchAdd(1, moRelaxed) + 1
+      let count = server.impl.rejectedTasks.fetchAdd(1, moRelaxed) + 1
       let now = getMonoTime().ticks
-      if shouldLogRateLimited(websocket.server.lastRejectedLogAt, now):
-        websocket.server.log(
+      if shouldLogRateLimited(server.impl.lastRejectedLogAt, now):
+        server.log(
           DebugLevel,
           "Closed WebSocket, task queue full (", $count,
           " tasks rejected so far)"
@@ -591,16 +594,16 @@ proc forgetAwaitingDispatch*(server: Server, websocket: WebSocket) {.raises: [].
   var
     dropped = false
     droppedBytes: int
-  withLock server.websocketQueuesLock:
-    if websocket in server.websocketsAwaitingDispatch:
+  withLock server.impl.websocketQueuesLock:
+    if websocket in server.impl.websocketsAwaitingDispatch:
       dropped = true
-    droppedBytes = server.queuedEventBytes.getOrDefault(websocket)
+    droppedBytes = server.impl.queuedEventBytes.getOrDefault(websocket)
     server.dropQueuedEvents(websocket)
   if dropped:
     server.countDroppedEventBytes(droppedBytes, "awaiting dispatch retry deadline")
-    let count = server.websocketsDropped.fetchAdd(1, moRelaxed) + 1
+    let count = server.impl.websocketsDropped.fetchAdd(1, moRelaxed) + 1
     let now = getMonoTime().ticks
-    if shouldLogRateLimited(server.lastDroppedLogAt, now):
+    if shouldLogRateLimited(server.impl.lastDroppedLogAt, now):
       server.log(
         DebugLevel,
         "Dropped WebSocket events, too many awaiting dispatch (", $count,
@@ -610,12 +613,12 @@ proc forgetAwaitingDispatch*(server: Server, websocket: WebSocket) {.raises: [].
 
 proc acquireRequest*(reactor: Reactor): Request {.inline, raises: [], gcsafe.} =
   let server = reactor.server
-  if reactor.ioRequestPool.len == 0 and not server.inlineHandler:
-    withLock server.requestPoolLock:
-      let take = min(server.requestPoolLen, 64)
+  if reactor.ioRequestPool.len == 0 and not server.config.inlineHandler:
+    withLock server.impl.requestPoolLock:
+      let take = min(server.impl.requestPoolLen, 64)
       for _ in 0 ..< take:
-        dec server.requestPoolLen
-        reactor.ioRequestPool.add(server.requestPool[server.requestPoolLen])
+        dec server.impl.requestPoolLen
+        reactor.ioRequestPool.add(server.impl.requestPool[server.impl.requestPoolLen])
   if reactor.ioRequestPool.len > 0:
     result = reactor.ioRequestPool[^1]
     reactor.ioRequestPool.setLen(reactor.ioRequestPool.len - 1)
@@ -644,15 +647,13 @@ proc executeInlineRequest*(
 ): bool {.inline, raises: [], gcsafe.} =
   ## Runs a parsed HTTP request directly on the owning reactor thread,
   ## bypassing the task queue, response queue, and SelectEvent wakeup.
-  discard reactor.server.totalRequests.fetchAdd(1, moRelaxed)
+  discard reactor.server.impl.totalRequests.fetchAdd(1, moRelaxed)
   var needsClose = false
   dataEntry.inInlineHandler = true
-  request.inlineDataEntry = dataEntry
-  request.inlineNeedsClose = addr needsClose
+  reactor.beginInlineRequest(dataEntry, request, addr needsClose)
   reactor.server.executeHttpRequest(request)
+  reactor.endInlineRequest(request)
   dataEntry.inInlineHandler = false
-  request.inlineDataEntry = nil
-  request.inlineNeedsClose = nil
   reactor.releaseRequest(request)
   needsClose
 
@@ -667,8 +668,8 @@ proc rejectTaskRequest*(
   reactor.rejectForCapacity(
     clientSocket,
     dataEntry,
-    server.rejectedTasks,
-    "task queue full (maxQueuedTasks " & $server.maxQueuedTasks & ")"
+    server.impl.rejectedTasks,
+    "task queue full (maxQueuedTasks " & $server.config.maxQueuedTasks & ")"
   )
   {.gcsafe.}:
     # `=destroy` on a `ptr` object whose fields came from the select loop's own
@@ -688,7 +689,7 @@ proc dispatch*(
   ## the task queue is full. The request is freed either way: a rejected one
   ## never reaches a handler, so nothing else would free it.
   if reactor.server.postTask(WorkerTask(request: request)):
-    discard reactor.server.totalRequests.fetchAdd(1, moRelaxed)
+    discard reactor.server.impl.totalRequests.fetchAdd(1, moRelaxed)
     return
   reactor.rejectTaskRequest(clientSocket, dataEntry, request)
 
@@ -705,21 +706,21 @@ proc flushPendingTasks*(
   if pendingTasks.len == 0:
     return
   let server = reactor.server
-  let lane = addr server.lanes[reactor.id.int mod server.lanes.len]
+  let lane = addr server.impl.lanes[reactor.id.int mod server.impl.lanes.len]
   var admitted = pendingTasks.len
-  if server.maxQueuedTasks > 0:
-    var cur = server.queuedTasks.load(moRelaxed)
+  if server.config.maxQueuedTasks > 0:
+    var cur = server.impl.queuedTasks.load(moRelaxed)
     while true:
-      admitted = min(server.maxQueuedTasks - cur, pendingTasks.len)
+      admitted = min(server.config.maxQueuedTasks - cur, pendingTasks.len)
       if admitted <= 0:
         admitted = 0
         break
-      if server.queuedTasks.compareExchange(
+      if server.impl.queuedTasks.compareExchange(
         cur, cur + admitted, moAcquireRelease, moRelaxed
       ):
         break
   else:
-    discard server.queuedTasks.fetchAdd(pendingTasks.len, moRelaxed)
+    discard server.impl.queuedTasks.fetchAdd(pendingTasks.len, moRelaxed)
   var
     toSignal = 0
     wakeAllWaiting = false
@@ -730,8 +731,8 @@ proc flushPendingTasks*(
       toSignal = min(admitted, lane.waitingWorkers)
       wakeAllWaiting = toSignal == lane.waitingWorkers
   if admitted > 0:
-    discard server.totalRequests.fetchAdd(admitted, moRelaxed)
-    discard server.enqueueEpoch.fetchAdd(admitted, moRelease)
+    discard server.impl.totalRequests.fetchAdd(admitted, moRelaxed)
+    discard server.impl.enqueueEpoch.fetchAdd(admitted, moRelease)
   if toSignal == 1:
     signal(lane.cond)
   elif toSignal > 1:
@@ -741,12 +742,12 @@ proc flushPendingTasks*(
       for _ in 0 ..< toSignal:
         signal(lane.cond)
   if reactor.ioRequestPool.len < 64:
-    withLock server.requestPoolLock:
-      if server.requestPoolLen > 0:
-        let take = min(server.requestPoolLen, 64 - reactor.ioRequestPool.len)
+    withLock server.impl.requestPoolLock:
+      if server.impl.requestPoolLen > 0:
+        let take = min(server.impl.requestPoolLen, 64 - reactor.ioRequestPool.len)
         for _ in 0 ..< take:
-          dec server.requestPoolLen
-          reactor.ioRequestPool.add(server.requestPool[server.requestPoolLen])
+          dec server.impl.requestPoolLen
+          reactor.ioRequestPool.add(server.impl.requestPool[server.impl.requestPoolLen])
   for i in admitted ..< pendingTasks.len:
     reactor.rejectTaskRequest(
       pendingTasks[i].clientSocket,
@@ -785,19 +786,19 @@ proc initWorkerLanes*(server: Server, laneCount: int) {.raises: [].} =
   ## Allocates and initializes the per-reactor worker lanes. Called once from
   ## `newServer` before any worker thread starts; the seq is never resized
   ## afterwards, so lane pointers stay stable.
-  server.lanes.setLen(laneCount)
-  for lane in server.lanes.mitems:
+  server.impl.lanes.setLen(laneCount)
+  for lane in server.impl.lanes.mitems:
     initLock(lane.lock)
     initLaneCond(lane.cond)
-  server.laneLocksInitialized = true
+  server.impl.laneLocksInitialized = true
 
 proc signalWorkerLanesShutdown*(server: Server) {.raises: [].} =
   ## Marks every lane destroyed and wakes its workers. Each flag is written
   ## under its own lane lock, so a worker reading it under that lock is
   ## synchronized without a lock every lane shares.
-  if not server.laneLocksInitialized:
+  if not server.impl.laneLocksInitialized:
     return
-  for lane in server.lanes.mitems:
+  for lane in server.impl.lanes.mitems:
     withLock lane.lock:
       lane.destroyCalled = true
     broadcast(lane.cond)
@@ -805,19 +806,19 @@ proc signalWorkerLanesShutdown*(server: Server) {.raises: [].} =
 proc drainWorkerLanes*(server: Server) {.raises: [].} =
   ## Frees every request still queued in any lane. Runs after the workers
   ## have joined, so no lock is needed.
-  for lane in server.lanes.mitems:
+  for lane in server.impl.lanes.mitems:
     while lane.queue.len > 0:
       let task = lane.queue.popFirst()
       if task.request != nil:
         {.gcsafe.}:
           `=destroy`(task.request[])
         deallocShared(task.request)
-  server.queuedTasks.store(0, moRelaxed)
+  server.impl.queuedTasks.store(0, moRelaxed)
 
 proc deinitWorkerLanes*(server: Server) {.raises: [].} =
-  if not server.laneLocksInitialized:
+  if not server.impl.laneLocksInitialized:
     return
-  for lane in server.lanes.mitems:
+  for lane in server.impl.lanes.mitems:
     deinitLock(lane.lock)
     deinitCond(lane.cond)
-  server.laneLocksInitialized = false
+  server.impl.laneLocksInitialized = false

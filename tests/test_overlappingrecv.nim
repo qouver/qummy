@@ -6,7 +6,7 @@ elif defined(posix):
   import posix
 
 const
-  port = Port(8081)
+  port = Port(8302)
   # Request bodies longer than the request header block, all sent in the same
   # write as the headers, so the receive buffer is shifted down over itself
   # when the parsed header block is removed.

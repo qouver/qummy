@@ -42,7 +42,7 @@ proc requesterProc() =
     try:
       var to: TestObject
       to.val = rand(0 ..< 100)
-      let response = client.post("http://localhost:8081/?v=" & $i, toJson(to))
+      let response = client.post("http://localhost:8301/?v=" & $i, toJson(to))
       doAssert fromJson(response.body, TestObject).val == to.val + 1
     finally:
       client.close()
@@ -59,5 +59,5 @@ proc waitProc() =
 createThread(waitingThread, waitProc)
 
 # Start the server
-server.serve(Port(8081))
+server.serve(Port(8301))
 joinThread(waitingThread)

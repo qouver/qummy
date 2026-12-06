@@ -4,7 +4,7 @@
 import qummy, ./raw_ws
 import std/nativesockets
 
-const port = Port(8145)
+const port = Port(8307)
 
 proc handler(request: Request) =
   if request.path == "/ws":

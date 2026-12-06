@@ -12,7 +12,7 @@
 ## on is the kernel's choice, so probes repeat until one hits the busy lane;
 ## exhausting the attempts is an explicit failure, not a pass.
 
-import qummy, ./raw_tcp
+import qummy, qummy/server_types, ./raw_tcp
 import std/[atomics, nativesockets, os, times]
 
 const port = Port(8188)
@@ -39,13 +39,13 @@ proc stealingHandler(request: Request) {.gcsafe.} =
   let id = cast[uint](addr threadMarker)
   if request.path == "/hold":
     holdThread.store(id, moRelease)
-    holdReactor.store(request.reactorIdx.int, moRelease)
+    holdReactor.store(request.impl.reactorIdx.int, moRelease)
     holdEntered.store(true, moRelease)
     while not holdRelease.load(moAcquire):
       sleep(5)
     request.respond(200, body = "held")
   else:
-    probeReactor.store(request.reactorIdx.int, moRelease)
+    probeReactor.store(request.impl.reactorIdx.int, moRelease)
     probeThread.store(id, moRelease)
     discard probeCount.fetchAdd(1, moRelease)
     request.respond(200, body = "probe")

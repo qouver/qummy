@@ -1,6 +1,6 @@
 ## Internal HTTP response encoding, chunked streaming, and WebSocket send I/O.
 
-import common, compression, http_parse, internal, server_types,
+import common, compression, http_parse, internal, server_types, stream_registry,
   crunchy, std/[atomics, base64, deques, locks, monotimes, nativesockets, os,
   sets, tables], webby/httpheaders
 
@@ -94,15 +94,15 @@ proc send*(
 
   if kind in {Ping, Pong} and data.len > 125:
     # RFC 6455 5.5: control frames must have a payload length of 125 bytes or less.
-    websocket.server.log(
+    websocket.impl.server.log(
       ErrorLevel,
       "Dropped outbound WebSocket control frame exceeding 125 bytes"
     )
     return
 
   var encodedFrame = OutgoingBuffer()
-  encodedFrame.clientSocket = websocket.clientSocket
-  encodedFrame.clientId = websocket.clientId
+  encodedFrame.clientSocket = websocket.impl.clientSocket
+  encodedFrame.clientId = websocket.impl.clientId
 
   case kind:
   of TextMessage: encodedFrame.buffer1 = encodeFrameHeader(0x1, data.len)
@@ -115,7 +115,7 @@ proc send*(
   var
     shouldTrigger: bool
     refused: bool
-  let reactor = websocket.server.owningReactor(websocket.reactorIdx)
+  let reactor = websocket.impl.server.owningReactor(websocket.impl.reactorIdx)
 
   withLock reactor.sendQueueLock:
     # A handle kept past its connection (`WebSocket` is a copyable value) must
@@ -127,13 +127,13 @@ proc send*(
       let
         queued = reactor.queuedBytes.getOrDefault(websocket)
         frameLen = encodedFrame.buffer1.len + encodedFrame.buffer2.len
-      if websocket.server.maxQueuedBytes > 0 and
-        queued + frameLen > websocket.server.maxQueuedBytes:
+      if websocket.impl.server.config.maxQueuedBytes > 0 and
+        queued + frameLen > websocket.impl.server.config.maxQueuedBytes:
         refused = true
         reactor.closingWebSockets.incl(websocket)
         var close = closeFrame(
-          websocket.clientSocket,
-          websocket.clientId,
+          websocket.impl.clientSocket,
+          websocket.impl.clientId,
           webSocketOverloadedCloseCode
         )
         close.countedBytes = close.buffer1.len + close.buffer2.len
@@ -147,15 +147,15 @@ proc send*(
       shouldTrigger = reactor.markSendQueued()
 
   if shouldTrigger:
-    websocket.server.trigger(reactor.sendQueued)
+    websocket.impl.server.trigger(reactor.sendQueued)
 
   if refused:
-    let count = websocket.server.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
+    let count = websocket.impl.server.impl.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
     let now = getMonoTime().ticks
-    if shouldLogRateLimited(websocket.server.lastRejectedLogAt, now):
-      websocket.server.log(
+    if shouldLogRateLimited(websocket.impl.server.impl.lastRejectedLogAt, now):
+      websocket.impl.server.log(
         DebugLevel,
-        "Closed WebSocket, send queue past maxQueuedBytes ", $websocket.server.maxQueuedBytes,
+        "Closed WebSocket, send queue past maxQueuedBytes ", $websocket.impl.server.config.maxQueuedBytes,
         " (", $count, " slow consumers closed so far)"
       )
 
@@ -169,7 +169,7 @@ proc enqueueClose*(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.}
   ## `close()` (code 0) the queued messages drain first, and the frame is
   ## closed the same way when it cannot be written within the deadline.
   var shouldTrigger: bool
-  let reactor = websocket.server.owningReactor(websocket.reactorIdx)
+  let reactor = websocket.impl.server.owningReactor(websocket.impl.reactorIdx)
   withLock reactor.sendQueueLock:
     if websocket notin reactor.activeWebSockets:
       return
@@ -178,7 +178,7 @@ proc enqueueClose*(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.}
       if code != 0:
         reactor.closingWebSockets.incl(websocket)
       let queued = reactor.queuedBytes.getOrDefault(websocket)
-      var close = closeFrame(websocket.clientSocket, websocket.clientId, code)
+      var close = closeFrame(websocket.impl.clientSocket, websocket.impl.clientId, code)
       close.countedBytes = close.buffer1.len + close.buffer2.len
       reactor.queuedBytes[websocket] =
         queued + close.countedBytes
@@ -186,7 +186,7 @@ proc enqueueClose*(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.}
       shouldTrigger = reactor.markSendQueued()
 
   if result and shouldTrigger:
-    websocket.server.trigger(reactor.sendQueued)
+    websocket.impl.server.trigger(reactor.sendQueued)
 
 proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
   ## Begins the WebSocket closing handshake.
@@ -339,25 +339,31 @@ proc dispatchEncoded*(
   ## Hands an encoded response to the owning reactor, either through the inline
   ## fast path or by queueing it. Shared by `respond` and `respondFileFd` so a
   ## file body and an in-memory body are dispatched identically.
-  let reactor = request.server.owningReactor(request.reactorIdx)
-  if request.inlineDataEntry != nil:
-    if request.inlineNeedsClose != nil and request.inlineNeedsClose[]:
+  if not request.isRequestLive():
+    closeOutgoingFile(addr encodedResponse)
+    return
+  if request.impl.deliverResponse != nil:
+    request.impl.deliverResponse(request, move encodedResponse)
+    return
+  let reactor = request.impl.server.owningReactor(request.impl.reactorIdx)
+  if request.impl.inlineDataEntry != nil:
+    if request.impl.inlineNeedsClose != nil and request.impl.inlineNeedsClose[]:
       closeOutgoingFile(addr encodedResponse)
       return
     doAssert reactor.deliverInline != nil
     try:
       if reactor.deliverInline(
         reactor,
-        request.clientSocket,
-        request.inlineDataEntry,
+        request.impl.clientSocket,
+        request.impl.inlineDataEntry,
         move encodedResponse
       ):
-        if request.inlineNeedsClose != nil:
-          request.inlineNeedsClose[] = true
+        if request.impl.inlineNeedsClose != nil:
+          request.impl.inlineNeedsClose[] = true
     except Exception:
-      request.inlineDataEntry.markClose(crSelectorError)
-      if request.inlineNeedsClose != nil:
-        request.inlineNeedsClose[] = true
+      request.impl.inlineDataEntry.markClose(crSelectorError)
+      if request.impl.inlineNeedsClose != nil:
+        request.impl.inlineNeedsClose[] = true
   else:
     reactor.enqueueResponse(move encodedResponse)
 
@@ -373,12 +379,17 @@ proc respondFileFd*(
   ## ownership of `fileFd`: it is closed here when the request can no longer
   ## be answered, and by the reactor once the body is sent, dropped, or the
   ## transfer deadline expires.
-  if request.responseState != rsFresh:
+  if not request.isRequestLive():
     when defined(posix) and not defined(nimdoc):
       if fileFd >= 0:
         closeFd(fileFd)
-    request.server.log(
-      InfoLevel,
+    return
+  if request.impl.responseState != rsFresh:
+    when defined(posix) and not defined(nimdoc):
+      if fileFd >= 0:
+        closeFd(fileFd)
+    request.impl.server.log(
+      ErrorLevel,
       "Ignoring respondFile() on a request that has already been answered"
     )
     return
@@ -387,9 +398,9 @@ proc respondFileFd*(
     mergeResponseHeaders(headers, request.responseHeaders)
 
   var closeConnection = request.httpVersion == Http10
-  if request.reqClose:
+  if request.impl.reqClose:
     closeConnection = true
-  elif request.reqKeepAlive:
+  elif request.impl.reqKeepAlive:
     closeConnection = false
   if not closeConnection:
     for (k, v) in headers:
@@ -404,21 +415,23 @@ proc respondFileFd*(
     headers["Date"] = httpDate()
 
   var encodedResponse = OutgoingBuffer()
-  encodedResponse.clientSocket = request.clientSocket
-  encodedResponse.clientId = request.clientId
+  encodedResponse.clientSocket = request.impl.clientSocket
+  encodedResponse.clientId = request.impl.clientId
+  encodedResponse.requestGeneration = request.impl.requestGeneration
   encodedResponse.closeConnection = closeConnection
   encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
   encodedResponse.hasFile = fileFd >= 0
   encodedResponse.fileFd = fileFd
   encodedResponse.fileOffset = fileOffset
   encodedResponse.fileRemaining = fileLength
-  if fileLength > 0 and request.server.fileTransferTimeout > 0:
+  if fileLength > 0 and request.impl.server != nil and
+    request.impl.server.config.fileTransferTimeout > 0:
     encodedResponse.fileDeadlineAt =
-      getMonoTime().ticks + int64(request.server.fileTransferTimeout * 1e9)
+      getMonoTime().ticks + int64(request.impl.server.config.fileTransferTimeout * 1e9)
 
   request.responseStatus = statusCode
-  request.responseState = rsResponded
-  request.server.countStatusClass(statusCode)
+  request.impl.responseState = rsResponded
+  request.impl.server.countStatusClass(statusCode)
   request.dispatchEncoded(move encodedResponse)
 
 proc respond*(
@@ -429,24 +442,26 @@ proc respond*(
 ) {.raises: [], gcsafe.} =
   ## Sends the response for the request.
   ## A request produces at most one non-1xx response on the wire; duplicate
-  ## calls after responding, streaming, or upgrading log at `InfoLevel` and
+  ## calls after responding, streaming, or upgrading log at `ErrorLevel` and
   ## return without writing.
 
-  if request.responseState != rsFresh:
-    case request.responseState
+  if not request.isRequestLive():
+    return
+  if request.impl.responseState != rsFresh:
+    case request.impl.responseState
     of rsStreaming:
-      request.server.log(
-        InfoLevel,
+      request.impl.server.log(
+        ErrorLevel,
         "Ignoring respond() on a request that has already started streaming"
       )
     of rsResponded:
-      request.server.log(
-        InfoLevel,
+      request.impl.server.log(
+        ErrorLevel,
         "Ignoring duplicate respond() on a request that has already received a non-1xx response"
       )
     of rsUpgraded:
-      request.server.log(
-        InfoLevel,
+      request.impl.server.log(
+        ErrorLevel,
         "Ignoring respond() on a request that has already upgraded to WebSocket"
       )
     of rsFresh:
@@ -462,8 +477,9 @@ proc respond*(
     mergeResponseHeaders(headers, request.responseHeaders)
 
   var encodedResponse = OutgoingBuffer()
-  encodedResponse.clientSocket = request.clientSocket
-  encodedResponse.clientId = request.clientId
+  encodedResponse.clientSocket = request.impl.clientSocket
+  encodedResponse.clientId = request.impl.clientId
+  encodedResponse.requestGeneration = request.impl.requestGeneration
   if isInformationalNonUpgrade:
     encodedResponse.isStreamContinuation = true
     encodedResponse.closeConnection = false
@@ -472,9 +488,9 @@ proc respond*(
   else:
     encodedResponse.closeConnection =
       request.httpVersion == Http10 # Default behavior
-    if request.reqClose:
+    if request.impl.reqClose:
       encodedResponse.closeConnection = true
-    elif request.reqKeepAlive:
+    elif request.impl.reqKeepAlive:
       encodedResponse.closeConnection = false
 
   # Single pass over caller-supplied response headers instead of repeated scans.
@@ -518,7 +534,9 @@ proc respond*(
     headers["Date"] = httpDate()
 
   # Compress only when eligible and caller did not pin Content-Length/Encoding/strong ETag.
-  if not isBodylessStatus and body.len > responseCompressionThreshold and
+  let compressionThreshold = if request.impl.server != nil: request.impl.server.config.compressionThreshold else: responseCompressionThreshold
+  if not isBodylessStatus and compressionThreshold > 0 and
+    body.len > compressionThreshold and
     not hasContentEncoding and not hasContentLength and
     not skipCompressionByType and not hasStrongEtag:
     headers.ensureVaryAcceptEncoding()
@@ -529,7 +547,7 @@ proc respond*(
         headers["Content-Encoding"] =
           if encoding == ceGzip: "gzip" else: "deflate"
       except CatchableError as e:
-        request.server.log(
+        request.impl.server.log(
           DebugLevel,
           "Unexpected compression error: " & e.msg
         )
@@ -550,55 +568,20 @@ proc respond*(
 
   if statusCode < 100 or statusCode >= 200:
     request.responseStatus = statusCode
-    request.responseState = rsResponded
-    request.server.countStatusClass(statusCode)
+    request.impl.responseState = rsResponded
+    request.impl.server.countStatusClass(statusCode)
   elif statusCode == 101:
     # 101 Switching Protocols ends the HTTP response cycle for this request
     request.responseStatus = 101
-    request.responseState = rsUpgraded
+    request.impl.responseState = rsUpgraded
 
   request.dispatchEncoded(move encodedResponse)
 
 proc dispatchStreamBuffer(
-  stream: var ResponseStream, encoded: sink OutgoingBuffer, op: StreamOp
+  stream: ResponseStream, encoded: sink OutgoingBuffer, op: StreamOp
 ): bool {.inline, raises: [], gcsafe.} =
-  let reactor = stream.server.owningReactor(stream.reactorIdx)
-  if op == soStart:
-    # One serial per stream, also recorded on the request for the fallback.
-    stream.serial = reactor.streamSerial.fetchAdd(1, moRelaxed) + 1
-    if stream.request != nil:
-      stream.request.streamSerial = stream.serial
-  if stream.inlineDataEntry != nil:
-    # Inline streams are validated against the shared registry like the queued
-    # path: a stream retained past its handler's return is inert.
-    let key = (stream.clientSocket, stream.clientId)
-    if op == soStart:
-      withLock reactor.responseQueueLock:
-        reactor.activeStreams.incl(key)
-        reactor.activeStreamSerials[key] = stream.serial
-        reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
-    elif not streamRegistered(stream) or
-      stream.inlineDataEntry.clientId != stream.clientId:
-      return false
-    try:
-      let mustClose = reactor.deliverInline(
-        reactor, stream.clientSocket, stream.inlineDataEntry, move encoded
-      )
-      if mustClose or op == soFinish:
-        reactor.clearActiveStream(stream.clientSocket, stream.clientId)
-      if mustClose:
-        if stream.inlineNeedsClose != nil:
-          stream.inlineNeedsClose[] = true
-        return false
-      return true
-    except Exception:
-      stream.inlineDataEntry.markClose(crSelectorError)
-      if stream.inlineNeedsClose != nil:
-        stream.inlineNeedsClose[] = true
-      reactor.clearActiveStream(stream.clientSocket, stream.clientId)
-      return false
-  else:
-    reactor.enqueueStreamBuffer(stream, move encoded, op)
+  let reactor = stream.impl.server.owningReactor(stream.impl.reactorIdx)
+  reactor.dispatchStream(stream, move encoded, op)
 
 proc startStream*(
   request: Request,
@@ -609,17 +592,19 @@ proc startStream*(
   ## by queuing the status line and headers with `Transfer-Encoding: chunked`.
   ## Write chunks with `writeChunk`, end with `finish`; valid only until the
   ## handler returns (see `ResponseStream`).
-  if request.responseState != rsFresh:
-    request.server.log(
-      InfoLevel,
+  if not request.isRequestLive() or request.impl.server == nil:
+    return initResponseStream(ResponseStreamInternalObj(closed: true))
+  if request.impl.responseState != rsFresh:
+    request.impl.server.log(
+      ErrorLevel,
       "Ignoring startStream() on a request that has already responded, started streaming, or upgraded"
     )
-    return ResponseStream(closed: true)
+    return initResponseStream(ResponseStreamInternalObj(closed: true))
 
   var closeConnection = request.httpVersion == Http10
-  if request.reqClose:
+  if request.impl.reqClose:
     closeConnection = true
-  elif request.reqKeepAlive:
+  elif request.impl.reqKeepAlive:
     closeConnection = false
 
   # Strip caller Content-Length / Transfer-Encoding to keep chunked framing
@@ -654,30 +639,38 @@ proc startStream*(
 
   cleanedHeaders["Transfer-Encoding"] = "chunked"
 
-  let isHead = request.httpMethod == "HEAD"
+  let
+    isHead = request.httpMethod == "HEAD"
+    reactor = request.impl.server.owningReactor(request.impl.reactorIdx)
+    serial = reactor.nextStreamSerial()
   request.responseStatus = statusCode
-  request.responseState = rsStreaming
-  request.server.countStatusClass(statusCode)
+  request.impl.responseState = rsStreaming
+  request.impl.streamSerial = serial
+  request.impl.server.countStatusClass(statusCode)
 
-  result = ResponseStream(
-    server: request.server,
-    clientSocket: request.clientSocket,
-    clientId: request.clientId,
-    reactorIdx: request.reactorIdx,
+  result = initResponseStream(ResponseStreamInternalObj(
+    server: request.impl.server,
+    clientSocket: request.impl.clientSocket,
+    clientId: request.impl.clientId,
+    reactorIdx: request.impl.reactorIdx,
+    serial: serial,
+    requestGeneration: request.impl.requestGeneration,
     request: request,
-    inlineDataEntry: request.inlineDataEntry,
-    inlineNeedsClose: request.inlineNeedsClose,
+    inlineDataEntry: request.impl.inlineDataEntry,
+    inlineNeedsClose: request.impl.inlineNeedsClose,
     closeConnection: closeConnection,
     isHead: isHead,
     closed: false
-  )
+  ))
 
   var encoded = OutgoingBuffer()
-  encoded.clientSocket = request.clientSocket
-  encoded.clientId = request.clientId
+  encoded.clientSocket = request.impl.clientSocket
+  encoded.clientId = request.impl.clientId
+  encoded.requestGeneration = request.impl.requestGeneration
   encoded.isStreamContinuation = true
   encoded.buffer1 = encodeResponse(statusCode, cleanedHeaders, "")
-  discard result.dispatchStreamBuffer(move encoded, soStart)
+  if not result.dispatchStreamBuffer(move encoded, soStart):
+    result.implMut.closed = true
 
 proc writeChunk*(
   stream: var ResponseStream,
@@ -686,14 +679,15 @@ proc writeChunk*(
   ## Encodes `data` as a single HTTP/1.1 chunk and queues it to the owning
   ## reactor. Returns `false` when the stream is closed, is `HEAD`, or the peer
   ## has disconnected.
-  if stream.closed or stream.isHead or stream.server == nil:
+  if stream.impl.closed or stream.impl.isHead or stream.impl.server == nil:
     return false
   if data.len == 0:
-    return stream.isStreamAlive()
+    return stream.isStreamOpen()
 
   var encoded = OutgoingBuffer()
-  encoded.clientSocket = stream.clientSocket
-  encoded.clientId = stream.clientId
+  encoded.clientSocket = stream.impl.clientSocket
+  encoded.clientId = stream.impl.clientId
+  encoded.requestGeneration = stream.impl.requestGeneration
   encoded.isStreamContinuation = true
   let hexLen = toHexWithoutLeadingZeroes(data.len)
   if data.len < 32 * 1024:
@@ -716,21 +710,22 @@ proc writeChunk*(
 proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   ## Terminates the chunked stream (idempotent), releases the in-flight request
   ## slot on the owning reactor, and closes or resumes keep-alive as negotiated.
-  if stream.closed:
+  if stream.impl.closed:
     return
-  stream.closed = true
-  if stream.server == nil or not streamRegistered(stream):
+  stream.implMut.closed = true
+  if stream.impl.server == nil or not isStreamRegistered(stream):
     # Already terminated (handler returned, connection died, byte cap): the
     # Request is pooled memory that may serve another request; do not touch it.
     return
-  if stream.request != nil:
-    stream.request.responseState = rsResponded
+  if stream.impl.request != nil:
+    stream.impl.request.impl.responseState = rsResponded
 
   var encoded = OutgoingBuffer()
-  encoded.clientSocket = stream.clientSocket
-  encoded.clientId = stream.clientId
-  encoded.closeConnection = stream.closeConnection
-  if not stream.isHead:
+  encoded.clientSocket = stream.impl.clientSocket
+  encoded.clientId = stream.impl.clientId
+  encoded.requestGeneration = stream.impl.requestGeneration
+  encoded.closeConnection = stream.impl.closeConnection
+  if not stream.impl.isHead:
     encoded.buffer1 = "0\r\n\r\n"
   discard stream.dispatchStreamBuffer(move encoded, soFinish)
 
@@ -750,9 +745,9 @@ proc rejectHttp*(
   # RFC 9110 6.6.1: the response carries Date too, so a rejected request is
   # answered by a cacheable-looking message rather than a bare line.
   headers["Date"] = httpDate()
-  if statusCode == 503 and reactor.server.overloadRetryAfter > 0:
+  if statusCode == 503 and reactor.server.config.overloadRetryAfter > 0:
     # OPS-2: every 503 in the overload table says how long to wait.
-    headers["Retry-After"] = $reactor.server.overloadRetryAfter
+    headers["Retry-After"] = $reactor.server.config.overloadRetryAfter
 
   var encodedResponse = OutgoingBuffer()
   encodedResponse.clientSocket = clientSocket
@@ -778,9 +773,14 @@ proc upgradeToWebSocket*(
   ## provided to `newServer`. The first event will be onOpen.
   ## Note: if the client disconnects before receiving this upgrade response,
   ## no onOpen event will be received.
-  if request.responseState != rsFresh:
-    request.server.log(
-      InfoLevel,
+  if not request.isRequestLive() or request.impl.server == nil:
+    raise newException(
+      QummyError,
+      "Cannot upgrade a request after its handler has returned"
+    )
+  if request.impl.responseState != rsFresh:
+    request.impl.server.log(
+      ErrorLevel,
       "Ignoring upgradeToWebSocket() on a request that has already responded, started streaming, or upgraded"
     )
     raise newException(
@@ -812,17 +812,17 @@ proc upgradeToWebSocket*(
   if websocketVersion != "13":
     raise newException(WebSocketVersionError, "Unsupported Sec-WebSocket-Version: " & websocketVersion)
 
-  result = WebSocket(
-    server: request.server,
-    clientSocket: request.clientSocket,
-    clientId: request.clientId,
-    reactorIdx: request.reactorIdx
-  )
+  result = initWebSocket(WebSocketInternalObj(
+    server: request.impl.server,
+    clientSocket: request.impl.clientSocket,
+    clientId: request.impl.clientId,
+    reactorIdx: request.impl.reactorIdx
+  ))
 
   # Track the connection by identity from this moment: the handler may call
   # `send()` before the 101 has even gone out, so the entry cannot wait for the
   # select loop to process the upgrade response. Teardown removes it.
-  let reactor = request.server.owningReactor(request.reactorIdx)
+  let reactor = request.impl.server.owningReactor(request.impl.reactorIdx)
   withLock reactor.sendQueueLock:
     reactor.activeWebSockets.incl(result)
     reactor.activeWebSocketsLen.store(reactor.activeWebSockets.len, moRelease)
@@ -861,7 +861,7 @@ proc trySendHead*(
     let fileResult = outgoingBuffer.trySendFile(clientSocket, fileBytesSent)
     if fileBytesSent > 0:
       if reactor != nil and reactor.server != nil:
-        discard reactor.server.totalBytesWritten.fetchAdd(fileBytesSent, moRelaxed)
+        discard reactor.server.impl.totalBytesWritten.fetchAdd(fileBytesSent, moRelaxed)
       let now = reactor.loopNow()
       dataEntry.lastActivityAt = now
       dataEntry.lastWriteAt = now
@@ -907,7 +907,7 @@ proc trySendHead*(
   if bytesSent > 0:
     outgoingBuffer.bytesSent += bytesSent
     if reactor != nil and reactor.server != nil:
-      discard reactor.server.totalBytesWritten.fetchAdd(bytesSent.int, moRelaxed)
+      discard reactor.server.impl.totalBytesWritten.fetchAdd(bytesSent.int, moRelaxed)
     let now = reactor.loopNow()
     dataEntry.lastActivityAt = now
     dataEntry.lastWriteAt = now

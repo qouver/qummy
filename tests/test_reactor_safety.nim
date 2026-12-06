@@ -7,8 +7,8 @@ import qummy {.all.}, qummy/[reactor, server_types], ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, strutils]
 
 const
-  inlinePort = Port(8171)
-  abortPort = Port(8172)
+  inlinePort = Port(8315)
+  abortPort = Port(8316)
 
 # 1. Direct unit test: `afterSend` on an empty outgoingBuffers returns false (no IndexDefect).
 block:
@@ -16,7 +16,7 @@ block:
     request.respond(200)
   let s = newServer(noop, config = serverConfig(workerThreads = 1))
   let entry = DataEntry(kind: ClientSocketEntry)
-  doAssert not s.reactors[0].afterSend(SocketHandle(1), entry)
+  doAssert not s.impl.reactors[0].afterSend(SocketHandle(1), entry)
   s.close()
   echo "  afterSend empty outgoingBuffers guard: ok"
 
@@ -110,8 +110,8 @@ block:
     let t0 = getMonoTime().ticks
     # Simulate another reactor failing: secondary reactors must exit immediately
     # instead of entering a 10s shutdown drain.
-    srv.reactorFailed.store(true, moRelease)
-    for r in srv.reactors:
+    srv.impl.reactorFailed.store(true, moRelease)
+    for r in srv.impl.reactors:
       if r != nil and hasSelectEvent(r.shutdown):
         srv.trigger(r.shutdown)
     joinThread(th)
