@@ -6,7 +6,7 @@
 ## after is a TOCTOU race a symlink swap wins; this direction closes it.
 
 import ./common, ./server_types, ./response_io, ./static_encoding, std/[
-  os, strutils, uri
+  os, strutils
 ], webby/httpheaders
 
 when defined(posix) and not defined(nimdoc):
@@ -482,14 +482,9 @@ proc staticDirHandler*(
         request.respond(405, allowHeaders)
         return
       var path = request.path
-      if path.len == 0 and request.uri.len > 0:
-        let stopAt = request.uri.find({'?', '#'})
-        let rawPath = if stopAt >= 0: request.uri[0 ..< stopAt] else: request.uri
-        try:
-          path = decodeUrl(rawPath, decodePlus = false)
-        except ValueError:
-          request.respond(400)
-          return
+      if path.len == 0:
+        request.respond(404)
+        return
       if prefix.len > 1:
         if not path.startsWith(prefix) or
           (path.len > prefix.len and path[prefix.len] != '/'):
