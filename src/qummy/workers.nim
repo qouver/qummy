@@ -597,14 +597,19 @@ proc forgetAwaitingDispatch*(server: Server, websocket: WebSocket) {.raises: [].
     server.recordWebSocketDrop(droppedBytes, "awaiting dispatch retry deadline")
 
 
-proc acquireRequest*(reactor: Reactor): Request {.inline, raises: [], gcsafe.} =
+const ioRequestPoolBatch = 64
+
+proc refillIoRequestPool(reactor: Reactor) {.inline, raises: [], gcsafe.} =
   let server = reactor.server
-  if reactor.ioRequestPool.len == 0 and not server.config.inlineHandler:
-    withLock server.impl.requestPoolLock:
-      let take = min(server.impl.requestPoolLen, 64)
-      for _ in 0 ..< take:
-        dec server.impl.requestPoolLen
-        reactor.ioRequestPool.add(server.impl.requestPool[server.impl.requestPoolLen])
+  withLock server.impl.requestPoolLock:
+    let take = min(server.impl.requestPoolLen, ioRequestPoolBatch - reactor.ioRequestPool.len)
+    for _ in 0 ..< take:
+      dec server.impl.requestPoolLen
+      reactor.ioRequestPool.add(server.impl.requestPool[server.impl.requestPoolLen])
+
+proc acquireRequest*(reactor: Reactor): Request {.inline, raises: [], gcsafe.} =
+  if reactor.ioRequestPool.len == 0 and not reactor.server.config.inlineHandler:
+    reactor.refillIoRequestPool()
   if reactor.ioRequestPool.len > 0:
     result = reactor.ioRequestPool[^1]
     reactor.ioRequestPool.setLen(reactor.ioRequestPool.len - 1)
@@ -727,13 +732,8 @@ proc flushPendingTasks*(
     else:
       for _ in 0 ..< toSignal:
         signal(lane.cond)
-  if reactor.ioRequestPool.len < 64:
-    withLock server.impl.requestPoolLock:
-      if server.impl.requestPoolLen > 0:
-        let take = min(server.impl.requestPoolLen, 64 - reactor.ioRequestPool.len)
-        for _ in 0 ..< take:
-          dec server.impl.requestPoolLen
-          reactor.ioRequestPool.add(server.impl.requestPool[server.impl.requestPoolLen])
+  if reactor.ioRequestPool.len < ioRequestPoolBatch:
+    reactor.refillIoRequestPool()
   for i in admitted ..< pendingTasks.len:
     reactor.rejectTaskRequest(
       pendingTasks[i].clientSocket,
