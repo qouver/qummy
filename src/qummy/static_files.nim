@@ -388,9 +388,7 @@ when defined(posix) and not defined(nimdoc):
       let ifRange = request.headers["If-Range"].strip()
       let useRange =
         if ifRange.len == 0: true
-        elif ifRange.startsWith("W/"): false
-        elif ifRange.startsWith("\""):
-          etag.len > 0 and not etag.startsWith("W/") and ifRange == etag
+        elif ifRange.startsWith("W/") or ifRange.startsWith("\""): false
         else:
           let parsedDate = parseHttpDate(ifRange)
           parsedDate >= 0 and parsedDate == mtime
