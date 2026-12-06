@@ -13,6 +13,10 @@ Changing a count means a new acquisition site: re-audit the lock-order
 table in docs/internal/2026-12-04-design-audit/lens-e-concurrency.md and
 update the constants below in the same commit.
 
+Scope: checks direct parenthesized calls (including UFCS) and withLock blocks.
+Transitive call chains, paren-free command syntax, and raw acquire()/tryAcquire()
+calls are out of scope.
+
 Exit 1 lists each violation as `file:line: <rule>`.
 """
 
@@ -23,7 +27,6 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SRC = ROOT / "src"
 
 EXPECTED_SEND_SITES = 10
 EXPECTED_RESPONSE_SITES = 6
@@ -31,9 +34,9 @@ SANCTIONED_PROC = "dispatchStream"
 SANCTIONED_FILE = "stream_registry.nim"
 
 WITH_LOCK = re.compile(r"^\s*withLock\s+.*?\b(sendQueueLock|responseQueueLock)\b")
-PROC_START = re.compile(r"^proc\s+(\w+)")
+PROC_START = re.compile(r"^\s*(?:proc|func|template|method)\s+(\w+)")
 STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
-CALL = re.compile(r"(?<![.\w])(\w+)\s*\(")
+CALL = re.compile(r"(?:\.|(?<![\w]))(\w+)\s*\(")
 
 
 def indent_of(line: str) -> int:
@@ -61,7 +64,7 @@ def blocks(lines: list[str]) -> list[dict]:
         proc = ""
         for back in range(index, -1, -1):
             proc_match = PROC_START.match(lines[back])
-            if proc_match:
+            if proc_match and indent_of(lines[back]) < base:
                 proc = proc_match.group(1)
                 break
         found.append(
@@ -70,18 +73,22 @@ def blocks(lines: list[str]) -> list[dict]:
     return found
 
 
-def main() -> int:
+def check_lock_order(
+    root: pathlib.Path = ROOT,
+    expected_send: int | None = EXPECTED_SEND_SITES,
+    expected_response: int | None = EXPECTED_RESPONSE_SITES,
+) -> tuple[list[str], int, int]:
     violations: list[str] = []
-    per_file: dict[str, list[dict]] = {}
+    per_file: dict[str, tuple[list[str], list[dict]]] = {}
     send_sites = response_sites = 0
 
-    for path in sorted(SRC.rglob("*.nim")):
+    for path in sorted((root / "src").rglob("*.nim")):
         lines = path.read_text(errors="ignore").splitlines()
         sites = blocks(lines)
         if not sites:
             continue
-        rel = path.relative_to(ROOT).as_posix()
-        per_file[rel] = sites
+        rel = path.relative_to(root).as_posix()
+        per_file[rel] = (lines, sites)
         send_sites += sum(1 for s in sites if s["lock"] == "sendQueueLock")
         response_sites += sum(
             1 for s in sites if s["lock"] == "responseQueueLock"
@@ -89,21 +96,23 @@ def main() -> int:
 
     # Procs that acquire each lock, derived from the sites themselves.
     send_procs = {
-        s["proc"] for sites in per_file.values() for s in sites
-        if s["lock"] == "sendQueueLock"
+        s["proc"] for _, sites in per_file.values() for s in sites
+        if s["lock"] == "sendQueueLock" and s["proc"]
     }
     response_procs = {
-        s["proc"] for sites in per_file.values() for s in sites
-        if s["lock"] == "responseQueueLock"
+        s["proc"] for _, sites in per_file.values() for s in sites
+        if s["lock"] == "responseQueueLock" and s["proc"]
     }
 
-    for rel, sites in per_file.items():
-        lines = (ROOT / rel).read_text(errors="ignore").splitlines()
+    for rel, (lines, sites) in per_file.items():
         for site in sites:
-            body = lines[site["line"] : site["end"]]
-            nested = [
+            body = [
                 (site["line"] + 1 + offset, line)
-                for offset, line in enumerate(body)
+                for offset, line in enumerate(lines[site["line"] : site["end"]])
+            ]
+            nested = [
+                (number, line)
+                for number, line in body
                 if WITH_LOCK.match(line)
             ]
             if site["lock"] == "sendQueueLock":
@@ -131,19 +140,22 @@ def main() -> int:
                 if site["proc"] == SANCTIONED_PROC and rel.endswith(
                     SANCTIONED_FILE
                 ):
-                    # Calls inside the sanctioned nested block are checked
-                    # under the sendQueueLock rules, not here.
-                    nested_indent = min(
-                        (indent_of(line) for _, line in nested), default=None
-                    )
-                    if nested_indent is not None:
+                    # Check calls inside the sanctioned nested block under
+                    # sendQueueLock rules, not here.
+                    nested_ranges = [
+                        (other["line"], other["end"])
+                        for other in sites
+                        if other is not site
+                        and other["lock"] == "sendQueueLock"
+                        and site["line"] < other["line"] <= site["end"]
+                    ]
+                    if nested_ranges:
                         body = [
-                            line
-                            for line in body
-                            if line.strip()
-                            and indent_of(line) < nested_indent
+                            (number, line)
+                            for number, line in body
+                            if not any(lo <= number <= hi for lo, hi in nested_ranges)
                         ]
-            for offset, line in enumerate(body):
+            for number, line in body:
                 code = strip_code(line)
                 for call in CALL.finditer(code):
                     if call.group(1) in forbidden:
@@ -153,19 +165,26 @@ def main() -> int:
                             else "sendQueueLock"
                         )
                         violations.append(
-                            f"{rel}:{site['line'] + 1 + offset}: call to "
+                            f"{rel}:{number}: call to "
                             f"{call.group(1)}() inside a {site['lock']} "
                             f"block (it acquires {kind})"
                         )
 
-    if send_sites != EXPECTED_SEND_SITES or response_sites != EXPECTED_RESPONSE_SITES:
+    if (expected_send is not None and send_sites != expected_send) or (
+        expected_response is not None and response_sites != expected_response
+    ):
         violations.append(
             f"site count changed: sendQueueLock {send_sites} "
-            f"(expected {EXPECTED_SEND_SITES}), responseQueueLock "
-            f"{response_sites} (expected {EXPECTED_RESPONSE_SITES}); "
+            f"(expected {expected_send}), responseQueueLock "
+            f"{response_sites} (expected {expected_response}); "
             f"re-audit the lock-order table (see script header)"
         )
 
+    return violations, send_sites, response_sites
+
+
+def main() -> int:
+    violations, send_sites, response_sites = check_lock_order()
     if violations:
         print("lock order violations:")
         for violation in violations:
