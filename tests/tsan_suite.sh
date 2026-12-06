@@ -29,6 +29,13 @@ tests=(
   test_max_queued_tasks
   test_multi_reactor
   test_handoff_wakeup_stress
+  # The 0.12.0 protocol surface: stream serial registry and lifetime,
+  # inline handler execution and WS handoff, WS upgrade/teardown race,
+  # and graceful shutdown drain ordering.
+  test_stream_lifetime
+  test_inline_handler
+  test_websocket_upgrade_race
+  test_close_drain
 )
 
 for t in "${tests[@]}"; do
