@@ -101,7 +101,10 @@ proc contains*(pathParams: PathParams, key: string): bool =
       return true
 
 proc getOrDefault*(pathParams: PathParams, key, default: string): string =
-  if key in pathParams: pathParams[key] else: default
+  for (k, v) in pathParams.distinctBase:
+    if k == key:
+      return v
+  default
 
 proc echoLogger*(level: LogLevel, args: varargs[string]) =
   ## The default `logHandler`: a synchronous write to stdout on whatever
