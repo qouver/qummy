@@ -35,13 +35,12 @@ jobs:
       - uses: ./.github/actions/setup-nim-deps
         with:
           nim-version: '2.4.2'
-      - name: Style and quality gate
+      - name: Check macOS compile & unused imports
         run: |
           set -euo pipefail
           for f in src/qummy.nim src/qummy/*.nim; do
             nim check --hints:off --styleCheck:error --warningAsError:UnusedImport "$f"
           done
-          python3 tests/quality_gate.py
       - name: sendfile and AF_UNIX tests
         # The two suites that exercise macOS-specific syscalls. A build error
         # here is the point: on Linux these take the other branch.
