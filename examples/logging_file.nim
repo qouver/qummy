@@ -16,11 +16,6 @@ let
 
 echo "Logging to " & logFile
 
-proc logHandler(level: LogLevel, args: varargs[string]) =
-  # Filter logs based on level before calling the logger
-  if level >= InfoLevel:
-    logger.log(level, args)
-
 proc handler(request: Request) =
   logger.debug(request.httpMethod, " ", request.uri)
   if request.uri == "/info":
@@ -29,6 +24,6 @@ proc handler(request: Request) =
     logger.error("Error!")
   request.respond(200)
 
-let server = newServer(handler, logHandler = logHandler)
+let server = newServer(handler, logHandler = logger.logHandler(InfoLevel))
 echo "Serving on http://localhost:8080"
 server.serve(Port(8080))

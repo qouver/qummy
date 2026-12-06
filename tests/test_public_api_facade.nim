@@ -8,6 +8,8 @@ proc sampleHttpHandler(request: Request) {.gcsafe.} =
   var locals: RequestLocals = request.locals
   locals["trace"] = "ok"
   discard locals.len
+  for (k, v) in locals:
+    discard k & v
   discard "trace" in locals
   discard locals["trace"]
   discard locals.getOrDefault("trace", "")
@@ -18,13 +20,18 @@ proc sampleHttpHandler(request: Request) {.gcsafe.} =
   discard request.uri
   discard request.path
   discard request.queryParams
-  discard request.pathParams
+  discard request.pathParams.len
+  for (pk, pv) in request.pathParams:
+    discard pk & pv
   discard request.headers
   discard request.body
   discard request.responseHeaders
   discard request.remoteAddress
   discard request.responseStatus
+  discard request.isResponded
+  {.push warning[Deprecated]: off.}
   discard request.responded
+  {.pop.}
   discard request.allowedMethods()
   discard $request
 
@@ -100,20 +107,46 @@ block: # Public types, constructors, config validation, and server metrics
 
   doAssert server.config.workerThreads == 1
   doAssert server.config.ioThreads == 1
-  doAssert server.connectionsRejected() == 0
-  doAssert server.activeWebSocketCount() == 0
-  doAssert server.tasksRejected() == 0
-  doAssert server.acceptFailureCount() == 0
-  doAssert server.slowConsumersClosed() == 0
-  doAssert server.websocketsDropped() == 0
-  doAssert server.retainedEventBytes() == 0
-  doAssert server.eventBytesDropped() == 0
-  doAssert server.activeConnections() == 0
-  doAssert server.queuedTaskCount() == 0
-  doAssert server.busyWorkerCount() == 0
-  doAssert server.requestsTotal() == 0
-  doAssert server.bytesRead() == 0
-  doAssert server.bytesWritten() == 0
+  # Item 12: every metric getter declares {.raises: [], gcsafe.}.
+  type MetricGetter = proc(s: Server): int {.raises: [], gcsafe.}
+  for getter in [
+    MetricGetter(connectionsRejected),
+    MetricGetter(activeWebSocketCount),
+    MetricGetter(perPeerConnectionsRejected),
+    MetricGetter(tasksRejected),
+    MetricGetter(acceptFailureCount),
+    MetricGetter(slowConsumersClosed),
+    MetricGetter(websocketsDropped),
+    MetricGetter(retainedEventBytes),
+    MetricGetter(eventBytesDropped),
+    MetricGetter(activeConnections),
+    MetricGetter(queuedTaskCount),
+    MetricGetter(busyWorkerCount),
+    MetricGetter(requestsTotal),
+    MetricGetter(bytesRead),
+    MetricGetter(bytesWritten)
+  ]:
+    doAssert getter(server) == 0
+  # Item 12: RequestLocals and PathParams support items/len/clear without toBase.
+  block:
+    var loc: RequestLocals
+    loc["a"] = "1"
+    loc["b"] = "2"
+    var pairs: seq[(string, string)]
+    for pair in loc:
+      pairs.add pair
+    doAssert pairs == @[("a", "1"), ("b", "2")]
+
+    var pp: PathParams
+    pp["id"] = "42"
+    pp["slug"] = "hello"
+    doAssert pp.len == 2
+    var ppPairs: seq[(string, string)]
+    for pair in pp:
+      ppPairs.add pair
+    doAssert ppPairs == @[("id", "42"), ("slug", "hello")]
+    pp.clear()
+    doAssert pp.len == 0
   doAssert compiles(server.serve(Port(0), "127.0.0.1"))
   doAssert compiles(server.waitUntilReady(0.1))
 

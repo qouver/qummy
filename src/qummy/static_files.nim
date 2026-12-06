@@ -6,9 +6,8 @@
 ## after is a TOCTOU race a symlink swap wins; this direction closes it.
 
 import ./common, ./server_types, ./response_io, ./static_encoding, std/[
-  os, strutils, times, uri
+  os, strutils, uri
 ], webby/httpheaders
-export times
 
 when defined(posix) and not defined(nimdoc):
   import posix

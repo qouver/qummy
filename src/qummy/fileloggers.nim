@@ -156,6 +156,17 @@ proc error*(
   ## Error logs skip the queue and are flushed directly by the calling thread.
   logger.log(ErrorLevel, args)
 
+proc logHandler*(
+  logger: FileLogger,
+  minLevel: LogLevel = DebugLevel
+): LogHandler {.raises: [], gcsafe.} =
+  ## Returns a `LogHandler` forwarding entries at or above `minLevel` to
+  ## `logger`, so a `FileLogger` plugs directly into `newServer`.
+  let target = logger
+  result = proc(level: LogLevel, args: varargs[string]) {.gcsafe.} =
+    if level >= minLevel:
+      target.log(level, args)
+
 proc destroy(logger: FileLogger, closeFile = true) {.raises: [], gcsafe.} =
   if logger == nil:
     return

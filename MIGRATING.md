@@ -269,6 +269,37 @@ The write-only `activeStreams` `HashSet` on `ReactorObj` was collapsed into
 `activeStreamSerials` inside `qummy/stream_registry` (`activeStreamsLen`
 remains as the atomic length mirror).
 
+### API quality additions, deprecations, and notes
+
+- **`FileLogger.logHandler(minLevel = DebugLevel)`** (`qummy/fileloggers`):
+  returns a `LogHandler` closure so `newServer(handler, logHandler = logger.logHandler(InfoLevel))`
+  works without a hand-written wrapper proc.
+- **`ServerConfig.compressionThreshold`**: configures the minimum body size in
+  bytes for automatic gzip/deflate compression (default `2048`, matching
+  `responseCompressionThreshold`; `0` disables automatic compression; negative
+  values fail `validate(config)` with `QummyError`).
+- **Naming aliases and deprecations (removed in 0.14.0)**:
+  - `request.isResponded()` replaces `request.responded()` (deprecated).
+  - `limiter.close()` replaces `limiter.destroy()` on `RateLimiter` (deprecated).
+  - `RequestLocals` gains `items`; `PathParams` gains `len`, `items`, and
+    `clear`, and its `toBase` converters are deprecated.
+- **Effect and `sink` tightenings**:
+  - Metric getters in `qummy` (`connectionsRejected`, `activeWebSocketCount`,
+    `perPeerConnectionsRejected`, `tasksRejected`, `acceptFailureCount`,
+    `slowConsumersClosed`, `websocketsDropped`, `retainedEventBytes`,
+    `eventBytesDropped`) now declare `{.raises: [], gcsafe.}`.
+  - `sendEvent` and `sendComment` (`qummy/helpers`) now accept `sink string`.
+- **`qummy/static_files` no longer re-exports `std/times`**: callers that
+  relied on transitive `times` symbols should add `import std/times`.
+- **Documented conventions kept for compatibility**:
+  - `respond(request, statusCode, headers, body)` keeps headers-before-body
+    for httpbeast/mummy lineage, `respondText`/`respondHtml`/`respondJson`
+    keep body-before-headers, `redirect(request, location, statusCode = 302, headers)`
+    keeps `location` second, and `getCookie` stays alongside `setCookie` and
+    `deleteCookie` in `qummy/cookies`.
+  - `qummy` re-exports `webby/httpheaders` and `webby/queryparams`;
+    `qummy/middlewares` re-exports `qummy/ratelimit`.
+
 ---
 
 ## One release at a time

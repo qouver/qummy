@@ -530,7 +530,9 @@ proc respond*(
     headers["Date"] = httpDate()
 
   # Compress only when eligible and caller did not pin Content-Length/Encoding/strong ETag.
-  if not isBodylessStatus and body.len > responseCompressionThreshold and
+  let compressionThreshold = request.impl.server.config.compressionThreshold
+  if not isBodylessStatus and compressionThreshold > 0 and
+    body.len > compressionThreshold and
     not hasContentEncoding and not hasContentLength and
     not skipCompressionByType and not hasStrongEtag:
     headers.ensureVaryAcceptEncoding()

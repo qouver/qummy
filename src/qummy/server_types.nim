@@ -234,6 +234,9 @@ type
       ## Cap on simultaneous connections from one transport peer (0 = no cap).
     overloadRetryAfter*: int
       ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).
+    compressionThreshold*: int = responseCompressionThreshold
+      ## Minimum response body length in bytes eligible for automatic
+      ## gzip/deflate compression (0 disables automatic compression).
 
   CloseReason* = enum
     ## Why the select loop closed a client connection. Diagnostic counters only:
@@ -616,10 +619,15 @@ proc `$`*(request: Request): string {.gcsafe.} =
 proc `$`*(websocket: WebSocket): string =
   "WebSocket " & $cast[uint](hash(websocket))
 
-proc responded*(request: Request): bool {.inline, raises: [], gcsafe.} =
+proc isResponded*(request: Request): bool {.inline, raises: [], gcsafe.} =
   ## True once this request has been responded to. Informational responses
   ## (1xx status codes) do not mark a request responded.
   request.priv.responseState in {rsStreaming, rsResponded}
+
+proc responded*(request: Request): bool {.inline, raises: [], gcsafe,
+    deprecated: "Use isResponded instead; responded will be removed in 0.14.0".} =
+  ## Deprecated alias for `isResponded`.
+  request.isResponded()
 
 proc allowedMethods*(request: Request): string {.inline, raises: [], gcsafe.} =
   ## Returns the comma-separated HTTP methods allowed for the matched path when

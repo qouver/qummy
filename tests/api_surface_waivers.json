@@ -1,9 +1,20 @@
 {
   "0.12.0": {
-    "note": "0.13.0 sanctioned breaking changes documented in MIGRATING.md (0.12.x to 0.13.0): Item 4 (ServerObj config nesting + dead field removal), Item 5 (handle internal field hiding), Item 8 (QummyError taxonomy unification + ZippyError wrapping + explicit raises pragmas), and Item 9 (ReactorObj.activeStreams collapse).",
+    "note": "0.13.0 sanctioned changes documented in MIGRATING.md (0.12.x to 0.13.0): Item 4 (ServerObj config nesting + dead field removal), Item 5 (handle internal field hiding), Item 8 (QummyError taxonomy unification + ZippyError wrapping + explicit raises pragmas), Item 9 (ReactorObj.activeStreams collapse), and Item 12 (explicit raises/gcsafe on metric getters + sink string on sendEvent/sendComment).",
     "allow": [
+      "src/qummy.nim: signature changed acceptFailureCount\n    OLD proc acceptfailurecount*(server: Server): int",
+      "src/qummy.nim: signature changed activeWebSocketCount\n    OLD proc activewebsocketcount*(server: Server): int",
+      "src/qummy.nim: signature changed connectionsRejected\n    OLD proc connectionsrejected*(server: Server): int",
+      "src/qummy.nim: signature changed eventBytesDropped\n    OLD proc eventbytesdropped*(server: Server): int",
+      "src/qummy.nim: signature changed perPeerConnectionsRejected\n    OLD proc perpeerconnectionsrejected*(server: Server): int",
+      "src/qummy.nim: signature changed retainedEventBytes\n    OLD proc retainedeventbytes*(server: Server): int",
+      "src/qummy.nim: signature changed slowConsumersClosed\n    OLD proc slowconsumersclosed*(server: Server): int",
+      "src/qummy.nim: signature changed tasksRejected\n    OLD proc tasksrejected*(server: Server): int",
       "src/qummy.nim: signature changed waitUntilReady\n    OLD proc waituntilready*(server: Server, timeout: float = 10)",
+      "src/qummy.nim: signature changed websocketsDropped\n    OLD proc websocketsdropped*(server: Server): int",
       "src/qummy/compression.nim: signature changed compressBody\n    OLD proc compressbody*( body: string, encoding: Compressionencoding ): string {.raises: [Zippyerror], gcsafe.}",
+      "src/qummy/helpers.nim: signature changed sendComment\n    OLD proc sendcomment*( stream: var Responsestream, comment = \"keep-alive\" ): bool {.raises: [], gcsafe.}",
+      "src/qummy/helpers.nim: signature changed sendEvent\n    OLD proc sendevent*( stream: var Responsestream, data: string, event = \"\", id = \"\", retryms = -1 ): bool {.raises: [], gcsafe.}",
       "src/qummy/middlewares.nim: signature changed bodyLimitMiddleware\n    OLD proc bodylimitmiddleware*( maxbytes: int ): Middleware {.raises: [Valueerror], gcsafe.}",
       "src/qummy/routers.nim: signature changed addRoute\n    OLD proc addroute*( group: var Routegroup, httpmethod, route: string, handler: Requesthandler )",
       "src/qummy/routers.nim: signature changed addRoute\n    OLD proc addroute*( router: var Router, httpmethod, route: string | static string, handler: Requesthandler )",

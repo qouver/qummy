@@ -1,7 +1,7 @@
 ## BK-01 / ARCH-5: verifies ServerConfig defaults, serverConfig() convenience
 ## constructor, fail-closed validate() bounds, and non-ambiguous newServer().
 
-import qummy, std/[cpuinfo, macros, strutils, typetraits]
+import qummy, qummy/fileloggers, std/[cpuinfo, macros, strutils, typetraits]
 
 proc noopHandler(request: Request) {.gcsafe.} =
   request.respond(200, body = "ok")
@@ -37,6 +37,7 @@ block:
   doAssert cfg.writeTimeout == 30.0
   doAssert cfg.websocketIdleTimeout == 0.0
   doAssert cfg.shutdownDrainTimeout == 10.0
+  doAssert cfg.compressionThreshold == 2048
   cfg.validate()
   echo "  defaultServerConfig(): ok"
 
@@ -133,6 +134,8 @@ block:
   doAssert s8.config.inlineHandler
   doAssert s8.config.workerThreads == 2
   s8.close()
+  let s9 = newServer(noopHandler, logHandler = FileLogger(nil).logHandler(InfoLevel))
+  s9.close()
   echo "  newServer() & newInlineServer() call shapes: ok"
 
 # 6. Fail-closed validation rejects every invalid bound and negative/NaN timeout.
@@ -183,6 +186,12 @@ block:
   expectInvalid serverConfig(websocketIdleTimeout = Inf)
   expectInvalid serverConfig(shutdownDrainTimeout = Inf)
   expectInvalid serverConfig(headerTimeout = NegInf)
+  block:
+    var cfg = defaultServerConfig()
+    cfg.compressionThreshold = 0
+    cfg.validate()
+    cfg.compressionThreshold = -1
+    expectInvalid cfg
   when not defined(qummyNoWorkers):
     doAssertRaises QummyError:
       let s = newServer(

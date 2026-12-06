@@ -124,7 +124,7 @@ proc newRateLimiter*(
     shard.head = noSlot
     shard.tail = noSlot
 
-proc destroy*(limiter: RateLimiter) {.raises: [], gcsafe.} =
+proc close*(limiter: RateLimiter) {.raises: [], gcsafe.} =
   ## Frees every shard and stored config closures. Safe on `nil`.
   if limiter == nil:
     return
@@ -137,6 +137,11 @@ proc destroy*(limiter: RateLimiter) {.raises: [], gcsafe.} =
   {.gcsafe.}:
     `=destroy`(limiter.config)
   deallocShared(limiter)
+
+proc destroy*(limiter: RateLimiter) {.raises: [], gcsafe,
+    deprecated: "Use close instead; destroy will be removed in 0.14.0".} =
+  ## Deprecated alias for `close`.
+  limiter.close()
 
 proc shardOf(limiter: RateLimiter, key: string): int {.inline, raises: [], gcsafe.} =
   seededShardIndex(key, limiter.seed, limiterShards.uint64)

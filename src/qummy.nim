@@ -26,8 +26,11 @@ export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.RequestHandler, server_types.Middleware,
   server_types.RequestErrorHandler, server_types.WebSocketHandler,
   server_types.Server, server_types.ServerMetrics, server_types.metrics,
-  server_types.`$`, server_types.hash, server_types.responded,
+  server_types.`$`, server_types.hash, server_types.isResponded,
   server_types.allowedMethods
+{.push warning[Deprecated]: off.}
+export server_types.responded
+{.pop.}
 export response_io.send, response_io.close, response_io.respond,
   response_io.startStream, response_io.writeChunk, response_io.finish,
   response_io.upgradeToWebSocket, response_io.mergeResponseHeaders
@@ -327,7 +330,8 @@ proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
     fileTransferTimeout: 300.0,
     trustedProxies: @[],
     maxConnectionsPerPeer: 0,
-    overloadRetryAfter: 1
+    overloadRetryAfter: 1,
+    compressionThreshold: responseCompressionThreshold
   )
 
 proc serverConfig*(
@@ -428,6 +432,8 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
     raise newException(QummyError, "maxConnectionsPerPeer must be >= 0")
   if config.overloadRetryAfter < 0:
     raise newException(QummyError, "overloadRetryAfter must be >= 0")
+  if config.compressionThreshold < 0:
+    raise newException(QummyError, "compressionThreshold must be >= 0")
   for proxy in config.trustedProxies:
     if proxy.len == 0:
       raise newException(QummyError, "trustedProxies entries must not be empty")
@@ -536,53 +542,53 @@ proc newInlineServer*(
     cfg.workerThreads = 0
   newServer(handler, websocketHandler, logHandler, cfg)
 
-proc connectionsRejected*(server: Server): int =
+proc connectionsRejected*(server: Server): int {.raises: [], gcsafe.} =
   ## Connections answered 503 because `maxConnections` was already reached.
   server.impl.rejectedConnections.load(moRelaxed)
 
-proc activeWebSocketCount*(server: Server): int =
+proc activeWebSocketCount*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections currently tracked as active. One entry is added when
   ## an upgrade is answered and removed at teardown; a peer that closes before
   ## its handler upgrades leaves an entry behind, and the deadline sweep heals
   ## it, so this returns to the number of live connections.
   server.activeWebSocketsTotal()
 
-proc perPeerConnectionsRejected*(server: Server): int =
+proc perPeerConnectionsRejected*(server: Server): int {.raises: [], gcsafe.} =
   ## Connections answered 503 because one transport peer already held
   ## `maxConnectionsPerPeer` connections.
   server.impl.rejectedPerPeer.load(moRelaxed)
 
-proc tasksRejected*(server: Server): int =
+proc tasksRejected*(server: Server): int {.raises: [], gcsafe.} =
   ## Requests answered 503 and WebSockets closed because `maxQueuedTasks` was
   ## already reached.
   server.impl.rejectedTasks.load(moRelaxed)
 
-proc acceptFailureCount*(server: Server): int =
+proc acceptFailureCount*(server: Server): int {.raises: [], gcsafe.} =
   ## Calls to `accept` that failed, usually from fd exhaustion. There is no
   ## socket to answer on this path: the counter and one rate-limited log
   ## line are the whole record of it.
   server.impl.acceptFailures.load(moRelaxed)
 
-proc slowConsumersClosed*(server: Server): int =
+proc slowConsumersClosed*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections closed because they stopped consuming: past
   ## `maxQueuedBytes` queued, or sending past `maxQueuedEventBytes` with no
   ## worker free. Each one was sent close code 1013.
   server.impl.slowConsumerCloses.load(moRelaxed)
 
-proc websocketsDropped*(server: Server): int =
+proc websocketsDropped*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections whose queued events were dropped: the retry set
   ## was full, or the connection was gone and its events outlived the retry
   ## deadline. Bounded memory at the cost of an undelivered `onClose`.
   server.impl.websocketsDropped.load(moRelaxed)
 
-proc retainedEventBytes*(server: Server): int =
+proc retainedEventBytes*(server: Server): int {.raises: [], gcsafe.} =
   ## Payload bytes of incoming WebSocket events queued and not yet handed
   ## to the handler, bounded by `maxQueuedEventBytes` per connection. It
   ## returns to 0 once events are delivered or dropped; a high RSS after
   ## that is allocator high-water. Lock-free, so `metrics()` reads it too.
   server.impl.retainedEventBytes.load(moRelaxed)
 
-proc eventBytesDropped*(server: Server): int =
+proc eventBytesDropped*(server: Server): int {.raises: [], gcsafe.} =
   ## Payload bytes of incoming WebSocket events dropped instead of
   ## delivered: past `maxQueuedEventBytes`, past `maxAwaitingDispatch`, or
   ## for a connection gone past the retry deadline.

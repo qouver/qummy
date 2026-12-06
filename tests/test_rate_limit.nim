@@ -48,7 +48,14 @@ block validation:
   var maxValidBurst = defaultRateLimitConfig()
   maxValidBurst.burst = 1_000_000_000
   let maxLimiter = newRateLimiter(maxValidBurst)
-  maxLimiter.destroy()
+  maxLimiter.close()
+  RateLimiter(nil).close()
+
+  # Deprecated destroy alias still works through 0.13.x.
+  {.push warning[Deprecated]: off.}
+  let compatLimiter = newRateLimiter()
+  compatLimiter.destroy()
+  {.pop.}
 
 block clockRewindNeverMintsTokens:
   var config = defaultRateLimitConfig()

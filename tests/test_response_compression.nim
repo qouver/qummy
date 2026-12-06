@@ -23,6 +23,9 @@ proc handler(request: Request) =
   of "/small":
     request.respond(200, headers, repeat("A", 1024))
     return
+  of "/tiny":
+    request.respond(200, headers, repeat("A", 256))
+    return
   of "/vary-origin":
     headers["Vary"] = "Origin"
   of "/vary-existing":
@@ -289,3 +292,54 @@ createThread(requesterThread, requesterProc)
 
 server.serve(port)
 joinThread(requesterThread)
+
+# Item 11: ServerConfig.compressionThreshold overrides the default 2048 threshold
+# and 0 disables automatic compression.
+block customThreshold:
+  var cfg = defaultServerConfig()
+  cfg.compressionThreshold = 512
+  let customServer = newServer(handler, config = cfg)
+  var t: Thread[Server]
+  proc clientCustom(srv: Server) {.thread.} =
+    srv.waitUntilReady()
+    let rSmall = exchange(port,
+      "GET /small HTTP/1.1\r\nHost: localhost\r\n" &
+        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+    )
+    doAssert rSmall.startsWith("HTTP/1.1 200"), repr(rSmall)
+    doAssert headerOf(rSmall, "Content-Encoding") == "gzip", repr(rSmall)
+    doAssert uncompress(bodyOf(rSmall)) == repeat("A", 1024)
+
+    let rTiny = exchange(port,
+      "GET /tiny HTTP/1.1\r\nHost: localhost\r\n" &
+        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+    )
+    doAssert rTiny.startsWith("HTTP/1.1 200"), repr(rTiny)
+    doAssert headerOf(rTiny, "Content-Encoding") == "", repr(rTiny)
+    doAssert bodyOf(rTiny) == repeat("A", 256)
+    srv.close()
+  createThread(t, clientCustom, customServer)
+  customServer.serve(port)
+  joinThread(t)
+  echo "  custom compressionThreshold = 512: PASS"
+
+block disabledCompression:
+  var cfg = defaultServerConfig()
+  cfg.compressionThreshold = 0
+  let disabledServer = newServer(handler, config = cfg)
+  var t: Thread[Server]
+  proc clientDisabled(srv: Server) {.thread.} =
+    srv.waitUntilReady()
+    let r = exchange(port,
+      "GET /server HTTP/1.1\r\nHost: localhost\r\n" &
+        "Accept-Encoding: gzip, deflate\r\nConnection: close\r\n\r\n"
+    )
+    doAssert r.startsWith("HTTP/1.1 200"), repr(r)
+    doAssert headerOf(r, "Content-Encoding") == "", repr(r)
+    doAssert headerOf(r, "Content-Length") == $body.len, repr(r)
+    doAssert bodyOf(r) == body
+    srv.close()
+  createThread(t, clientDisabled, disabledServer)
+  disabledServer.serve(port)
+  joinThread(t)
+  echo "  disabled compressionThreshold = 0: PASS"

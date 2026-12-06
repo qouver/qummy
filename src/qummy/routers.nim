@@ -1,5 +1,5 @@
-import ./common, ./server_types, ./response_io, std/[strutils, tables],
-  webby/[httpheaders, queryparams]
+import ./common, ./server_types, ./response_io,
+  std/[strutils, tables, typetraits], webby/[httpheaders, queryparams]
 
 export queryparams, allowedMethods, server_types.Middleware,
   server_types.RequestErrorHandler
@@ -500,7 +500,7 @@ proc matchCompiledRoute(
 
   when captureParams:
     if request.pathParams.len > 0:
-      request.pathParams.setLen(0)
+      request.pathParams.clear()
 
   var
     i = 0
@@ -524,7 +524,7 @@ proc matchCompiledRoute(
       if route.parts[i].kind == pkParam:
         when captureParams:
           let seg = segs[j]
-          request.pathParams.add((
+          request.pathParams.distinctBase.add((
             route.parts[i].literal,
             path[seg.start ..< seg.start + seg.len]
           ))
@@ -535,17 +535,17 @@ proc matchCompiledRoute(
       j = starMatchSegIdx
       i = starPartIdx + 1
       when captureParams:
-        request.pathParams.setLen(savedParamsLen)
+        request.pathParams.distinctBase.setLen(savedParamsLen)
     else:
       when captureParams:
         if request.pathParams.len > 0:
-          request.pathParams.setLen(0)
+          request.pathParams.clear()
       return false
 
   let matched = i == route.parts.len
   when captureParams:
     if not matched and request.pathParams.len > 0:
-      request.pathParams.setLen(0)
+      request.pathParams.clear()
   matched
 
 proc routeMatchesStaticPath(route: CompiledRoute, path: string): bool =
@@ -642,7 +642,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
 
     template notFound() =
       if request.pathParams.len > 0:
-        request.pathParams.setLen(0)
+        request.pathParams.clear()
       if notFoundHandler != nil:
         notFoundHandler(request)
       else:
@@ -650,7 +650,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
 
     template methodNotAllowed() =
       if request.pathParams.len > 0:
-        request.pathParams.setLen(0)
+        request.pathParams.clear()
       if methodNotAllowedHandler != nil:
         methodNotAllowedHandler(request)
       else:
@@ -671,7 +671,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
           for pair in entry.handlers:
             if request.httpMethod == pair[0]:
               if request.pathParams.len > 0:
-                request.pathParams.setLen(0)
+                request.pathParams.clear()
               pair[1](request)
               return
           if autoHead and request.httpMethod == "HEAD":
@@ -685,7 +685,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
                   autoHeadGet = pair[1]
                 else:
                   if request.pathParams.len > 0:
-                    request.pathParams.setLen(0)
+                    request.pathParams.clear()
                   pair[1](request)
                   return
                 break
@@ -751,7 +751,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
           # entry's GET now answers, ahead of any fallback GET retry to
           # match the static-before-fallback precedence of GET dispatch.
           if request.pathParams.len > 0:
-            request.pathParams.setLen(0)
+            request.pathParams.clear()
           autoHeadGet(request)
           return
 

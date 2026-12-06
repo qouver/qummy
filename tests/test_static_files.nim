@@ -5,6 +5,10 @@ import std/[os, strutils]
 when defined(posix):
   import std/posix
 
+# Item 12: qummy/static_files must not accidentally re-export std/times.
+static:
+  doAssert not compiles(getTime())
+
 const
   portDefault = Port(8171)
   portDotfiles = Port(8172)

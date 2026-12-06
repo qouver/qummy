@@ -106,7 +106,7 @@ proc isOpen*(stream: ResponseStream): bool {.raises: [], gcsafe.} =
 
 proc sendEvent*(
   stream: var ResponseStream,
-  data: string,
+  data: sink string,
   event = "",
   id = "",
   retryMs = -1
@@ -141,7 +141,7 @@ proc sendEvent*(
 
 proc sendComment*(
   stream: var ResponseStream,
-  comment = "keep-alive"
+  comment: sink string = "keep-alive"
 ): bool {.raises: [], gcsafe.} =
   ## Writes one SSE comment line (or one `: ` line per line of `comment`), the
   ## portable keep-alive. Returns false once the stream is closed or the peer
