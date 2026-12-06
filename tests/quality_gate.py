@@ -51,20 +51,6 @@ BASELINE_FILE_LIMITS: dict[str, int] = {
 
 NEW_MODULE_MAX_LINES = 600
 
-# Explicit registry of 0.8/0.9 new modules; any newly added `src/qummy/*.nim`
-# not listed in BASELINE_FILE_LIMITS also inherits the "new" policy.
-KNOWN_NEW_MODULES: frozenset[str] = frozenset({
-    "src/qummy/listener.nim",
-    "src/qummy/middlewares.nim",
-    "src/qummy/cookies.nim",
-    "src/qummy/helpers.nim",
-    "src/qummy/static_files.nim",
-    "src/qummy/trusted_proxy.nim",
-    "src/qummy/ip_limits.nim",
-    "src/qummy/ratelimit.nim",
-    "src/qummy/metrics.nim",
-})
-
 DUPLICATION_WINDOW_LINES = 10
 DUPLICATION_MAX_PCT = 3.0
 
