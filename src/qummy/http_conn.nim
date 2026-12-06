@@ -337,10 +337,6 @@ proc parseHeaders(
     status = prRejected
     return false
 
-  if dataEntry.requestState.contentLength < 0:
-    status = prClose
-    return false
-
   if unknownExpect:
     server.log(DebugLevel, "Rejected connection, unsupported Expect header")
     discard reactor.rejectHttp(clientSocket, dataEntry, 417)
@@ -559,12 +555,6 @@ proc parseFixedBody(
   dataEntry: DataEntry,
   parsedRequest: var Request
 ): ParseResult {.inline, raises: [], gcsafe.} =
-  let server = reactor.server
-  if dataEntry.requestState.contentLength > server.config.maxBodyLen:
-    server.log(DebugLevel, "Rejected connection, body too long")
-    discard reactor.rejectHttp(clientSocket, dataEntry, 413)
-    return prRejected
-
   if dataEntry.bytesReceived < dataEntry.requestState.contentLength:
     return prWaitForData
 
