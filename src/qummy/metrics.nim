@@ -149,6 +149,7 @@ proc metricsHandler*(
       headers["Allow"] = "GET, HEAD"
       request.respond(405, headers)
       return
-    headers["Content-Type"] = "text/plain; version=0.0.4; charset=utf-8"
+    headers["Content-Type"] =
+      "text/plain; version=" & metricsVersion & "; charset=utf-8"
     headers["Cache-Control"] = "no-store"
     request.respond(200, headers, prometheusMetrics(server, prefix))
