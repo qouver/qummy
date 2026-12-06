@@ -262,6 +262,8 @@ block: # Internal handle types, accessors, and field paths must NOT leak through
   doAssert not compiles(s.websocketQueuesLock)
   doAssert not compiles(s.trustedCidrs)
   doAssert not compiles(s.peerLimiter)
+  doAssert not compiles(s.destroy(true))
+  doAssert not compiles(s.runReactors)
 
   # RequestObj internals (incl. DataEntry path leak)
   doAssert not compiles(req.impl)
@@ -283,6 +285,8 @@ block: # Internal handle types, accessors, and field paths must NOT leak through
   doAssert not compiles(req.parsedCookies)
   doAssert not compiles(req.clientIpCached)
   doAssert not compiles(req.cachedClientIp)
+  doAssert not compiles(req.deliverResponse)
+  doAssert not compiles(DeliverResponseProc)
 
   # ResponseStream internals
   doAssert not compiles(stream.impl)

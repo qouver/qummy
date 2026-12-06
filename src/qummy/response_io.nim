@@ -342,6 +342,9 @@ proc dispatchEncoded*(
   if not request.isRequestLive():
     closeOutgoingFile(addr encodedResponse)
     return
+  if request.impl.deliverResponse != nil:
+    request.impl.deliverResponse(request, move encodedResponse)
+    return
   let reactor = request.impl.server.owningReactor(request.impl.reactorIdx)
   if request.impl.inlineDataEntry != nil:
     if request.impl.inlineNeedsClose != nil and request.impl.inlineNeedsClose[]:
@@ -530,7 +533,7 @@ proc respond*(
     headers["Date"] = httpDate()
 
   # Compress only when eligible and caller did not pin Content-Length/Encoding/strong ETag.
-  let compressionThreshold = request.impl.server.config.compressionThreshold
+  let compressionThreshold = if request.impl.server != nil: request.impl.server.config.compressionThreshold else: responseCompressionThreshold
   if not isBodylessStatus and compressionThreshold > 0 and
     body.len > compressionThreshold and
     not hasContentEncoding and not hasContentLength and

@@ -122,7 +122,11 @@ proc isRequestLive*(request: Request): bool {.inline, raises: [], gcsafe.} =
   ## True while `request` belongs to an active handler invocation. Rejects
   ## invalidated pooled slots (`requestGeneration == 0`) and retained inline
   ## copies whose generation no longer matches the reactor's active inline call.
-  if request == nil or request.impl.server == nil or request.impl.requestGeneration == 0:
+  if request == nil:
+    return false
+  if request.impl.server == nil:
+    return request.impl.deliverResponse != nil
+  if request.impl.requestGeneration == 0:
     return false
   if request.impl.inlineDataEntry != nil:
     let reactor = request.impl.server.owningReactor(request.impl.reactorIdx)

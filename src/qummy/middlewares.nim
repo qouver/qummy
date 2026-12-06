@@ -221,7 +221,7 @@ proc recoveryMiddleware*(
       if request.impl.responseState == rsFresh:
         if onError != nil:
           onError(request, e)
-        elif request.impl.server != nil:
+        else:
           request.impl.server.log(ErrorLevel, "Recovered handler error: " & e.msg)
           request.respond(500)
       elif request.impl.server != nil:

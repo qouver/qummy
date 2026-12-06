@@ -103,6 +103,7 @@ type
     inlineNeedsClose*: ptr bool
     streamSerial*: uint64 ## Serial of the stream this request started (0 = none); copied by the termination fallback.
     requestGeneration*: uint64 ## Per-request generation stamp (0 = inactive/pooled).
+    deliverResponse*: DeliverResponseProc ## Optional internal delivery port (socket-free tests).
 
   RequestObj* = object
     httpVersion*: HttpVersion ## HTTP version from the request line.
@@ -286,6 +287,10 @@ type
     event: WebSocketEvent,
     message: Message
   ) {.gcsafe.}
+
+  DeliverResponseProc* = proc(
+    request: Request, encodedResponse: sink OutgoingBuffer
+  ) {.raises: [], gcsafe.}
 
   DeliverInlineProc* = proc(
     reactor: Reactor,
@@ -651,6 +656,7 @@ proc shouldLogRateLimited*(
 proc countStatusClass*(server: Server, statusCode: int) {.inline, raises: [].} =
   ## OPS-1: one relaxed atomic add on response commit, so an operator can alert
   ## on 5xx rate without a latency histogram on the hot path.
+  if server == nil: return
   case statusCode div 100
   of 2: discard server.priv.responses2xx.fetchAdd(1, moRelaxed)
   of 3: discard server.priv.responses3xx.fetchAdd(1, moRelaxed)
@@ -659,7 +665,7 @@ proc countStatusClass*(server: Server, statusCode: int) {.inline, raises: [].} =
   else: discard # 1xx is not a final response class
 
 proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].} =
-  if server.priv.logHandler == nil:
+  if server == nil or server.priv.logHandler == nil:
     return
   try:
     server.priv.logHandler(level, args)
