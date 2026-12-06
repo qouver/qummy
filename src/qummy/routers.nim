@@ -416,6 +416,15 @@ proc addUniqueMethod(methods: var seq[string], httpMethod: string) {.inline.} =
       return
   methods.add(httpMethod)
 
+proc addAllowedMethod(
+  methods: var seq[string],
+  httpMethod: string,
+  autoHead: bool
+) {.inline.} =
+  addUniqueMethod(methods, httpMethod)
+  if autoHead and httpMethod == "GET":
+    addUniqueMethod(methods, "HEAD")
+
 proc collectPathSegments(
   path: string,
   stackSegs: var array[maxStackSegments, PathSegment],
@@ -485,8 +494,7 @@ proc matchCompiledRoute(
       return false
 
   when captureParams:
-    if request.pathParams.len > 0:
-      request.pathParams.clear()
+    request.pathParams.clear()
 
   var
     i = 0
@@ -524,13 +532,12 @@ proc matchCompiledRoute(
         request.pathParams.distinctBase.setLen(savedParamsLen)
     else:
       when captureParams:
-        if request.pathParams.len > 0:
-          request.pathParams.clear()
+        request.pathParams.clear()
       return false
 
   let matched = i == route.parts.len
   when captureParams:
-    if not matched and request.pathParams.len > 0:
+    if not matched:
       request.pathParams.clear()
   matched
 
@@ -627,16 +634,14 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
       request.impl.allowMethods.setLen(0)
 
     template notFound() =
-      if request.pathParams.len > 0:
-        request.pathParams.clear()
+      request.pathParams.clear()
       if notFoundHandler != nil:
         notFoundHandler(request)
       else:
         defaultNotFoundHandler(request)
 
     template methodNotAllowed() =
-      if request.pathParams.len > 0:
-        request.pathParams.clear()
+      request.pathParams.clear()
       if methodNotAllowedHandler != nil:
         methodNotAllowedHandler(request)
       else:
@@ -656,8 +661,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
         compiledStatic.withValue(request.path, entry):
           for pair in entry.handlers:
             if request.httpMethod == pair[0]:
-              if request.pathParams.len > 0:
-                request.pathParams.clear()
+              request.pathParams.clear()
               pair[1](request)
               return
           if autoHead and request.httpMethod == "HEAD":
@@ -670,8 +674,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
                 if entry.hasLaterFallback:
                   autoHeadGet = pair[1]
                 else:
-                  if request.pathParams.len > 0:
-                    request.pathParams.clear()
+                  request.pathParams.clear()
                   pair[1](request)
                   return
                 break
@@ -681,9 +684,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
             methodNotAllowed()
             return
           for pair in entry.handlers:
-            addUniqueMethod(allowed, pair[0])
-            if autoHead and pair[0] == "GET":
-              addUniqueMethod(allowed, "HEAD")
+            addAllowedMethod(allowed, pair[0], autoHead)
 
       if compiledFallback.len > 0:
         var
@@ -693,30 +694,12 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
 
         template matchSegs(route: CompiledRoute, capture: static bool): bool =
           if heapSegs.len > 0:
-            when capture:
-              matchCompiledRoute(
-                route, request.path, heapSegs, captureParams = true, request
-              )
-            else:
-              matchCompiledRoute(
-                route, request.path, heapSegs, captureParams = false
-              )
+            matchCompiledRoute(route, request.path, heapSegs, capture, request)
           else:
-            when capture:
-              matchCompiledRoute(
-                route,
-                request.path,
-                stackSegs.toOpenArray(0, segCount - 1),
-                captureParams = true,
-                request
-              )
-            else:
-              matchCompiledRoute(
-                route,
-                request.path,
-                stackSegs.toOpenArray(0, segCount - 1),
-                captureParams = false
-              )
+            matchCompiledRoute(
+              route, request.path, stackSegs.toOpenArray(0, segCount - 1),
+              capture, request
+            )
 
         for route in compiledFallback:
           let sameMethod = request.httpMethod == route.httpMethod
@@ -728,16 +711,13 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
             if sameMethod:
               route.handler(request)
               return
-            addUniqueMethod(allowed, route.httpMethod)
-            if autoHead and route.httpMethod == "GET":
-              addUniqueMethod(allowed, "HEAD")
+            addAllowedMethod(allowed, route.httpMethod, autoHead)
 
         if autoHeadGet != nil:
           # No explicit HEAD route matched in the fallbacks; the static
           # entry's GET now answers, ahead of any fallback GET retry to
           # match the static-before-fallback precedence of GET dispatch.
-          if request.pathParams.len > 0:
-            request.pathParams.clear()
+          request.pathParams.clear()
           autoHeadGet(request)
           return
 
