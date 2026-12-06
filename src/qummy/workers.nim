@@ -232,7 +232,6 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
 proc workerProc*(server: Server) {.raises: [].} =
   # The worker threads run their lane's task queue here, stealing from the
   # other lanes when their own is empty so blocking capacity stays global.
-  let server = server
   defer:
     discard server.impl.exitedWorkers.fetchAdd(1, moRelease)
 
