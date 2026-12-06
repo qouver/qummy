@@ -22,21 +22,34 @@ TESTS = ROOT / "tests"
 RANGE_LO, RANGE_HI = 8000, 8999
 
 PORT = re.compile(r"Port\(\s*(\d{4,5})\s*\)|\bport\s*=\s*(\d{4,5})\b")
+STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 
-def main() -> int:
+def strip_code(line: str) -> str:
+    """Remove string literals and trailing `#` comments."""
+    return STRING.sub('""', line).split("#", 1)[0]
+
+
+def scan_ports(
+    tests_dir: pathlib.Path = TESTS,
+) -> tuple[dict[int, set[str]], list[str]]:
     owners: dict[int, set[str]] = {}
     out_of_range: list[str] = []
-    for path in sorted(TESTS.glob("*.nim")):
+    for path in sorted(tests_dir.glob("*.nim")):
         for number, line in enumerate(
             path.read_text(errors="ignore").splitlines(), start=1
         ):
-            for match in PORT.finditer(line):
+            for match in PORT.finditer(strip_code(line)):
                 port = int(match.group(1) or match.group(2))
                 if not (RANGE_LO <= port <= RANGE_HI):
                     out_of_range.append(f"tests/{path.name}:{number}: {port}")
                     continue
                 owners.setdefault(port, set()).add(path.name)
+    return owners, out_of_range
+
+
+def main() -> int:
+    owners, out_of_range = scan_ports()
 
     collisions = {
         port: files for port, files in owners.items() if len(files) > 1
