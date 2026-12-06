@@ -22,7 +22,6 @@ const
   defaultMaxPartHeadersLen = 8 * 1024
   hexDigits = "0123456789abcdef"
   maxTempCreateAttempts = 16
-  streamChunkSize = 64 * 1024
 
 type
   MultipartEntry* = object
@@ -694,16 +693,13 @@ proc decodeMultipartToDir*(
 
   var ok = false
   try:
-    var offset = 0
-    while offset < request.body.len:
-      let last = min(offset + streamChunkSize - 1, request.body.len - 1)
+    if request.body.len > 0:
       parser.feed(
-        request.body.toOpenArray(offset, last),
+        request.body.toOpenArray(0, request.body.len - 1),
         onStart,
         onData,
         onEnd
       )
-      offset = last + 1
     parser.finish()
     ok = true
     result = move entries
