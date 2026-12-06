@@ -27,7 +27,6 @@ when defined(posix) and not defined(nimdoc):
       server: Server
       closeProc: proc (server: Server) {.raises: [], gcsafe.}
       done: Atomic[bool]
-      installed, threadStarted: bool
       oldTerm, oldHup: Sigaction
       thread: Thread[ShutdownSignalWatch]
 
@@ -51,8 +50,8 @@ when defined(posix) and not defined(nimdoc):
     ## Installs the SIGTERM/SIGHUP handlers and starts the watcher thread
     ## that turns a signal into `closeProc(server)` — `serve` passes the
     ## public `close()`, so a signal runs the full shutdown drain. Returns
-    ## nil when the watcher thread could not start; serving then proceeds
-    ## without graceful-signal support, exactly as before.
+    ## nil if signal installation or watcher thread startup fails; serving
+    ## then proceeds without signal handling.
     shutdownSignalSeen.store(false, moRelease)
     result = cast[ShutdownSignalWatch](
       allocShared0(sizeof(ShutdownSignalWatchObj))
@@ -66,20 +65,19 @@ when defined(posix) and not defined(nimdoc):
     let
       termOk = sigaction(SIGTERM, action, result.oldTerm) == 0
       hupOk = sigaction(SIGHUP, action, result.oldHup) == 0
-    result.installed = termOk and hupOk
-    if not result.installed:
+    if not (termOk and hupOk):
       # Roll back a partial install; a failed sigaction here is unactionable.
       if termOk:
         discard sigaction(SIGTERM, result.oldTerm, nil) # best-effort rollback
       if hupOk:
         discard sigaction(SIGHUP, result.oldHup, nil) # best-effort rollback
+      deallocShared(result)
+      return nil
     try:
       createThread(result.thread, watchLoop, result)
-      result.threadStarted = true
     except ResourceExhaustedError:
-      if result.installed:
-        discard sigaction(SIGTERM, result.oldTerm, nil) # unactionable here
-        discard sigaction(SIGHUP, result.oldHup, nil) # unactionable here
+      discard sigaction(SIGTERM, result.oldTerm, nil) # unactionable here
+      discard sigaction(SIGHUP, result.oldHup, nil) # unactionable here
       deallocShared(result)
       return nil
 
@@ -94,11 +92,9 @@ when defined(posix) and not defined(nimdoc):
     if watch == nil:
       return
     watch.done.store(true, moRelease)
-    if watch.threadStarted:
-      joinThread(watch.thread)
-    if watch.installed:
-      discard sigaction(SIGTERM, watch.oldTerm, nil) # restore is best-effort
-      discard sigaction(SIGHUP, watch.oldHup, nil) # restore is best-effort
+    joinThread(watch.thread)
+    discard sigaction(SIGTERM, watch.oldTerm, nil) # restore is best-effort
+    discard sigaction(SIGHUP, watch.oldHup, nil) # restore is best-effort
     deallocShared(watch)
     watch = nil
 
