@@ -145,11 +145,11 @@ proc metricsHandler*(
   ## with a middleware allowlist, a reverse proxy rule, or a separate listener.
   result = proc(request: Request) {.gcsafe.} =
     var headers: HttpHeaders
+    headers["Cache-Control"] = "no-store"
     if request.httpMethod != "GET" and request.httpMethod != "HEAD":
       headers["Allow"] = "GET, HEAD"
       request.respond(405, headers)
       return
     headers["Content-Type"] =
       "text/plain; version=" & metricsVersion & "; charset=utf-8"
-    headers["Cache-Control"] = "no-store"
     request.respond(200, headers, prometheusMetrics(server, prefix))

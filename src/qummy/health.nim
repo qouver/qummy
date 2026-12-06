@@ -56,12 +56,12 @@ proc readinessHandler*(
       request.respond(503, headers, "{\"status\":\"draining\"}")
       return
     for check in checkSeq:
-      var ok = false
-      if check != nil:
-        try:
-          ok = check()
-        except CatchableError:
-          ok = false
+      let ok =
+        if check == nil:
+          false
+        else:
+          try: check()
+          except CatchableError: false
       if not ok:
         request.respond(503, headers, "{\"status\":\"not_ready\"}")
         return

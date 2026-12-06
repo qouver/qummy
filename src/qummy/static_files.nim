@@ -12,7 +12,9 @@ import ./common, ./server_types, ./response_io, ./static_encoding, std/[
 when defined(posix) and not defined(nimdoc):
   import posix
 
-const maxResolvedPathLen = 4096
+const
+  maxResolvedPathLen = 4096
+  defaultCacheControl = "public, max-age=3600"
 
 type
   StaticDirConfig* = object
@@ -32,7 +34,7 @@ proc defaultStaticDirConfig*(): StaticDirConfig {.raises: [], gcsafe.} =
   StaticDirConfig(
     indexFile: "index.html",
     allowDotfiles: false,
-    cacheControl: "public, max-age=3600",
+    cacheControl: defaultCacheControl,
     enableEtag: true,
     enableRange: true,
     precompressedGzip: false,
@@ -359,7 +361,7 @@ when defined(posix) and not defined(nimdoc):
     mtime: int64,
     filePathForMime: string,
     headers: sink HttpHeaders,
-    defaultCacheControl: string,
+    cacheControl: string,
     enableEtag: bool,
     enableRange: bool,
     etagVariant = ""
@@ -372,8 +374,8 @@ when defined(posix) and not defined(nimdoc):
     if headers["Content-Type"].len == 0:
       headers["Content-Type"] =
         mimeTypeForExt(splitFile(filePathForMime).ext.toLowerAscii)
-    if headers["Cache-Control"].len == 0 and defaultCacheControl.len > 0:
-      headers["Cache-Control"] = defaultCacheControl
+    if headers["Cache-Control"].len == 0 and cacheControl.len > 0:
+      headers["Cache-Control"] = cacheControl
     headers["Accept-Ranges"] = if enableRange: "bytes" else: "none"
 
     var etag = ""
@@ -460,7 +462,7 @@ proc respondFile*(
       return
     request.serveOpenedFile(
       fd, statBuf.st_size.int64, statBuf.st_mtim.tv_sec.int64,
-      filePath, headers, "public, max-age=3600", enableEtag, enableRange
+      filePath, headers, defaultCacheControl, enableEtag, enableRange
     )
   else:
     # Windows has no sendfile path here; read the file and answer normally.
@@ -494,7 +496,7 @@ proc staticDirHandler*(
         else:
           urlPrefix
     result = proc(request: Request) {.gcsafe.} =
-      if request.httpMethod notin ["GET", "HEAD"]:
+      if request.httpMethod != "GET" and request.httpMethod != "HEAD":
         var allowHeaders: HttpHeaders
         allowHeaders["Allow"] = "GET, HEAD"
         request.respond(405, allowHeaders)
