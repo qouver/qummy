@@ -593,12 +593,9 @@ proc parseFixedBody(
       # when only a small remainder stays buffered.
       if dataEntry.recvBuf.len > recvBufReclaimThreshold and
         bytesRemaining <= initialRecvBufLen:
-        if bytesRemaining > 0:
-          var fresh = reactor.acquireRecvBuf()
-          copyMem(fresh[0].addr, dataEntry.recvBuf[0].addr, bytesRemaining)
-          dataEntry.recvBuf = move fresh
-        else:
-          dataEntry.recvBuf = ""
+        var fresh = reactor.acquireRecvBuf()
+        copyMem(fresh[0].addr, dataEntry.recvBuf[0].addr, bytesRemaining)
+        dataEntry.recvBuf = move fresh
 
   parsedRequest = reactor.popRequest(clientSocket, dataEntry)
   prDispatched
