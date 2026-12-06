@@ -83,70 +83,24 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 mkdir -p "$work/config" "$work/reports/servers"
-chmod 755 "$work/config"
-chmod 777 "$work/reports" "$work/reports/servers"
+chmod 755 "$work/config" "$work/reports" "$work/reports/servers"
 
-if [ -n "$AUTOBAHN_PORT" ]; then
-  port="$AUTOBAHN_PORT"
-else
-  port="$(python3 - <<'PY'
-import socket
-
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-    s.bind(("0.0.0.0", 0))
-    print(s.getsockname()[1])
-PY
-)"
-fi
-
-echo "==> Building Qummy Autobahn echo server (release)..."
-nim c -d:release --hints:off -o:"$work/autobahn_echo" "$repo_root/tests/autobahn_echo.nim"
-
-echo "==> Starting echo server on ${AUTOBAHN_BIND}:${port}..."
-"$work/autobahn_echo" "$port" "$AUTOBAHN_BIND" >"$work/server.log" 2>&1 &
-server_pid=$!
-
-ready=0
-for _ in $(seq 1 100); do
-  if ! kill -0 "$server_pid" 2>/dev/null; then
-    echo "ERROR: Echo server exited prematurely. Server log:" >&2
-    cat "$work/server.log" >&2 || true
-    exit 1
-  fi
-  if python3 - "$port" <<'PY' >/dev/null 2>&1
-import sys
-import urllib.request
-
-port = int(sys.argv[1])
-with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as resp:
-    sys.exit(0 if resp.status == 200 else 1)
-PY
-  then
-    ready=1
-    break
-  fi
-  sleep 0.1
-done
-
-if [ "$ready" -ne 1 ]; then
-  echo "ERROR: Echo server did not become ready on port ${port}. Server log:" >&2
-  cat "$work/server.log" >&2 || true
-  exit 1
-fi
-
-python3 - "$work/config/fuzzingclient.json" "$AUTOBAHN_HOST" "$port" <<'PY'
+port="$(python3 - "$AUTOBAHN_PORT" "$work/config/fuzzingclient.json" "$AUTOBAHN_HOST" <<'PY'
 import json
+import socket
 import sys
 
-config_path, host, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+port_arg, config_path, host = sys.argv[1], sys.argv[2], sys.argv[3]
+if port_arg:
+    port = int(port_arg)
+else:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("0.0.0.0", 0))
+        port = s.getsockname()[1]
+
 config = {
     "outdir": "/reports/servers",
-    "servers": [
-        {
-            "agent": "Qummy",
-            "url": f"ws://{host}:{port}",
-        }
-    ],
+    "servers": [{"agent": "Qummy", "url": f"ws://{host}:{port}"}],
     "cases": ["*"],
     "exclude-cases": ["12.*", "13.*"],
     "exclude-agent-cases": {},
@@ -154,7 +108,48 @@ config = {
 with open(config_path, "w", encoding="utf-8") as fh:
     json.dump(config, fh, indent=2)
     fh.write("\n")
+print(port)
 PY
+)"
+
+echo "==> Building Qummy Autobahn echo server (release)..."
+nim c -d:release --hints:off \
+  --nimcache:"$work/nimcache" \
+  -o:"$work/autobahn_echo" "$repo_root/tests/autobahn_echo.nim"
+
+echo "==> Starting echo server on ${AUTOBAHN_BIND}:${port}..."
+"$work/autobahn_echo" "$port" "$AUTOBAHN_BIND" >"$work/server.log" 2>&1 &
+server_pid=$!
+
+if ! python3 - "$server_pid" "$port" <<'PY'
+import os
+import sys
+import time
+import urllib.request
+
+pid, port = int(sys.argv[1]), int(sys.argv[2])
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        print("ERROR: Echo server exited early.", file=sys.stderr)
+        sys.exit(1)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as resp:
+            if resp.status == 200:
+                sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(0.1)
+print(f"ERROR: Echo server did not respond on port {port}.", file=sys.stderr)
+sys.exit(1)
+PY
+then
+  echo "Server log:" >&2
+  cat "$work/server.log" >&2 || true
+  exit 1
+fi
 
 docker_args=(
   run --rm
