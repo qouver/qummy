@@ -22,15 +22,12 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 REGISTRY = ROOT / "docs" / "REQUIREMENTS.md"
 TEST_GLOBS = ("*.nim", "*.py", "*.sh")
 
-ID = re.compile(
-    r"\b((?:AUD-)?(?:SEC|DX|PERF|QW|QUM|REL|ARCH|BK|OPS|STB|SLOW|FAST|QG|X|SR|SEC4|DRY|KISS|ENT|C01))"
-    r"-(\d+)((?:/\d+)*)"
-)
+REGISTRY_ID = re.compile(r"([A-Z][A-Z0-9-]*)-(\d+)")
 ALIAS_SPLIT = re.compile(r"\s*,\s*")
 
 
 def load_registry(path: pathlib.Path) -> dict[str, str]:
-    """Map canonical ID and every alias to the canonical ID."""
+    """Map each canonical ID and alias to the canonical ID."""
     lookup: dict[str, str] = {}
     for line in path.read_text().splitlines():
         if not line.startswith("|"):
@@ -39,7 +36,7 @@ def load_registry(path: pathlib.Path) -> dict[str, str]:
         if len(cells) < 2 or cells[0] in ("ID", "---") or cells[0].startswith("-"):
             continue
         canonical = cells[0].strip("`")
-        if not ID.fullmatch(canonical):
+        if not REGISTRY_ID.fullmatch(canonical):
             continue
         lookup[canonical] = canonical
         if cells[1] and cells[1] != "—":
@@ -50,22 +47,38 @@ def load_registry(path: pathlib.Path) -> dict[str, str]:
     return lookup
 
 
+def build_id_pattern(lookup: dict[str, str]) -> re.Pattern[str]:
+    """Build a citation regex from the ID families present in `lookup`."""
+    families = {
+        m.group(1)
+        for key in lookup
+        if (m := REGISTRY_ID.fullmatch(key)) is not None
+    }
+    ordered = sorted(families, key=lambda fam: (-len(fam), fam))
+    joined = "|".join(re.escape(fam) for fam in ordered)
+    return re.compile(rf"(?<![A-Za-z0-9_-])({joined})-(\d+)((?:/\d+)*)")
+
+
 def header_lines(path: pathlib.Path) -> list[tuple[int, str]]:
-    """The leading comment block: `#` lines, plus a Python module docstring."""
+    """Return the leading `#` comment block and Python module docstring."""
     lines = path.read_text(errors="ignore").splitlines()
     header: list[tuple[int, str]] = []
-    in_docstring = False
+    doc_quote: str | None = None
     for number, line in enumerate(lines, start=1):
         stripped = line.strip()
-        if path.suffix == ".py" and stripped.startswith('"""'):
-            in_docstring = not in_docstring or stripped.count('"""') > 1
+        if doc_quote is not None:
             header.append((number, line))
-            if stripped.count('"""') >= 2:
-                in_docstring = False
+            if doc_quote in stripped:
+                doc_quote = None
             continue
-        if in_docstring:
-            header.append((number, line))
-            continue
+        if path.suffix == ".py":
+            body = stripped[1:] if stripped[:1] in "rRuU" else stripped
+            if body[:3] in ('"""', "'''"):
+                quote = body[:3]
+                header.append((number, line))
+                if quote not in body[3:]:
+                    doc_quote = quote
+                continue
         if stripped.startswith("#"):
             header.append((number, line))
             continue
@@ -75,10 +88,12 @@ def header_lines(path: pathlib.Path) -> list[tuple[int, str]]:
     return header
 
 
-def cited_ids(path: pathlib.Path) -> list[tuple[int, str]]:
+def cited_ids(
+    path: pathlib.Path, pattern: re.Pattern[str]
+) -> list[tuple[int, str]]:
     found: list[tuple[int, str]] = []
     for number, line in header_lines(path):
-        for match in ID.finditer(line):
+        for match in pattern.finditer(line):
             family, base, extra = match.group(1), match.group(2), match.group(3)
             found.append((number, f"{family}-{base}"))
             for suffix in re.findall(r"\d+", extra):
@@ -91,12 +106,13 @@ def main() -> int:
     if not lookup:
         print(f"no registry rows parsed from {REGISTRY}", file=sys.stderr)
         return 1
+    pattern = build_id_pattern(lookup)
 
     orphans: list[str] = []
     checked = 0
-    for pattern in TEST_GLOBS:
-        for path in sorted((ROOT / "tests").glob(pattern)):
-            ids = cited_ids(path)
+    for pattern_glob in TEST_GLOBS:
+        for path in sorted((ROOT / "tests").glob(pattern_glob)):
+            ids = cited_ids(path, pattern)
             if ids:
                 checked += 1
             for number, requirement in ids:
