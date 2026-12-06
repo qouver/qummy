@@ -560,8 +560,8 @@ proc parseFixedBody(
         bytesRemaining
       )
       dataEntry.bytesReceived = bytesRemaining
-      # Plan-performance row 5: shrink oversized recvBuf back to initial size
-      # when only a small remainder stays buffered.
+      # Shrink oversized recvBuf back to initial size when only a small
+      # remainder stays buffered.
       if dataEntry.recvBuf.len > recvBufReclaimThreshold and
         bytesRemaining <= initialRecvBufLen:
         var fresh = reactor.acquireRecvBuf()

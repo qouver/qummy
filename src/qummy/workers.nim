@@ -334,13 +334,11 @@ proc workerProc*(server: Server) {.raises: [].} =
         release(lane.lock)
         haveTask = true
         break
-      # The own lane is empty. Blocking capacity is global, not per lane:
-      # a request must never wait behind this lane's busy workers while
-      # another lane's worker sits idle, so steal before sleeping. The
-      # scan takes lanes.len - 1 foreign locks, so it runs only when the
-      # enqueue epoch moved since this worker's last scan: an idle worker
-      # re-woken by the 25ms poll on a quiet server re-sleeps after one
-      # atomic load (C01-3).
+      # The own lane is empty. Blocking capacity is shared across all lanes,
+      # so steal from another lane before sleeping. Because scanning tries
+      # lanes.len - 1 foreign locks, scan only when enqueueEpoch changed since
+      # the last scan; an idle worker woken by the 25ms poll on a quiet server
+      # sleeps again after one atomic load.
       release(lane.lock)
       if finishedRequest != nil:
         deallocShared(finishedRequest)
@@ -532,14 +530,10 @@ proc postWebSocketUpdate*(
     # answer, so it is closed with a close frame instead of holding events that
     # cannot be dispatched; 503 is for HTTP.
     #
-    # The entry in `websocketQueues` is deliberately kept: a worker still has
-    # to deliver the terminal Error/Close for this connection, and deleting the
-    # entry here is why onClose never fired for a queue-full close (stability
-    # row 8). The update stays in that connection's queue, and the select loop
-    # retries the dispatch, so it is delivered as soon as a worker slot frees.
-    # Past `maxAwaitingDispatch` the connection is forgotten instead, so a task
-    # queue that stays full under churn cannot retain one entry per dead socket
-    # forever: bounded memory wins over an onClose nobody will see.
+    # Keep the `websocketQueues` entry so a worker still delivers the terminal
+    # Error/Close event once a worker slot opens and the select loop retries
+    # dispatch. Past `maxAwaitingDispatch`, drop the connection instead so a
+    # saturated queue cannot retain entries for dead sockets without bound.
     var
       retained: bool
       droppedBytes: int
@@ -744,17 +738,14 @@ proc flushPendingTasks*(
 
 
 proc initLaneCond(cond: var Cond) {.raises: [].} =
-  ## Initializes a lane condvar whose timed wait cannot be stretched by a
-  ## wall-clock step (C01-4): a backward NTP or VM-resume step on a
-  ## CLOCK_REALTIME condvar would extend every in-flight 25ms steal poll by
-  ## the step size and stall cross-lane stealing. Where POSIX allows a
-  ## condvar clock (pthread_condattr_setclock), the condvar is created on
-  ## CLOCK_MONOTONIC via a direct `pthread_cond_init` (std/locks offers no
-  ## clock choice); if the platform refuses it, the condvar falls back to
-  ## the default realtime clock and `waitTimed` matches it via
-  ## `laneCondRealtimeFallback`. macOS has no condattr clock but `waitTimed`
-  ## uses its relative timed wait, and Windows' SleepConditionVariableCS is
-  ## already relative, so both keep the plain std/locks condvar.
+  ## Initializes a lane condvar immune to wall-clock steps: a backward NTP or
+  ## VM-resume step on a CLOCK_REALTIME condvar would stretch every in-flight
+  ## 25ms steal poll and stall cross-lane stealing. On POSIX targets with
+  ## `pthread_condattr_setclock`, uses `CLOCK_MONOTONIC` via `pthread_cond_init`
+  ## (std/locks offers no clock choice); if the platform rejects it, falls back
+  ## to the realtime clock and sets `laneCondRealtimeFallback` for `waitTimed`.
+  ## macOS (`waitTimed` relative wait) and Windows (`SleepConditionVariableCS`)
+  ## already use relative waits and keep the plain std/locks condvar.
   when defined(posix) and not defined(macosx):
     var attr {.noinit.}: Pthread_condattr
     if pthread_condattr_init(addr attr) == 0:

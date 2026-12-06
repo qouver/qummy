@@ -16,9 +16,9 @@ const
     ## anything larger resumes on the next pass, which the level-triggered
     ## selector reports immediately while bytes remain.
   recvBufReclaimThreshold* = 64 * 1024
-    ## Plan-performance row 5: a receive buffer is only allowed to stay this
-    ## large once a request's bytes have been taken out of it. Below this size
-    ## the buffer came from the connection's own traffic, not from one body.
+    ## Maximum size a receive buffer keeps after a request is consumed.
+    ## Buffers larger than this are reclaimed to avoid pinning memory from one
+    ## large body.
   # How often the select loop closes connections past a deadline. The select
   # wait uses it as a timeout, and the deadline scan itself is gated on the same
   # clock: once sockets are ready the loop passes far faster than 500 ms, and a

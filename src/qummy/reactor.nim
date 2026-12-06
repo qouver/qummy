@@ -230,7 +230,7 @@ proc writeQueuedNow*(
     case reactor.trySendHead(clientSocket, dataEntry)
     of srSent:
       if wasFileStep and head.fileRemaining > 0:
-        # PERF-3 fairness: cap each pass to one 512 KiB file step.
+        # Cap each pass to one 512 KiB file step for connection fairness.
         break
     of srWouldBlock:
       break
@@ -420,9 +420,8 @@ proc sweepTimeouts*(
       let head = addr dataEntry.outgoingBuffers.peekFirst()
       if head.hasFile and head.fileDeadlineAt > 0 and
         now >= head.fileDeadlineAt:
-        # PERF-3: a trickling reader cannot pin the file descriptor past
-        # the deadline: writeTimeout measures progress, and a byte every
-        # 29 seconds is progress.
+        # Prevent a slow reader from pinning the file descriptor past the
+        # transfer deadline (writeTimeout resets on any single-byte progress).
         server.log(DebugLevel, "Dropped connection, file transfer deadline")
         dataEntry.markClose(crFileTransferTimeout)
         needClosing.incl(clientSocket)

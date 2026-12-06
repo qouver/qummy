@@ -236,9 +236,9 @@ proc closeRawFd(fd: cint) {.inline, raises: [], gcsafe.} =
       closeFd(fd)
 
 proc closeOutgoingFile*(outgoingBuffer: ptr OutgoingBuffer) {.raises: [].} =
-  ## Closes the buffer's file body exactly once (`INVARIANTS.md` I-2). Every
-  ## path that drops or finishes an `OutgoingBuffer` calls this; the descriptor
-  ## is set to -1 first so a second call is a no-op.
+  ## Closes the file descriptor on `outgoingBuffer` at most once. Every path
+  ## that drops or finishes an `OutgoingBuffer` calls this; it resets `fileFd`
+  ## to -1 before closing so repeated calls are no-ops.
   if outgoingBuffer.hasFile:
     let fd = outgoingBuffer.fileFd
     outgoingBuffer.hasFile = false
