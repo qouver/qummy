@@ -230,6 +230,11 @@ proc mergeResponseHeaders*(
     elif not headers.contains(k):
       headers[k] = v
 
+proc closeRawFd(fd: cint) {.inline, raises: [], gcsafe.} =
+  when defined(posix) and not defined(nimdoc):
+    if fd >= 0:
+      closeFd(fd)
+
 proc closeOutgoingFile*(outgoingBuffer: ptr OutgoingBuffer) {.raises: [].} =
   ## Closes the buffer's file body exactly once (`INVARIANTS.md` I-2). Every
   ## path that drops or finishes an `OutgoingBuffer` calls this; the descriptor
@@ -239,9 +244,7 @@ proc closeOutgoingFile*(outgoingBuffer: ptr OutgoingBuffer) {.raises: [].} =
     outgoingBuffer.hasFile = false
     outgoingBuffer.fileFd = -1
     outgoingBuffer.fileRemaining = 0
-    when defined(posix) and not defined(nimdoc):
-      if fd >= 0:
-        closeFd(fd)
+    closeRawFd(fd)
 
 when defined(linux) and not defined(nimdoc):
   proc sendfile(
@@ -362,6 +365,23 @@ proc dispatchEncoded*(
   else:
     reactor.enqueueResponse(move encodedResponse)
 
+proc finalizeConnectionAndDate(
+  request: Request,
+  headers: var HttpHeaders,
+  statusCode: int,
+  respClose, hasDate: bool
+): bool {.inline, raises: [], gcsafe.} =
+  ## Sets Connection and Date headers and returns true when the connection must close.
+  result = respClose or request.impl.reqClose or
+    (not request.impl.reqKeepAlive and request.httpVersion == Http10)
+  if result:
+    headers["Connection"] = "close"
+  elif request.httpVersion == Http10:
+    headers["Connection"] = "keep-alive"
+  # RFC 9110 6.6.1: origin servers send Date on 2xx..4xx; caller Date wins.
+  if not hasDate and statusCode >= 200 and statusCode < 500:
+    headers["Date"] = httpDate()
+
 proc respondFileFd*(
   request: Request,
   statusCode: int,
@@ -375,14 +395,10 @@ proc respondFileFd*(
   ## be answered, and by the reactor once the body is sent, dropped, or the
   ## transfer deadline expires.
   if not request.isRequestLive():
-    when defined(posix) and not defined(nimdoc):
-      if fileFd >= 0:
-        closeFd(fileFd)
+    closeRawFd(fileFd)
     return
   if request.impl.responseState != rsFresh:
-    when defined(posix) and not defined(nimdoc):
-      if fileFd >= 0:
-        closeFd(fileFd)
+    closeRawFd(fileFd)
     request.impl.server.log(
       ErrorLevel,
       "Ignoring respondFile() on a request that has already been answered"
@@ -392,22 +408,15 @@ proc respondFileFd*(
   if request.responseHeaders.len > 0:
     mergeResponseHeaders(headers, request.responseHeaders)
 
-  var closeConnection = request.httpVersion == Http10
-  if request.impl.reqClose:
-    closeConnection = true
-  elif request.impl.reqKeepAlive:
-    closeConnection = false
-  if not closeConnection:
-    for (k, v) in headers:
-      if cmpIgnoreCase(k, "Connection") == 0 and valueContainsToken(v, "close"):
-        closeConnection = true
-        break
-  if closeConnection:
-    headers["Connection"] = "close"
-  elif request.httpVersion == Http10:
-    headers["Connection"] = "keep-alive"
-  if headers["Date"].len == 0 and statusCode >= 200 and statusCode < 500:
-    headers["Date"] = httpDate()
+  var respClose, hasDate: bool
+  for (k, v) in headers:
+    if cmpIgnoreCase(k, "Connection") == 0:
+      if not respClose and valueContainsToken(v, "close"):
+        respClose = true
+    elif cmpIgnoreCase(k, "Date") == 0:
+      hasDate = true
+  let closeConnection =
+    finalizeConnectionAndDate(request, headers, statusCode, respClose, hasDate)
 
   var encodedResponse = OutgoingBuffer()
   encodedResponse.clientSocket = request.impl.clientSocket
@@ -477,16 +486,6 @@ proc respond*(
   encodedResponse.requestGeneration = request.impl.requestGeneration
   if isInformationalNonUpgrade:
     encodedResponse.isStreamContinuation = true
-    encodedResponse.closeConnection = false
-  elif statusCode == 101:
-    encodedResponse.closeConnection = false
-  else:
-    encodedResponse.closeConnection =
-      request.httpVersion == Http10 # Default behavior
-    if request.impl.reqClose:
-      encodedResponse.closeConnection = true
-    elif request.impl.reqKeepAlive:
-      encodedResponse.closeConnection = false
 
   # Single pass over caller-supplied response headers instead of repeated scans.
   var
@@ -515,18 +514,8 @@ proc respond*(
         isWsUpgrade = true
 
   if not isInformational:
-    if not encodedResponse.closeConnection and respClose:
-      encodedResponse.closeConnection = true
-    if encodedResponse.closeConnection:
-      headers["Connection"] = "close"
-    elif request.httpVersion == Http10:
-      headers["Connection"] = "keep-alive"
-
-  # RFC 9110 6.6.1: an origin server with a clock sends Date on 2xx, 3xx and
-  # 4xx responses. 1xx and 5xx are the two exceptions, and a Date the caller
-  # set always wins.
-  if not hasDate and statusCode >= 200 and statusCode < 500:
-    headers["Date"] = httpDate()
+    encodedResponse.closeConnection =
+      finalizeConnectionAndDate(request, headers, statusCode, respClose, hasDate)
 
   # Compress only when eligible and caller did not pin Content-Length/Encoding/strong ETag.
   let compressionThreshold = if request.impl.server != nil: request.impl.server.config.compressionThreshold else: responseCompressionThreshold
@@ -596,12 +585,6 @@ proc startStream*(
     )
     return initResponseStream(ResponseStreamInternalObj(closed: true))
 
-  var closeConnection = request.httpVersion == Http10
-  if request.impl.reqClose:
-    closeConnection = true
-  elif request.impl.reqKeepAlive:
-    closeConnection = false
-
   # Strip caller Content-Length / Transfer-Encoding to keep chunked framing
   # RFC 9112 compliant while scanning Connection and Date in one pass.
   if request.responseHeaders.len > 0:
@@ -621,16 +604,8 @@ proc startStream*(
       hasDate = true
     cleanedHeaders.add((k, v))
 
-  if not closeConnection and respClose:
-    closeConnection = true
-
-  if closeConnection:
-    cleanedHeaders["Connection"] = "close"
-  elif request.httpVersion == Http10:
-    cleanedHeaders["Connection"] = "keep-alive"
-
-  if not hasDate and statusCode >= 200 and statusCode < 500:
-    cleanedHeaders["Date"] = httpDate()
+  let closeConnection =
+    finalizeConnectionAndDate(request, cleanedHeaders, statusCode, respClose, hasDate)
 
   cleanedHeaders["Transfer-Encoding"] = "chunked"
 
@@ -866,39 +841,36 @@ proc trySendHead*(
       when declared(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0'i32
     else:
       0'i32
-  let bytesSent =
-    if outgoingBuffer.bytesSent < outgoingBuffer.buffer1.len:
-      when defined(posix) and not defined(nimdoc):
-        if outgoingBuffer.buffer2.len > 0:
-          var iov: array[2, IOVec]
-          iov[0].iov_base = outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr
-          iov[0].iov_len =
-            (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).csize_t
-          iov[1].iov_base = outgoingBuffer.buffer2[0].addr
-          iov[1].iov_len = outgoingBuffer.buffer2.len.csize_t
-          var msg: Tmsghdr
-          msg.msg_iov = iov[0].addr
-          msg.msg_iovlen = 2
-          sendmsg(clientSocket, msg.addr, sendFlags)
-        else:
-          clientSocket.send(
-            outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
-            syscallLen(outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent),
-            sendFlags
-          ).int
-      else:
-        clientSocket.send(
-          outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
-          syscallLen(outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent),
-          sendFlags
-        ).int
-    else:
-      let buffer2Pos = outgoingBuffer.bytesSent - outgoingBuffer.buffer1.len
-      clientSocket.send(
-        outgoingBuffer.buffer2[buffer2Pos].addr,
-        syscallLen(outgoingBuffer.buffer2.len - buffer2Pos),
+  var
+    bytesSent: int
+    usedScatter = false
+  if outgoingBuffer.bytesSent < outgoingBuffer.buffer1.len:
+    when defined(posix) and not defined(nimdoc):
+      if outgoingBuffer.buffer2.len > 0:
+        var iov: array[2, IOVec]
+        iov[0].iov_base = outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr
+        iov[0].iov_len =
+          (outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent).csize_t
+        iov[1].iov_base = outgoingBuffer.buffer2[0].addr
+        iov[1].iov_len = outgoingBuffer.buffer2.len.csize_t
+        var msg: Tmsghdr
+        msg.msg_iov = iov[0].addr
+        msg.msg_iovlen = 2
+        bytesSent = sendmsg(clientSocket, msg.addr, sendFlags)
+        usedScatter = true
+    if not usedScatter:
+      bytesSent = clientSocket.send(
+        outgoingBuffer.buffer1[outgoingBuffer.bytesSent].addr,
+        syscallLen(outgoingBuffer.buffer1.len - outgoingBuffer.bytesSent),
         sendFlags
       ).int
+  else:
+    let buffer2Pos = outgoingBuffer.bytesSent - outgoingBuffer.buffer1.len
+    bytesSent = clientSocket.send(
+      outgoingBuffer.buffer2[buffer2Pos].addr,
+      syscallLen(outgoingBuffer.buffer2.len - buffer2Pos),
+      sendFlags
+    ).int
   if bytesSent > 0:
     outgoingBuffer.bytesSent += bytesSent
     if reactor != nil and reactor.server != nil:
