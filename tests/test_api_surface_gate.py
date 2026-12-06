@@ -208,6 +208,43 @@ class ApiSurfaceGateTest(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertEqual(len(rel), 1)
 
+    def test_numeric_type_suffix_does_not_swallow_following_proc(self) -> None:
+        src = (
+            "proc foo*(x: int64 = 0'i64): int = 1\n"
+            "proc bar*(y: int): int = 2\n"
+            "# proc commentedOut*(z: int) = 3\n"
+        )
+        surface = gate.parse_module(src)
+        self.assertEqual(surface.routines["foo"], {"proc foo*(x: int64 = 0'i64): int"})
+        self.assertEqual(surface.routines["bar"], {"proc bar*(y: int): int"})
+        self.assertNotIn("commentedOut", surface.routines)
+        self.assertEqual(surface.unknown, [])
+
+    def test_header_comments_and_char_literals_in_routine_header(self) -> None:
+        src = (
+            "proc foo*(\n"
+            "  x: int # item 1) foo\n"
+            "): int = 1\n"
+            "proc bar*(\n"
+            "  a: int64 = 0'i64, # default zero )\n"
+            "  #[ block ) comment ]#\n"
+            "  b: uint8 = 0xff'u8,\n"
+            "  c: char = ')',\n"
+            "  d: char = '\\''\n"
+            "): # returns int\n"
+            "  int = 2\n"
+        )
+        surface = gate.parse_module(src)
+        self.assertEqual(surface.routines["foo"], {"proc foo*( x: int ): int"})
+        self.assertEqual(
+            surface.routines["bar"],
+            {
+                "proc bar*( a: int64 = 0'i64, b: uint8 = 0xff'u8, "
+                "c: char = ')', d: char = '\\'' ): int"
+            },
+        )
+        self.assertEqual(surface.unknown, [])
+
     def test_exact_waivers_scoped_to_baseline_ref(self) -> None:
         waivers = {"0.12.0": {"allow": ["m.nim: removed Obj.a"]}}
         rem, waived = gate.apply_waivers(["m.nim: removed Obj.a"], "0.12.0", waivers)

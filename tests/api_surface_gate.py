@@ -87,33 +87,117 @@ EXPORT_LINE = re.compile(r"^\s*export\s+(.+)$")
 CONTINUATION_CHARS = "(,:{[="
 
 
+def _is_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _skip_string(text: str, i: int) -> int:
+    """Return the index after the closing quote for the string at text[i]."""
+    n = len(text)
+    if text.startswith('"""', i):
+        j = i + 3
+        while j < n:
+            if text.startswith('"""', j):
+                while j < n and text[j] == '"':
+                    j += 1
+                return j
+            j += 1
+        return n
+    if i > 0 and text[i - 1] in ("r", "R") and (i == 1 or not _is_ident_char(text[i - 2])):
+        j = i + 1
+        while j < n:
+            if text[j] == '"':
+                if j + 1 < n and text[j + 1] == '"':
+                    j += 2
+                    continue
+                return j + 1
+            j += 1
+        return n
+    j = i + 1
+    while j < n:
+        if text[j] == "\\" and j + 1 < n:
+            j += 2
+            continue
+        if text[j] == '"':
+            return j + 1
+        j += 1
+    return n
+
+
+def _try_skip_char(text: str, i: int) -> int | None:
+    """Return the index after a Nim char literal at text[i], or None."""
+    if i > 0 and _is_ident_char(text[i - 1]):
+        # Numeric type suffix such as 0'i64 or 0xff'u8, not a char literal.
+        return None
+    n = len(text)
+    if i + 2 >= n:
+        return None
+    if text[i + 1] == "\\":
+        j = i + 3
+        while j < n and text[j] != "'":
+            if text[j] in ("\r", "\n"):
+                return None
+            j += 1
+        return j + 1 if j < n else None
+    if text[i + 1] not in ("'", "\r", "\n") and text[i + 2] == "'":
+        return i + 3
+    return None
+
+
+def _skip_block_comment(text: str, i: int) -> int | None:
+    """Return the index after a Nim block comment at text[i], or None."""
+    if text.startswith("##[", i):
+        j = i + 3
+    elif text.startswith("#[", i):
+        j = i + 2
+    else:
+        return None
+    n = len(text)
+    depth = 1
+    while j < n and depth > 0:
+        if text.startswith("##[", j):
+            depth += 1
+            j += 3
+        elif text.startswith("#[", j):
+            depth += 1
+            j += 2
+        elif text.startswith("]##", j):
+            depth -= 1
+            j += 3
+        elif text.startswith("]#", j):
+            depth -= 1
+            j += 2
+        else:
+            j += 1
+    return j
+
+
 def strip_comments(text: str) -> str:
-    """Remove `#` comments outside string and char literals."""
+    """Remove `#` and `#[ ... ]#` comments outside string and char literals."""
     out: list[str] = []
-    in_string = in_char = False
     i = 0
-    while i < len(text):
+    n = len(text)
+    while i < n:
         ch = text[i]
-        if in_string:
-            if ch == "\\":
-                out.append(text[i:i + 2])
-                i += 2
+        if ch == '"':
+            end = _skip_string(text, i)
+            out.append(text[i:end])
+            i = end
+            continue
+        if ch == "'":
+            end = _try_skip_char(text, i)
+            if end is not None:
+                out.append(text[i:end])
+                i = end
                 continue
-            if ch == '"':
-                in_string = False
-        elif in_char:
-            if ch == "\\":
-                out.append(text[i:i + 2])
-                i += 2
+        if ch == "#":
+            end = _skip_block_comment(text, i)
+            if end is not None:
+                newlines = text[i:end].count("\n")
+                out.append("\n" * newlines if newlines else " ")
+                i = end
                 continue
-            if ch == "'":
-                in_char = False
-        elif ch == '"':
-            in_string = True
-        elif ch == "'":
-            in_char = True
-        elif ch == "#":
-            while i < len(text) and text[i] != "\n":
+            while i < n and text[i] != "\n":
                 i += 1
             continue
         out.append(ch)
@@ -169,26 +253,35 @@ def scan_routine_header(text: str, start: int) -> str:
     """Consume a routine header up to the body `=` or end of statement."""
     depth = 0
     i = start
-    while i < len(text):
+    n = len(text)
+    while i < n:
         ch = text[i]
-        if ch in "([{":
+        if ch == '"':
+            i = _skip_string(text, i)
+            continue
+        if ch == "'":
+            end = _try_skip_char(text, i)
+            if end is not None:
+                i = end
+                continue
+        elif ch == "#":
+            end = _skip_block_comment(text, i)
+            if end is not None:
+                i = end
+                continue
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        elif ch in "([{":
             depth += 1
         elif ch in ")]}":
             depth -= 1
-        elif ch == '"':
-            i += 1
-            while i < len(text) and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-        elif ch == "'":
-            i += 1
-            while i < len(text) and text[i] != "'":
-                i += 2 if text[i] == "\\" else 1
         elif depth == 0 and ch == "=" and text[i + 1:i + 2] != "=":
             prev = text[i - 1:i]
             if prev not in "<>!=":
                 break
         elif depth == 0 and ch == "\n":
-            rest = text[start:i].rstrip()
+            rest = strip_comments(text[start:i]).rstrip()
             nxt = text[i + 1:].lstrip(" \t")
             if not rest.endswith(tuple(CONTINUATION_CHARS)) and not nxt.startswith((".", "{")):
                 break
