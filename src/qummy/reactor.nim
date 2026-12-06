@@ -6,12 +6,7 @@ import common, http_conn, ip_limits, listener, response_io, server_types,
   std/[atomics, deques, locks, monotimes, nativesockets, os, selectors, sets,
   tables]
 
-when defined(linux):
-  when defined(nimdoc):
-    from std/posix import EAGAIN, EWOULDBLOCK, EINTR, EMFILE, ENFILE, ENOMEM, ENOBUFS
-  else:
-    from std/posix import EAGAIN, EWOULDBLOCK, EINTR, EMFILE, ENFILE, ENOMEM, ENOBUFS
-elif defined(windows):
+when defined(windows):
   from std/winlean import WSAEWOULDBLOCK
 elif defined(posix):
   from std/posix import EAGAIN, EWOULDBLOCK, EINTR, EMFILE, ENFILE, ENOMEM, ENOBUFS
