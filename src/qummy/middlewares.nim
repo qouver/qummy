@@ -45,13 +45,7 @@ type
 proc defaultAccessLogConfig*(): AccessLogConfig {.raises: [], gcsafe.} =
   ## Returns the default access log config: text lines at `InfoLevel`, query
   ## strings and User-Agent off, no paths skipped.
-  AccessLogConfig(
-    format: alfText,
-    level: InfoLevel,
-    skipPaths: @[],
-    includeQuery: false,
-    includeUserAgent: false
-  )
+  AccessLogConfig()
 
 proc defaultCorsConfig*(): CorsConfig {.raises: [], gcsafe.} =
   ## Returns a CORS config with no allowed origin, so nothing is sent until a

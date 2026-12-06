@@ -34,7 +34,9 @@ proc defaultStaticDirConfig*(): StaticDirConfig {.raises: [], gcsafe.} =
     allowDotfiles: false,
     cacheControl: "public, max-age=3600",
     enableEtag: true,
-    enableRange: true
+    enableRange: true,
+    precompressedGzip: false,
+    precompressedBrotli: false
   )
 
 proc mimeTypeForExt*(ext: string): string {.raises: [], gcsafe.} =
