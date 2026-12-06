@@ -154,6 +154,21 @@ proc countDroppedEventBytes*(
       " bytes dropped so far)"
     )
 
+proc recordWebSocketDrop(
+  server: Server,
+  droppedBytes: int,
+  reason: string
+) {.raises: [].} =
+  let count = server.impl.websocketsDropped.fetchAdd(1, moRelaxed) + 1
+  let now = getMonoTime().ticks
+  if shouldLogRateLimited(server.impl.lastDroppedLogAt, now):
+    server.log(
+      DebugLevel,
+      "Dropped WebSocket events, ", reason, " (", $count,
+      " dropped so far)"
+    )
+  server.countDroppedEventBytes(droppedBytes, reason)
+
 proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.} =
   ## Runs the HTTP request handler with Qummy's standard error-to-status mapping
   ## (426 / 400 / 500) and unresponded-handler guard. Shared by worker threads
@@ -556,18 +571,7 @@ proc postWebSocketUpdate*(
         server.dropQueuedEvents(websocket)
 
     if not retained:
-      let count = server.impl.websocketsDropped.fetchAdd(1, moRelaxed) + 1
-      let now = getMonoTime().ticks
-      if shouldLogRateLimited(server.impl.lastDroppedLogAt, now):
-        server.log(
-          DebugLevel,
-          "Dropped WebSocket events, too many awaiting dispatch (", $count,
-          " dropped so far)"
-        )
-      server.countDroppedEventBytes(
-        droppedBytes,
-        "too many awaiting dispatch"
-      )
+      server.recordWebSocketDrop(droppedBytes, "too many awaiting dispatch")
 
     var firstClose: bool
     let reactor = server.owningReactor(websocket.impl.reactorIdx)
@@ -600,15 +604,7 @@ proc forgetAwaitingDispatch*(server: Server, websocket: WebSocket) {.raises: [].
     droppedBytes = server.impl.queuedEventBytes.getOrDefault(websocket)
     server.dropQueuedEvents(websocket)
   if dropped:
-    server.countDroppedEventBytes(droppedBytes, "awaiting dispatch retry deadline")
-    let count = server.impl.websocketsDropped.fetchAdd(1, moRelaxed) + 1
-    let now = getMonoTime().ticks
-    if shouldLogRateLimited(server.impl.lastDroppedLogAt, now):
-      server.log(
-        DebugLevel,
-        "Dropped WebSocket events, too many awaiting dispatch (", $count,
-        " dropped so far)"
-      )
+    server.recordWebSocketDrop(droppedBytes, "awaiting dispatch retry deadline")
 
 
 proc acquireRequest*(reactor: Reactor): Request {.inline, raises: [], gcsafe.} =
