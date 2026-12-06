@@ -117,17 +117,13 @@ proc sendEvent*(
   ## peer has disconnected, so a broadcaster can stop without a second write.
   if not stream.isOpen():
     return false
-  if event.len > 0 and (event.contains('\n') or event.contains('\r')):
-    # The standard replaces a malformed event name with "message"; doing it
-    # here keeps the frame parseable instead of injecting a second field.
-    return stream.sendEvent(data, "", id, retryMs)
   var frame = newStringOfCap(data.len + 32)
-  if id.len > 0 and not id.contains('\n') and not id.contains('\r') and
-      not id.contains('\0'):
+  if id.len > 0 and '\n' notin id and '\r' notin id and '\0' notin id:
     frame.add "id: "
     frame.add id
     frame.add '\n'
-  if event.len > 0:
+  if event.len > 0 and '\n' notin event and '\r' notin event:
+    # Omit malformed event names so EventSource defaults to "message".
     frame.add "event: "
     frame.add event
     frame.add '\n'
