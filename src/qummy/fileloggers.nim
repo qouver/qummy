@@ -37,21 +37,21 @@ type
   FileLogger* = ptr FileLoggerObj
     ## FileLogger is a thread-safe log writer that appends lines to a file.
 
-proc reportWriteErrorMsg(e: ref Exception) {.raises: [], gcsafe.} =
+proc reportStderr(msg: string) {.raises: [], gcsafe.} =
   try:
-    stderr.writeLine(
-      "Qummy: FileLogger write failed (" & $e.name & ": " & e.msg &
-      "); further write errors are not reported"
-    )
+    stderr.writeLine(msg)
   except Exception:
-    discard # stderr itself is gone; there is nowhere left to report to
+    discard # stderr is unavailable
 
 proc reportWriteError(
   logger: FileLogger,
   e: ref Exception
 ) {.raises: [], gcsafe.} =
   if not logger.writeErrorReported.exchange(true):
-    reportWriteErrorMsg(e)
+    reportStderr(
+      "Qummy: FileLogger write failed (" & $e.name & ": " & e.msg &
+      "); further write errors are not reported"
+    )
 
 proc formatLine(logger: FileLogger, level: LogLevel, message: string): string =
   ## The bytes a queued line becomes. Text mode appends a newline; JSON mode
@@ -93,9 +93,7 @@ proc log*(
     message.add(arg)
   var line = logger.formatLine(level, message)
   if level == ErrorLevel:
-    var
-      writeErr: ref Exception = nil
-      reportErr = false
+    var writeErr: ref Exception = nil
     withLock logger.writeLock:
       if logger.file == nil:
         return
@@ -104,9 +102,8 @@ proc log*(
         flushFile(logger.file)
       except Exception as e:
         writeErr = e
-        reportErr = not logger.writeErrorReported.exchange(true)
-    if reportErr and writeErr != nil:
-      reportWriteErrorMsg(writeErr)
+    if writeErr != nil:
+      logger.reportWriteError(writeErr)
   else:
     var
       warnDrop = false
@@ -124,14 +121,11 @@ proc log*(
         if queueWasEmpty:
           signal(logger.cond)
     if warnDrop:
-      try:
-        stderr.writeLine(
-          "Qummy: FileLogger queue reached maxQueuedLines (" &
-          $maxLines &
-          "), dropping log lines; further drops are not reported"
-        )
-      except Exception:
-        discard # stderr itself is gone; there is nowhere left to report to
+      reportStderr(
+        "Qummy: FileLogger queue reached maxQueuedLines (" &
+        $maxLines &
+        "), dropping log lines; further drops are not reported"
+      )
 
 proc debug*(
   logger: FileLogger,
