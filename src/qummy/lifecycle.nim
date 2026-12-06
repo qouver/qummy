@@ -112,11 +112,9 @@ proc runReactors*(
     discard posix.signal(SIGPIPE, SIG_IGN) # Ignore SIGPIPE on closed peer sockets
   server.impl.serving.store(true, moRelease)
 
-  var loopFailed = false
   try:
     server.impl.reactors[0].loopForever()
   except Exception as e:
-    loopFailed = true
     server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
     server.impl.reactorFailed.store(true, moRelease)
     for i in 1 ..< server.config.ioThreads:
@@ -136,12 +134,11 @@ proc runReactors*(
     server.destroy(false)
     raise currentExceptionAsQummyError()
 
-  if not loopFailed:
-    for i in 0 ..< server.impl.reactorThreadsStarted:
-      joinThread(server.impl.reactorThreads[i])
-    server.waitCloseSignaling()
-    stopShutdownSignalWatch(signalWatch)
-    if server.impl.reactorFailed.load(moAcquire):
-      server.destroy(false)
-      raise newException(QummyError, "Reactor loop failed")
-    server.destroy(true)
+  for i in 0 ..< server.impl.reactorThreadsStarted:
+    joinThread(server.impl.reactorThreads[i])
+  server.waitCloseSignaling()
+  stopShutdownSignalWatch(signalWatch)
+  if server.impl.reactorFailed.load(moAcquire):
+    server.destroy(false)
+    raise newException(QummyError, "Reactor loop failed")
+  server.destroy(true)
