@@ -36,6 +36,10 @@ tests=(
   test_inline_handler
   test_websocket_upgrade_race
   test_close_drain
+  # The 0.13.0 Stage 0 stream/request guard surface: request generation
+  # lifetime guard and inline stream backpressure under maxQueuedBytes.
+  test_request_lifetime
+  test_inline_stream_backpressure
 )
 
 for t in "${tests[@]}"; do

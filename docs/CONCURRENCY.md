@@ -15,7 +15,7 @@ Only one nested lock acquisition is permitted across the library:
 reactor.responseQueueLock -> reactor.sendQueueLock
 ```
 
-That single nesting lives in `enqueueStreamBuffer` (`src/qummy/server_types.nim`).
+That single nesting lives in `dispatchStream` (`src/qummy/stream_registry.nim`).
 All other locks are leaf locks and must never acquire another lock while held:
 
 - `reactor.sendQueueLock`
@@ -30,7 +30,7 @@ Work stealing never holds two lane locks: a worker releases its own `lane.lock`
 before probing foreign lanes with `tryAcquire(victim.lock)`.
 
 `python3 tests/lock_order_lint.py` enforces the `responseQueueLock -> sendQueueLock`
-order and tracks acquisition site counts.
+order and tracks acquisition site counts (6 `responseQueueLock`, 10 `sendQueueLock`).
 
 ## Invariants (I1 to I15)
 
@@ -48,7 +48,7 @@ while the owning reactor is entering or blocked in `selectInto`, the reactor
 either observes the non-empty flag before sleeping or receives the wakeup event.
 
 - Producer (`enqueueResponse`, `markSendQueued`, `enqueueIncoming`,
-  `enqueueStreamBuffer`): under the queue lock, appends the item, stores
+  `dispatchStream`): under the queue lock, appends the item, stores
   `*QueueNonEmpty = true` with `moSequentiallyConsistent`, loads `ioInSelect`
   with `moSequentiallyConsistent`, and triggers the queue's `SelectEvent` if
   `ioInSelect` is true and `*EventArmed` was false.
@@ -126,22 +126,30 @@ In inline mode (`executeInlineRequest`), allocation, handler execution,
 `=destroy`, and return to `ioRequestPool` happen on the same reactor thread.
 `inlineDataEntry` and `inlineNeedsClose` point into reactor state only while
 `executeHttpRequest` is active and are cleared before `releaseRequest`.
+Each materialized `Request` carries a per-reactor `requestGeneration` stamped
+by `stampRequest` (`src/qummy/stream_registry.nim`); `beginInlineRequest` and
+`endInlineRequest` mirror it in `reactor.activeInlineRequestGen`, and
+`invalidateRequest` zeroes it before pool return so `isRequestLive` rejects
+retained copies past handler return.
 
 ### I8. Response and send identity
-Every `OutgoingBuffer` carries `(clientSocket, clientId)`. Before writing, the
-reactor checks that `clientSocket` is still in `selector` and
-`clientId == dataEntry.clientId` (`loopForever` in `src/qummy/reactor.nim`).
-Mismatched buffers from descriptor reuse are dropped, releasing any
-`countedBytes` and closing any attached file descriptor.
+Every `OutgoingBuffer` carries `(clientSocket, clientId, requestGeneration)`.
+Before writing, the reactor checks that `clientSocket` is still in `selector`,
+`clientId == dataEntry.clientId` (`loopForever` in `src/qummy/reactor.nim`),
+and any non-zero `requestGeneration` matches `dataEntry.activeRequestGen`
+(`deliverResponse`). Mismatched buffers from descriptor reuse or stale retained
+requests are dropped, releasing any `countedBytes` and closing any attached
+file descriptor.
 
 ### I9. Stream liveness and byte accounting
-Active HTTP streams are keyed by `(clientSocket, clientId) -> serial` in
-`reactor.activeStreamSerials` under `responseQueueLock`
-(`src/qummy/server_types.nim`). A `ResponseStream` handle is live only when its
-`serial` matches the stored entry. In `enqueueStreamBuffer`, the serial check
-runs before accounting chunk bytes against `maxQueuedBytes` under
-`sendQueueLock`, so a finish or teardown race cannot charge bytes to a later
-stream on the same keep-alive connection.
+Active HTTP streams are keyed by `(clientSocket, clientId) -> serial` (and
+generation in `activeStreamGens`) in `reactor.activeStreamSerials` under
+`responseQueueLock` (`src/qummy/stream_registry.nim`). A `ResponseStream`
+handle is live only when its `serial` matches the stored entry. In
+`dispatchStream`, the serial check runs before accounting chunk bytes against
+`maxQueuedBytes` under `sendQueueLock` for both dispatched and inline paths, so
+a finish or teardown race cannot charge bytes to a later stream on the same
+keep-alive connection.
 
 ### I10. Global lock order
 See [Lock hierarchy](#lock-hierarchy): `responseQueueLock -> sendQueueLock` is
@@ -194,8 +202,8 @@ in `src/qummy/workers.nim`).
   - I4: `test_max_queued_tasks`
   - I5: `test_lane_stealing`
   - I6: `test_worker_lanes`, `test_close_drain`
-  - I7, I14: `test_http`, `test_inline_handler`, `test_stream_lifetime`
-  - I9: `test_stream_lifetime`
+  - I7, I8, I14: `test_http`, `test_inline_handler`, `test_stream_lifetime`, `test_request_lifetime`
+  - I9: `test_stream_lifetime`, `test_inline_stream_backpressure`
   - I12, I15: `test_websocket_never_reads`, `test_websocket_upgrade_race`
   - I13: `test_max_connections`, `test_per_peer_limit`, `test_metrics`
 - `python3 tests/lock_order_lint.py` checks I10 statically across `src/`.
