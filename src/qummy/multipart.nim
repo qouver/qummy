@@ -1,4 +1,5 @@
-import ../qummy, std/strutils, std/options, std/os, std/sysrand
+import ./common, ./server_types, std/[options, os, strutils, sysrand],
+  webby/httpheaders
 
 when defined(posix):
   from std/posix import open, close, O_WRONLY, O_CREAT, O_EXCL, Mode, errno, EEXIST
