@@ -2,8 +2,8 @@
 ## RFC 9457 problem-detail helpers. SSE framing follows the HTML EventSource
 ## algorithm (one `data:` line per payload line).
 
-import ./common, ./log_escape, ./server_types, ./stream_registry, ./response_io,
-  std/strutils, webby/[httpheaders, queryparams]
+import ./common, ./http_parse, ./log_escape, ./server_types, ./stream_registry,
+  ./response_io, webby/[httpheaders, queryparams]
 
 proc respondText*(
   request: Request,
@@ -54,11 +54,10 @@ proc redirect*(
   ## to build an absolute `location` itself; this does not rewrite the scheme
   ## or host from `X-Forwarded-Proto`/`X-Forwarded-Host`.
   if not validLocation(location):
-    if request.impl.server != nil:
-      request.impl.server.log(
-        ErrorLevel,
-        "Refusing redirect with invalid Location header value"
-      )
+    request.impl.server.log(
+      ErrorLevel,
+      "Refusing redirect with invalid Location header value"
+    )
     request.respond(500)
     return
   headers["Location"] = location
@@ -87,7 +86,8 @@ proc addPrefixedLines(
     let atEnd = i == text.len
     if atEnd or text[i] == '\n' or text[i] == '\r':
       frame.add prefix
-      frame.add text[lineStart ..< i]
+      for j in lineStart ..< i:
+        frame.add text[j]
       frame.add '\n'
       if not atEnd and text[i] == '\r' and i + 1 < text.len and
         text[i + 1] == '\n':
@@ -208,8 +208,7 @@ proc tryParamInt*(
   ## Parses the named path parameter as a strict base-10 int64. Returns false
   ## (leaving `value` untouched) when the parameter is missing, empty, has
   ## trailing garbage, or overflows.
-  let raw = request.pathParams.getOrDefault(name, "")
-  raw.len > 0 and tryParseInt64Strict(raw, value)
+  tryParseInt64Strict(request.pathParams.getOrDefault(name, ""), value)
 
 proc paramInt*(
   request: Request,
@@ -229,8 +228,7 @@ proc tryQueryInt*(
   ## Parses the query parameter as a strict base-10 int64. Returns false
   ## (leaving `value` untouched) when the parameter is missing, empty, has
   ## trailing garbage, or overflows.
-  let raw = request.queryParams.getOrDefault(name, "")
-  raw.len > 0 and tryParseInt64Strict(raw, value)
+  tryParseInt64Strict(request.queryParams.getOrDefault(name, ""), value)
 
 proc queryInt*(
   request: Request,
@@ -254,7 +252,7 @@ proc bearerToken*(request: Request): string {.raises: [], gcsafe.} =
     inc i
   if header.len - i <= scheme.len:
     return ""
-  if cmpIgnoreCase(header[i ..< i + scheme.len], scheme) != 0:
+  if not eqIgnoreCaseSlice(header, i, scheme.len, scheme):
     return ""
   i += scheme.len
   if header[i] notin {' ', '\t'}:
@@ -264,15 +262,14 @@ proc bearerToken*(request: Request): string {.raises: [], gcsafe.} =
   var j = header.len
   while j > i and header[j - 1] in {' ', '\t'}:
     dec j
-  let token = header[i ..< j]
-  if token.len == 0:
+  if j == i:
     return ""
-  for c in token:
-    if c notin {
+  for k in i ..< j:
+    if header[k] notin {
       'a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~', '+', '/', '='
     }:
       return ""
-  token
+  header[i ..< j]
 
 proc respondNoContent*(
   request: Request,
