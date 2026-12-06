@@ -221,7 +221,7 @@ def normalize(decl: str) -> str:
         return token[:1] + token[1:].lower() if token else token
 
     parts: list[str] = []
-    for piece in re.split(r'("[^"\n]*"|\'(?:\\.|[^\'])\')', decl):
+    for piece in re.split(r'("(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])\')', decl):
         if piece.startswith(('"', "'")):
             parts.append(piece)
         else:
@@ -548,6 +548,17 @@ def strip_defaults(sig: str) -> str:
     i = 0
     while i < len(sig):
         ch = sig[i]
+        if ch == '"':
+            end = _skip_string(sig, i)
+            out.append(sig[i:end])
+            i = end
+            continue
+        if ch == "'":
+            end = _try_skip_char(sig, i)
+            if end is not None:
+                out.append(sig[i:end])
+                i = end
+                continue
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
@@ -562,6 +573,14 @@ def strip_defaults(sig: str) -> str:
             i += 1
             while i < len(sig):
                 nxt = sig[i]
+                if nxt == '"':
+                    i = _skip_string(sig, i)
+                    continue
+                if nxt == "'":
+                    end = _try_skip_char(sig, i)
+                    if end is not None:
+                        i = end
+                        continue
                 if nxt in "([{":
                     inner += 1
                 elif nxt in ")]}":

@@ -245,6 +245,52 @@ class ApiSurfaceGateTest(unittest.TestCase):
         )
         self.assertEqual(surface.unknown, [])
 
+    def test_strip_defaults_skips_quoted_delimiters(self) -> None:
+        self.assertEqual(
+            gate.strip_defaults('proc foo*(sep: string = ", ", b: int = 1): int'),
+            "proc foo*(sep: string, b: int): int",
+        )
+        self.assertEqual(
+            gate.strip_defaults('proc foo*(msg: string = "a)b"): int'),
+            "proc foo*(msg: string): int",
+        )
+        self.assertEqual(
+            gate.strip_defaults(
+                'proc foo*(msg: string = "a\\"b, )c", x: int64 = 0\'i64): int'
+            ),
+            "proc foo*(msg: string, x: int64): int",
+        )
+        self.assertEqual(
+            gate.strip_defaults(
+                "proc foo*(a: char = ',', b: char = ')', c: char = '\\''): int"
+            ),
+            "proc foo*(a: char, b: char, c: char): int",
+        )
+        self.assertEqual(
+            gate.strip_defaults(
+                'proc foo*(x: int = 1) {.deprecated: "use bar(a, b) = 1".}'
+            ),
+            'proc foo*(x: int) {.deprecated: "use bar(a, b) = 1".}',
+        )
+
+    def test_diff_module_default_string_with_comma_and_paren(self) -> None:
+        old = gate.parse_module(
+            'proc join*(sep: string = ", ", msg: string = "a)b", b: int = 1): int = 0\n'
+        )
+        new_default = gate.parse_module(
+            'proc join*(sep: string = "; ", msg: string = "x)y", b: int = 2): int = 0\n'
+        )
+        failures, _, defaults, _ = gate.diff_module("m.nim", old, new_default)
+        self.assertEqual(failures, [])
+        self.assertEqual(len(defaults), 1)
+
+        new_retyped = gate.parse_module(
+            'proc join*(sep: string = ", ", msg: string = "a)b", b: string = "1"): int = 0\n'
+        )
+        failures, _, defaults, _ = gate.diff_module("m.nim", old, new_retyped)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(defaults, [])
+
     def test_exact_waivers_scoped_to_baseline_ref(self) -> None:
         waivers = {"0.12.0": {"allow": ["m.nim: removed Obj.a"]}}
         rem, waived = gate.apply_waivers(["m.nim: removed Obj.a"], "0.12.0", waivers)
