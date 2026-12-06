@@ -67,12 +67,12 @@ jobs:
         run: |
           set -euo pipefail
           ulimit -n 65536 2>/dev/null || ulimit -n 32768
-          python3 tests/soak.py --duration "$SOAK_DURATION"
+          python3 tests/soak.py --log-dir /tmp/soak-logs --duration "$SOAK_DURATION"
       - name: Keep the soak log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: soak-log-io${{ matrix.io }}
-          path: /tmp/qummy-soak-*/probe-*.log
+          path: /tmp/soak-logs/probe-*.log
           if-no-files-found: ignore
           retention-days: 7

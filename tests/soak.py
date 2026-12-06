@@ -64,6 +64,8 @@ Nothing here is a required check and it must not become one: it binds local
 ports, sleeps by design, and its thresholds are a regression net, not a gate.
 """
 import argparse
+import base64
+import errno
 import os
 import resource
 import select
@@ -207,11 +209,10 @@ def server_open_fds(pid):
 class Probe:
     """One server process from tests/soak_server.nim."""
 
-    def __init__(self, binary, workdir, env=None, fd_limit=None, workers=0,
+    def __init__(self, binary, log_dir, env=None, fd_limit=None, workers=0,
                  arm_close_ms=None, max_conn=None, max_queue=None,
                  no_timeouts=False):
         self.binary = binary
-        self.workdir = workdir
         self.env = dict(os.environ)
         for name in ("QSOAK_ARM_MS", "QSOAK_WORKERS", "QSOAK_MAX_CONN",
                      "QSOAK_MAX_QUEUE", "QSOAK_FILE"):
@@ -230,7 +231,7 @@ class Probe:
             self.env["QSOAK_NO_TIMEOUTS"] = "1"
         self.fd_limit = fd_limit
         self.port = free_port()
-        self.log_path = os.path.join(workdir, f"probe-{self.port}.log")
+        self.log_path = os.path.join(log_dir, f"probe-{self.port}.log")
         self.proc = None
 
     def __enter__(self):
@@ -293,7 +294,7 @@ def connect(port, timeout=5.0):
 
 
 def read_response(sock, timeout=30.0):
-    """Return (status_line, body_length) or ("", 0) on EOF."""
+    """Return (status_line, body_length, body) or (b"", 0, partial) on EOF/timeout."""
     sock.settimeout(timeout)
     buf = b""
     while b"\r\n\r\n" not in buf:
@@ -333,7 +334,6 @@ def is_open(sock):
 
 
 def ws_upgrade(port, path="/ws", timeout=5.0):
-    import base64
     key = base64.b64encode(os.urandom(16)).decode()
     sock = connect(port, timeout=timeout)
     try:
@@ -741,7 +741,9 @@ def _burst_connect(port, count, batch=400):
     socket has SO_LINGER 0: closed at the end of the phase it sends an RST
     instead of parking thousands of ports in TIME_WAIT for the next phase.
     """
-    socks, failed, pending, queue = [], 0, [], count
+    socks, failed, queue = [], 0, count
+    pending = {}
+    poller = select.poll()
     deadline = time.time() + 120
     while (queue > 0 or pending) and time.time() < deadline:
         while queue > 0 and len(pending) < batch and time.time() < deadline:
@@ -758,22 +760,23 @@ def _burst_connect(port, count, batch=400):
                 failed += 1
                 queue -= 1
                 continue
-            if err not in (0, 36, 115):  # EINPROGRESS on macOS and Linux
+            if err == 0:
+                socks.append(s)
+            elif err == errno.EINPROGRESS:
+                fd = s.fileno()
+                poller.register(fd, select.POLLOUT)
+                pending[fd] = s
+            else:
                 s.close()
                 failed += 1
-            else:
-                pending.append(s)
             queue -= 1
         if not pending:
             continue
-        poller = select.poll()
-        for s in pending:
-            poller.register(s, select.POLLOUT)
         for fd, _ in poller.poll(200):
-            s = next((x for x in pending if x.fileno() == fd), None)
+            s = pending.pop(fd, None)
             if s is None:
                 continue
-            pending.remove(s)
+            poller.unregister(fd)
             if s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0:
                 socks.append(s)
             else:
@@ -781,7 +784,7 @@ def _burst_connect(port, count, batch=400):
                 s.close()
     if queue > 0 or pending:
         failed += queue + len(pending)
-        for s in pending:
+        for s in pending.values():
             s.close()
     return socks, failed
 
@@ -899,9 +902,14 @@ def phase_ws_cap(probe, wait):
                     return
             else:
                 detail[index] = f"budget at {total}"
-            if WS_CLOSE_1013 in buf:
-                seen_close[index] = True
-                detail[index] = f"close at {total}"
+
+        def start_drains():
+            for index, sock in enumerate(clients):
+                thread = threading.Thread(
+                    target=drain, args=(sock, index), daemon=True
+                )
+                thread.start()
+                threads.append(thread)
 
         # One reading after the sleep missed the queue entirely: the bytes are
         # written out and the heap released within a second or two, so the
@@ -917,19 +925,9 @@ def phase_ws_cap(probe, wait):
             end = rss
             if not drained and time.time() - started >= WS_DRAIN_AT_S:
                 drained = True
-                for index, sock in enumerate(clients):
-                    thread = threading.Thread(
-                        target=drain, args=(sock, index), daemon=True
-                    )
-                    thread.start()
-                    threads.append(thread)
+                start_drains()
         if not drained:
-            for index, sock in enumerate(clients):
-                thread = threading.Thread(
-                    target=drain, args=(sock, index), daemon=True
-                )
-                thread.start()
-                threads.append(thread)
+            start_drains()
         for thread in threads:
             thread.join(timeout=WS_DRAIN_TIMEOUT_S + 5)
         peak_growth = peak - base_rss
@@ -971,7 +969,7 @@ def phase_close_drain(binary, workdir):
     got_200 = status.startswith(b"HTTP/1.1 200") and body_len == len(b"slow")
     within = exit_at is not None and exit_at <= CLOSE_EXIT_DEADLINE_S
     ok = got_200 and within
-    exit_note = f"exited at +{exit_at:.1f}s" if exit_at else "did not exit"
+    exit_note = f"exited at +{exit_at:.1f}s" if exit_at is not None else "did not exit"
     return record(
         "close-drain",
         ok,
@@ -1005,7 +1003,7 @@ def phase_half_close(probe):
 
 
 
-def _chaos_worker(port, stop, counters, idx):
+def _chaos_worker(port, stop, counters, lock, idx):
     """One of five shapes, cycled by thread index, until `stop` is set.
 
     The mix is the point: a fast body, a large in-memory body, a `sendfile`
@@ -1018,22 +1016,16 @@ def _chaos_worker(port, stop, counters, idx):
         shape = i % 5
         i += 1
         try:
-            if shape == 0:
+            if shape in (0, 1):
+                path = b"/fast" if shape == 0 else b"/big"
                 s = connect(port, timeout=5.0)
-                s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n"
+                s.sendall(b"GET " + path + b" HTTP/1.1\r\nHost: soak\r\n"
                           b"Connection: close\r\n\r\n")
                 while s.recv(65536):
                     pass
                 s.close()
-                counters["ok"] += 1
-            elif shape == 1:
-                s = connect(port, timeout=5.0)
-                s.sendall(b"GET /big HTTP/1.1\r\nHost: soak\r\n"
-                          b"Connection: close\r\n\r\n")
-                while s.recv(65536):
-                    pass
-                s.close()
-                counters["ok"] += 1
+                with lock:
+                    counters["ok"] += 1
             elif shape == 2:
                 # A `sendfile` response read 8KB and dropped: the server has to
                 # notice the closed socket and release the file, every time.
@@ -1045,30 +1037,35 @@ def _chaos_worker(port, stop, counters, idx):
                 except OSError:
                     pass
                 s.close()
-                counters["slowread"] += 1
+                with lock:
+                    counters["slowread"] += 1
             elif shape == 3:
                 s = connect(port, timeout=5.0)
                 s.sendall(b"GET /slow HTTP/1.1\r\nHost: soak\r\n"
                           b"Connection: close\r\n\r\n")
                 read_response(s, timeout=10.0)
                 s.close()
-                counters["ok"] += 1
+                with lock:
+                    counters["ok"] += 1
             else:
                 s = connect(port, timeout=5.0)
                 s.sendall(b"GET /fast HTTP/1.1\r\nHost: soak\r\n")
                 s.close()
-                counters["aborted"] += 1
+                with lock:
+                    counters["aborted"] += 1
         except OSError:
-            counters["error"] += 1
+            with lock:
+                counters["error"] += 1
         if i % 17 == 0:
             try:
                 sock = ws_upgrade(port)
                 sock.close()
             except (OSError, RuntimeError):
-                counters["error"] += 1
+                with lock:
+                    counters["error"] += 1
 
 
-def phase_chaos(args):
+def phase_chaos(binary, log_dir, chaos_file, args):
     """Mixed workload for `--duration` seconds under RSS, growth, and fd bounds.
 
     The growth bound is measured from a baseline taken after `CHAOS_WARMUP_S`,
@@ -1077,56 +1074,56 @@ def phase_chaos(args):
     server. The fd check is at the end and after a settle, because a descriptor
     is freed by the reactor, not by the client's close.
     """
-    def run():
-        with Probe(args.binary, args.workdir, env={"QSOAK_FILE": args.file}) as probe:
-            # Baseline before any load: the fd question is "did the server give
-            # every descriptor back", including regular files from `sendfile`,
-            # which only a quiet baseline of total open FDs can answer.
-            idle_fds = server_open_fds(probe.proc.pid)
-            stop = threading.Event()
-            counters = {"ok": 0, "aborted": 0, "slowread": 0, "error": 0}
-            threads = [threading.Thread(target=_chaos_worker,
-                                        args=(probe.port, stop, counters, i),
-                                        daemon=True)
-                       for i in range(CHAOS_THREADS)]
-            for t in threads:
-                t.start()
-            peak = 0
-            warm_done = time.time() + CHAOS_WARMUP_S
-            warm_baseline = None
-            deadline = time.time() + args.duration
-            while time.time() < deadline:
-                rss = server_rss_mb(probe.proc.pid)
-                peak = max(peak, rss)
-                if warm_baseline is None and time.time() >= warm_done:
-                    warm_baseline = rss
-                time.sleep(0.25)
-            stop.set()
-            for t in threads:
-                t.join(timeout=5.0)
-            time.sleep(2.0)
-            final_rss = server_rss_mb(probe.proc.pid)
-            final_fds = server_open_fds(probe.proc.pid)
-            peak = max(peak, final_rss)
-            if warm_baseline is None:
-                warm_baseline = final_rss
-            growth = peak - warm_baseline
-            fd_growth = final_fds - idle_fds
-            ok = (peak <= args.max_rss_mb and growth <= args.max_growth_mb
-                  and fd_growth <= CHAOS_FD_SLACK)
-            return record(
-                "chaos",
-                ok,
-                f"{args.duration:g}s mixed load: peak RSS {peak}MB "
-                f"(limit {args.max_rss_mb}MB), growth after warm-up {growth}MB "
-                f"(limit {args.max_growth_mb}MB), open fds +{fd_growth} "
-                f"(limit +{CHAOS_FD_SLACK}); "
-                f"{counters['ok']} ok, {counters['slowread']} sendfile "
-                f"dropped, {counters['aborted']} aborted, "
-                f"{counters['error']} errors",
-            )
-
-    return run
+    with Probe(binary, log_dir, env={"QSOAK_FILE": chaos_file}) as probe:
+        # Baseline before any load: the fd question is "did the server give
+        # every descriptor back", including regular files from `sendfile`,
+        # which only a quiet baseline of total open FDs can answer.
+        idle_fds = server_open_fds(probe.proc.pid)
+        stop = threading.Event()
+        counters = {"ok": 0, "aborted": 0, "slowread": 0, "error": 0}
+        lock = threading.Lock()
+        threads = [threading.Thread(target=_chaos_worker,
+                                    args=(probe.port, stop, counters, lock, i),
+                                    daemon=True)
+                   for i in range(CHAOS_THREADS)]
+        for t in threads:
+            t.start()
+        peak = 0
+        warm_done = time.time() + CHAOS_WARMUP_S
+        warm_baseline = None
+        deadline = time.time() + args.duration
+        while time.time() < deadline:
+            rss = server_rss_mb(probe.proc.pid)
+            peak = max(peak, rss)
+            if warm_baseline is None and time.time() >= warm_done:
+                warm_baseline = rss
+            time.sleep(0.25)
+        stop.set()
+        for t in threads:
+            t.join(timeout=5.0)
+        time.sleep(2.0)
+        final_rss = server_rss_mb(probe.proc.pid)
+        final_fds = server_open_fds(probe.proc.pid)
+        peak = max(peak, final_rss)
+        if warm_baseline is None:
+            warm_baseline = final_rss
+        growth = peak - warm_baseline
+        fd_growth = final_fds - idle_fds
+        with lock:
+            counts = dict(counters)
+        ok = (peak <= args.max_rss_mb and growth <= args.max_growth_mb
+              and fd_growth <= CHAOS_FD_SLACK)
+        return record(
+            "chaos",
+            ok,
+            f"{args.duration:g}s mixed load: peak RSS {peak}MB "
+            f"(limit {args.max_rss_mb}MB), growth after warm-up {growth}MB "
+            f"(limit {args.max_growth_mb}MB), open fds +{fd_growth} "
+            f"(limit +{CHAOS_FD_SLACK}); "
+            f"{counts['ok']} ok, {counts['slowread']} sendfile "
+            f"dropped, {counts['aborted']} aborted, "
+            f"{counts['error']} errors",
+        )
 
 # --- driver ---------------------------------------------------------------
 
@@ -1166,52 +1163,62 @@ def main():
     p.add_argument("--max-growth-mb", type=int, default=CHAOS_MAX_GROWTH_MB,
                    help=f"chaos RSS growth after warm-up in MB "
                         f"(default {CHAOS_MAX_GROWTH_MB})")
+    p.add_argument("--log-dir", default=None, metavar="DIR",
+                   help="directory to keep probe server logs (default: removed "
+                        "with temporary workdir on exit)")
     p.add_argument("--skip", action="append", default=[], metavar="PHASE",
                    help="skip a phase by name (repeatable); any skipped phase "
                         "still exits non-zero")
     args = p.parse_args()
 
+    results.clear()
     started = time.time()
     workdir = tempfile.mkdtemp(prefix="qummy-soak-")
-    binary = build_probe(workdir)
-    args.binary = binary
-    args.workdir = workdir
-    # The 4MB file the chaos phase's `sendfile` shape reads and drops. Written
-    # once: rewriting it per iteration would measure the disk, not the server.
-    args.file = os.path.join(workdir, "chaos.bin")
-    with open(args.file, "wb") as f:
-        f.write(os.urandom(1024) * (CHAOS_FILE_MB * 1024))
+    try:
+        if args.log_dir:
+            os.makedirs(args.log_dir, exist_ok=True)
+            log_dir = args.log_dir
+        else:
+            log_dir = workdir
+        binary = build_probe(workdir)
+        # The 4MB file the chaos phase's `sendfile` shape reads and drops. Written
+        # once: rewriting it per iteration would measure the disk, not the server.
+        chaos_file = os.path.join(workdir, "chaos.bin")
+        with open(chaos_file, "wb") as f:
+            f.write(os.urandom(1024) * (CHAOS_FILE_MB * 1024))
 
-    def in_probe(fn, **kwargs):
-        def run():
-            with Probe(binary, workdir, **kwargs) as probe:
-                return fn(probe)
-        return run
+        def in_probe(fn, **kwargs):
+            def run():
+                with Probe(binary, log_dir, **kwargs) as probe:
+                    return fn(probe)
+            return run
 
-    phases = [
-        ("churn", in_probe(phase_churn)),
-        ("idle-deadline",
-         in_probe(lambda probe: phase_idle_deadline(probe, args.idle_wait))),
-        ("accept-cap", lambda: phase_accept_cap(binary, workdir)),
-        ("queued-cap", lambda: phase_queued_cap(binary, workdir)),
-        ("sweep-scale", lambda: phase_sweep_scale(binary, workdir)),
-        ("sweep-burst", lambda: phase_sweep_burst(binary, workdir)),
-        ("ws-cap",
-         in_probe(lambda probe: phase_ws_cap(probe, args.ws_wait))),
-        ("close-drain", lambda: phase_close_drain(binary, workdir)),
-        ("half-close", in_probe(phase_half_close)),
-        ("chaos", phase_chaos(args)),
-    ]
-    for name, run in phases:
-        print(f"phase {name}", flush=True)
-        if name in args.skip:
-            record(name, False, "skipped by --skip", skipped=True)
-            continue
-        try:
-            run()
-        except Exception as e:  # a phase that blows up is not a pass
-            record(name, False, f"could not measure: {type(e).__name__}: {e}",
-                   skipped=True)
+        phases = [
+            ("churn", in_probe(phase_churn)),
+            ("idle-deadline",
+             in_probe(lambda probe: phase_idle_deadline(probe, args.idle_wait))),
+            ("accept-cap", lambda: phase_accept_cap(binary, log_dir)),
+            ("queued-cap", lambda: phase_queued_cap(binary, log_dir)),
+            ("sweep-scale", lambda: phase_sweep_scale(binary, log_dir)),
+            ("sweep-burst", lambda: phase_sweep_burst(binary, log_dir)),
+            ("ws-cap",
+             in_probe(lambda probe: phase_ws_cap(probe, args.ws_wait))),
+            ("close-drain", lambda: phase_close_drain(binary, log_dir)),
+            ("half-close", in_probe(phase_half_close)),
+            ("chaos", lambda: phase_chaos(binary, log_dir, chaos_file, args)),
+        ]
+        for name, run in phases:
+            print(f"phase {name}", flush=True)
+            if name in args.skip:
+                record(name, False, "skipped by --skip", skipped=True)
+                continue
+            try:
+                run()
+            except Exception as e:  # a phase that blows up is not a pass
+                record(name, False, f"could not measure: {type(e).__name__}: {e}",
+                       skipped=True)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
 
     elapsed = time.time() - started
     failed = [name for name, verdict, _ in results if verdict == "FAIL"]
