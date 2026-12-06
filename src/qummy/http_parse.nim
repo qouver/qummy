@@ -120,6 +120,100 @@ proc transferEncodingIsChunkedOnly*(value: string): bool {.raises: [], gcsafe.} 
     first = comma + 1
   result = codings == 1
 
+proc trimOws*(v: string, a, b: var int) {.inline, raises: [], gcsafe.} =
+  ## Trims leading and trailing HTTP OWS from the slice `a ..< b`.
+  while a < b and v[a] in whitespace:
+    inc a
+  while b > a and v[b - 1] in whitespace:
+    dec b
+
+proc parseQValue*(v: string, start, stop: int): int {.raises: [], gcsafe.} =
+  ## Parses an RFC 9110 qvalue into `0..1000`, or `-1` when invalid.
+  var
+    a = start
+    b = stop
+  trimOws(v, a, b)
+  let n = b - a
+  if n == 0:
+    return -1
+  if v[a] == '1':
+    if n == 1:
+      return 1000
+    if v[a + 1] != '.' or n > 5:
+      return -1
+    for i in a + 2 ..< b:
+      if v[i] != '0':
+        return -1
+    return 1000
+  elif v[a] == '0':
+    if n == 1:
+      return 0
+    if v[a + 1] != '.' or n > 5:
+      return -1
+    var
+      q = 0
+      mult = 100
+    for i in a + 2 ..< b:
+      if v[i] notin {'0'..'9'}:
+        return -1
+      q += (ord(v[i]) - ord('0')) * mult
+      mult = mult div 10
+    return q
+  else:
+    return -1
+
+proc updateQ*(dst: var int, q: int) {.inline, raises: [], gcsafe.} =
+  ## Merges `q` into `dst` (`-1` when unset), keeping explicit `0` sticky.
+  if q == 0:
+    dst = 0
+  elif dst != 0 and q > dst:
+    dst = q
+
+iterator acceptEncodingItems*(
+  v: string
+): tuple[start, len, q: int] {.inline, raises: [], gcsafe.} =
+  ## Yields each non-empty coding slice `(start, len)` and parsed q-value
+  ## (`0..1000`; invalid `q` yields `0`) from an `Accept-Encoding` header.
+  var first = 0
+  while first < v.len:
+    var comma = v.find(',', start = first)
+    if comma == -1:
+      comma = v.len
+    if comma > first:
+      let
+        semi = v.find(';', start = first, last = comma - 1)
+        codingEnd = if semi == -1: comma else: semi
+      var
+        cStart = first
+        cEnd = codingEnd
+      trimOws(v, cStart, cEnd)
+      let cLen = cEnd - cStart
+      if cLen > 0:
+        var q = 1000
+        if semi != -1:
+          var pStart = semi + 1
+          while pStart < comma:
+            var nextSemi = v.find(';', start = pStart, last = comma - 1)
+            if nextSemi == -1:
+              nextSemi = comma
+            if nextSemi > pStart:
+              let eq = v.find('=', start = pStart, last = nextSemi - 1)
+              if eq != -1:
+                var
+                  pnStart = pStart
+                  pnEnd = eq
+                trimOws(v, pnStart, pnEnd)
+                if eqIgnoreCaseSlice(v, pnStart, pnEnd - pnStart, "q"):
+                  let parsed = parseQValue(v, eq + 1, nextSemi)
+                  if parsed < 0:
+                    q = 0
+                    break
+                  if q != 0:
+                    q = parsed
+            pStart = nextSemi + 1
+        yield (cStart, cLen, q)
+    first = comma + 1
+
 proc validIpv4Suffix(v: string, start, stop: int): bool {.raises: [], gcsafe.} =
   var
     i = start

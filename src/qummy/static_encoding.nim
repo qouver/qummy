@@ -16,38 +16,6 @@ const
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
   ]
 
-proc parseQValue(text: string): int {.raises: [], gcsafe.} =
-  ## Parses an RFC 9110 qvalue into milli-units (0..1000). Malformed input
-  ## returns -1 so the coding is excluded rather than guessed at.
-  if text.len == 0:
-    return -1
-  if text[0] == '0':
-    if text.len == 1:
-      return 0
-    if text[1] != '.' or text.len > 5:
-      return -1
-    var frac = 0
-    for i in 2 ..< text.len:
-      if text[i] notin '0'..'9':
-        return -1
-      frac = frac * 10 + (ord(text[i]) - ord('0'))
-    case text.len
-    of 3: frac * 100
-    of 4: frac * 10
-    else: frac
-  elif text[0] == '1':
-    # Only 1, 1., 1.0, 1.00 and 1.000 are valid per the qvalue grammar.
-    if text.len == 1:
-      return 1000
-    if text[1] != '.' or text.len > 5:
-      return -1
-    for i in 2 ..< text.len:
-      if text[i] != '0':
-        return -1
-    1000
-  else:
-    -1
-
 proc negotiateEncodings*(
   acceptEncoding: string,
   allowBrotli, allowGzip: bool
@@ -59,37 +27,18 @@ proc negotiateEncodings*(
   ## `identity;q=0` is deliberately ignored: identity is still served when
   ## no precompressed coding is acceptable, matching nginx `gzip_static`
   ## practice. Answering 406 is out of scope.
-  var
-    qBr, qGzip, qStar = -1
-    hasBr, hasGzip, hasStar = false
-  for item in acceptEncoding.split(','):
-    let entry = item.strip()
-    if entry.len == 0:
-      continue
-    var
-      name = entry
-      q = 1000
-    let semi = entry.find(';')
-    if semi >= 0:
-      name = entry[0 ..< semi].strip()
-      let param = entry[semi + 1 .. ^1].strip()
-      if param.len >= 2 and (param[0] == 'q' or param[0] == 'Q') and
-        param[1] == '=':
-        q = parseQValue(param[2 .. ^1].strip())
-    if name.len == 0:
-      continue
-    if cmpIgnoreCase(name, "br") == 0:
-      hasBr = true
-      qBr = max(qBr, q)
-    elif cmpIgnoreCase(name, "gzip") == 0 or cmpIgnoreCase(name, "x-gzip") == 0:
-      hasGzip = true
-      qGzip = max(qGzip, q)
-    elif name == "*":
-      hasStar = true
-      qStar = max(qStar, q)
-  if not hasBr and hasStar:
+  var qBr, qGzip, qStar = -1
+  for (cStart, cLen, q) in acceptEncodingItems(acceptEncoding):
+    if eqIgnoreCaseSlice(acceptEncoding, cStart, cLen, "br"):
+      updateQ(qBr, q)
+    elif eqIgnoreCaseSlice(acceptEncoding, cStart, cLen, "gzip") or
+      eqIgnoreCaseSlice(acceptEncoding, cStart, cLen, "x-gzip"):
+      updateQ(qGzip, q)
+    elif cLen == 1 and acceptEncoding[cStart] == '*':
+      updateQ(qStar, q)
+  if qBr < 0 and qStar >= 0:
     qBr = qStar
-  if not hasGzip and hasStar:
+  if qGzip < 0 and qStar >= 0:
     qGzip = qStar
   if not allowBrotli:
     qBr = -1
