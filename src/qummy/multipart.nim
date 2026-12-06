@@ -11,9 +11,7 @@ const
   # delimiter and searched for in every entry, so a longer one is refused
   # before `realBoundary` exists.
   maxBoundaryLen = 70
-  # A real form has a handful of parts. Every part is a pass over the body, so
-  # a body with thousands of them is built to be walked rather than submitted;
-  # this is the bound that stops the loop, and 256 is well clear of a real form.
+  # Caps per-part header allocations and handler work; 256 exceeds normal forms.
   defaultMaxParts = 256
   # A multipart part normally carries one or two headers (Content-Disposition,
   # Content-Type). Without per-part caps, a 1 MB body packed with tiny header
@@ -211,13 +209,20 @@ proc extractBoundary(contentType: string): string {.raises: [QummyError].} =
       "Multipart boundary longer than " & $maxBoundaryLen & " characters"
     )
 
-proc addPartHeader(headers: var HttpHeaders, header: string) {.inline.} =
-  let parts = header.split(':', maxsplit = 1)
-  if parts.len == 2:
-    headers.add((parts[0].strip(), parts[1].strip()))
+proc addPartHeader(
+  headers: var HttpHeaders,
+  line: string,
+  lineEnd: int
+) {.inline.} =
+  let colon = line.find(':', start = 0, last = lineEnd - 1)
+  if colon >= 0:
+    headers.add((
+      line[0 ..< colon].strip(),
+      line[colon + 1 ..< lineEnd].strip()
+    ))
   else:
-    # Malformed header, include it for debugging purposes
-    headers.add((header, ""))
+    # Keep malformed header lines intact for caller inspection.
+    headers.add((line[0 ..< lineEnd], ""))
 
 proc parseContentDisposition(
   headers: HttpHeaders
@@ -319,7 +324,8 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
             "Multipart part headers longer than " & $defaultMaxPartHeadersLen & " bytes"
           )
 
-        entry.headers.addPartHeader(request.body[i ..< lineEnd])
+        let headerLine = request.body[i ..< lineEnd]
+        entry.headers.addPartHeader(headerLine, headerLine.len)
 
         i = lineEnd + 2
 
@@ -459,7 +465,6 @@ proc feed*(
               filename: filename,
               headers: move parser.curHeaders
             )
-            parser.curHeaders = @[]
             parser.curHeaderBytes = 0
             parser.state = msBody
             if onPartStart != nil:
@@ -477,7 +482,7 @@ proc feed*(
                 "Multipart part headers longer than " & $parser.maxPartHeadersLen & " bytes"
               )
             parser.curHeaderBytes += parser.buf.len
-            parser.curHeaders.addPartHeader(parser.buf[0 ..< parser.buf.len - 2])
+            parser.curHeaders.addPartHeader(parser.buf, parser.buf.len - 2)
             parser.buf.setLen(0)
         else:
           let remaining = parser.maxPartHeadersLen - parser.curHeaderBytes
@@ -663,7 +668,6 @@ proc decodeMultipartToDir*(
       filename: meta.filename,
       headers: meta.headers
     )
-    fileOpen = false
 
   proc onData(data: openArray[char]) {.raises: [IOError, OSError].} =
     if data.len == 0:
@@ -689,7 +693,6 @@ proc decodeMultipartToDir*(
       close(curFile)
       fileOpen = false
     entries.add(move curEntry)
-    curEntry = SpilledMultipartEntry()
 
   var ok = false
   try:
