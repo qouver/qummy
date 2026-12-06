@@ -47,83 +47,6 @@ proc hasCtl(s: string): bool =
     if (c < ' ' and c != '\t') or c == '\x7F':
       return true
 
-proc encodeHeaders*(
-  statusCode: int,
-  headers: HttpHeaders
-): string {.raises: [], gcsafe.} =
-  let
-    status =
-      case statusCode:
-      of 101:
-        $statusCode & " Switching Protocols"
-      else:
-        # RFC 9112 4: the SP after the status code stays even when the reason
-        # phrase is empty.
-        $statusCode & " "
-    statusLineLen = 9 + status.len + 2
-
-  # Calculate the header buffer len in advance to just do one allocation
-  var headersLen = statusLineLen
-  for (k, v) in headers:
-    if hasCtl(k) or hasCtl(v):
-      continue # A header field with a CTL is never written, see RFC 9112 5.5
-    # k + ": " + v + "\r\n"
-    headersLen += k.len + 2 + v.len + 2
-  # "\r\n"
-  headersLen += 2
-
-  result = newString(headersLen)
-  result[0] = 'H'
-  result[1] = 'T'
-  result[2] = 'T'
-  result[3] = 'P'
-  result[4] = '/'
-  result[5] = '1'
-  result[6] = '.'
-  result[7] = '1'
-  result[8] = ' '
-
-  var pos = 9
-  copyMem(
-    result[pos].addr,
-    status[0].unsafeAddr,
-    status.len
-  )
-  pos += status.len
-
-  result[pos + 0] = '\r'
-  result[pos + 1] = '\n'
-  pos += 2
-
-  for (k, v) in headers:
-    if hasCtl(k) or hasCtl(v):
-      continue # Dropped for the same reason its length was not counted
-    copyMem(
-      result[pos].addr,
-      k.cstring,
-      k.len
-    )
-    pos += k.len
-
-    result[pos + 0] = ':'
-    result[pos + 1] = ' '
-    pos += 2
-
-    copyMem(
-      result[pos].addr,
-      v.cstring,
-      v.len
-    )
-    pos += v.len
-
-    result[pos + 0] = '\r'
-    result[pos + 1] = '\n'
-    pos += 2
-
-  result[pos + 0] = '\r'
-  result[pos + 1] = '\n'
-  pos += 2
-
 proc encodeResponse*(
   statusCode: int,
   headers: HttpHeaders,
@@ -202,6 +125,12 @@ proc encodeResponse*(
 
   if body.len > 0:
     copyMem(result[pos].addr, body[0].unsafeAddr, body.len)
+
+proc encodeHeaders*(
+  statusCode: int,
+  headers: HttpHeaders
+): string {.raises: [], gcsafe.} =
+  encodeResponse(statusCode, headers, "")
 
 template integerOutOfRangeError() =
   raise newException(ValueError, "Parsed integer outside of valid range")
