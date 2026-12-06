@@ -359,7 +359,6 @@ type
     closingWebSockets*: HashSet[WebSocket]
     activeWebSockets*: HashSet[WebSocket]
     activeWebSocketsLen*: Atomic[int]
-    activeStreams*: HashSet[tuple[clientSocket: SocketHandle, clientId: uint64]]
     activeStreamsLen*: Atomic[int]
     activeStreamSerials*: Table[tuple[clientSocket: SocketHandle, clientId: uint64], uint64]
     activeStreamGens*: Table[tuple[clientSocket: SocketHandle, clientId: uint64], uint64]

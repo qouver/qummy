@@ -202,7 +202,7 @@ proc extractBoundary(contentType: string): string {.raises: [QummyError].} =
   var boundaryOpt: Option[string]
   try:
     boundaryOpt = formDataValue(contentType, "boundary")
-  except QummyError:
+  except BadRequestError:
     raiseInvalidContentType()
   if boundaryOpt.isNone:
     raiseInvalidContentType()

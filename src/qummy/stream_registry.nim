@@ -3,7 +3,7 @@
 ## Request generation-stamp lifetime guards.
 
 import common, server_types,
-  std/[atomics, locks, monotimes, nativesockets, sets, tables]
+  std/[atomics, locks, monotimes, nativesockets, tables]
 
 proc registerLocked(
   reactor: Reactor,
@@ -12,25 +12,22 @@ proc registerLocked(
   requestGen: uint64
 ) {.inline, raises: [], gcsafe.} =
   ## Caller holds `reactor.responseQueueLock`.
-  reactor.activeStreams.incl(key)
   reactor.activeStreamSerials[key] = serial
   reactor.activeStreamGens[key] = requestGen
-  reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+  reactor.activeStreamsLen.store(reactor.activeStreamSerials.len, moRelease)
 
 proc unregisterLocked(
   reactor: Reactor,
   key: tuple[clientSocket: SocketHandle, clientId: uint64]
 ) {.inline, raises: [], gcsafe.} =
   ## Caller holds `reactor.responseQueueLock`.
-  reactor.activeStreams.excl(key)
   reactor.activeStreamSerials.del(key)
   reactor.activeStreamGens.del(key)
-  reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+  reactor.activeStreamsLen.store(reactor.activeStreamSerials.len, moRelease)
 
 proc clearAllStreamsLocked*(reactor: Reactor) {.inline, raises: [], gcsafe.} =
   ## Clears all active stream entries during reactor shutdown.
   ## Caller holds `reactor.responseQueueLock`.
-  reactor.activeStreams.clear()
   reactor.activeStreamSerials.clear()
   reactor.activeStreamGens.clear()
   reactor.activeStreamsLen.store(0, moRelease)

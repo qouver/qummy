@@ -293,14 +293,14 @@ proc accessLogMiddleware*(
 
 proc bodyLimitMiddleware*(
   maxBytes: int
-): Middleware {.raises: [ValueError], gcsafe.} =
+): Middleware {.raises: [QummyError], gcsafe.} =
   ## Rejects a request whose body exceeds `maxBytes` with a 413 (empty body,
   ## matching the parser's own `maxBodyLen` rejection) before `next` runs.
-  ## The parser-level `serverConfig(maxBodyLen = ...)` still bounds
+  ## The parser-level `ServerConfig.maxBodyLen` still bounds
   ## socket-level buffering before dispatch; this enforces tighter per-route
   ## ceilings on top (a 10 MiB global for `/upload`, 64 KiB on `/api/*`).
   if maxBytes < 0:
-    raise newException(ValueError, "bodyLimitMiddleware: maxBytes must be >= 0")
+    raise newException(QummyError, "bodyLimitMiddleware: maxBytes must be >= 0")
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     if request.body.len > maxBytes:
       request.respond(413)

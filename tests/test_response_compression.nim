@@ -5,7 +5,7 @@
 ## must skip a response whose length the caller already stated, and must still
 ## add the header when the caller did not.
 
-import qummy, ./raw_ws, zippy
+import qummy, qummy/compression, ./raw_ws, zippy
 import std/nativesockets
 
 const port = Port(8126)
@@ -273,6 +273,17 @@ proc requesterProc() =
 
   echo "Done, shut down the server"
   server.close()
+
+block:
+  # Item 8: compressBody wraps ZippyError into QummyError so ZippyError does
+  # not leak into Qummy's public effect contract.
+  let fn: proc(s: string): string {.raises: [QummyError], gcsafe.} =
+    proc(s: string): string {.raises: [QummyError], gcsafe.} =
+      compressBody(s, ceGzip)
+  doAssert uncompress(fn("hello compression")) == "hello compression"
+  doAssert uncompress(compressBody("hello deflate", ceDeflate), dfZlib) == "hello deflate"
+  doAssert compressBody("plain", ceNone) == "plain"
+  echo "  compressBody QummyError effect contract: PASS"
 
 createThread(requesterThread, requesterProc)
 

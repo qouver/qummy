@@ -1145,14 +1145,14 @@ proc testMount() =
 
   deallocShared(request)
 
-  # Prefix validation raises ValueError.
+  # Prefix validation raises QummyError (unified with joinRoutePath / addRoute).
   var other: Router
-  doAssertRaises ValueError:
+  doAssertRaises QummyError:
     router.mount("", other)
-  doAssertRaises ValueError:
+  doAssertRaises QummyError:
     router.mount("api", other)
   router.group("/g", proc(g: var RouteGroup) =
-    doAssertRaises ValueError:
+    doAssertRaises QummyError:
       g.mount("v1", other)
   )
 

@@ -678,7 +678,7 @@ bodyLimitServer.serve(bodyLimitPort)
 joinThread(bodyLimitThread)
 
 block negativeMaxBytesIsRejectedAtConstruction:
-  doAssertRaises ValueError:
+  doAssertRaises QummyError:
     discard bodyLimitMiddleware(-1)
 
 echo "test_middlewares: PASS"

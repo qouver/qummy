@@ -1,7 +1,20 @@
 {
   "0.12.0": {
-    "note": "0.13.0 sanctioned breaking changes documented in MIGRATING.md (0.12.x to 0.13.0): Item 4 (ServerObj config nesting + dead field removal) and Item 5 (handle internal field hiding).",
+    "note": "0.13.0 sanctioned breaking changes documented in MIGRATING.md (0.12.x to 0.13.0): Item 4 (ServerObj config nesting + dead field removal), Item 5 (handle internal field hiding), Item 8 (QummyError taxonomy unification + ZippyError wrapping + explicit raises pragmas), and Item 9 (ReactorObj.activeStreams collapse).",
     "allow": [
+      "src/qummy.nim: signature changed waitUntilReady\n    OLD proc waituntilready*(server: Server, timeout: float = 10)",
+      "src/qummy/compression.nim: signature changed compressBody\n    OLD proc compressbody*( body: string, encoding: Compressionencoding ): string {.raises: [Zippyerror], gcsafe.}",
+      "src/qummy/middlewares.nim: signature changed bodyLimitMiddleware\n    OLD proc bodylimitmiddleware*( maxbytes: int ): Middleware {.raises: [Valueerror], gcsafe.}",
+      "src/qummy/routers.nim: signature changed addRoute\n    OLD proc addroute*( group: var Routegroup, httpmethod, route: string, handler: Requesthandler )",
+      "src/qummy/routers.nim: signature changed addRoute\n    OLD proc addroute*( router: var Router, httpmethod, route: string | static string, handler: Requesthandler )",
+      "src/qummy/routers.nim: signature changed mount\n    OLD proc mount*( group: var Routegroup, prefix: string, subrouter: Router ) {.raises: [Valueerror].}",
+      "src/qummy/routers.nim: signature changed mount\n    OLD proc mount*( router: var Router, prefix: string, subrouter: Router ) {.raises: [Valueerror].}",
+      "src/qummy/routers.nim: signature changed procName\n    OLD proc procname*( group: var Routegroup, route: string, handler: Requesthandler )",
+      "src/qummy/routers.nim: signature changed procName\n    OLD proc procname*( router: var Router, route: string | static string, handler: Requesthandler )",
+      "src/qummy/routers.nim: signature changed toHandler\n    OLD proc tohandler*(router: Router): Requesthandler",
+      "src/qummy/routers.nim: signature changed use\n    OLD proc use*(group: var Routegroup, middleware: Middleware)",
+      "src/qummy/routers.nim: signature changed use\n    OLD proc use*(router: var Router, middleware: Middleware)",
+      "src/qummy/server_types.nim: removed ReactorObj.activeStreams",
       "src/qummy/server_types.nim: removed RequestObj.allowMethods",
       "src/qummy/server_types.nim: removed RequestObj.cachedClientIp",
       "src/qummy/server_types.nim: removed RequestObj.clientId",

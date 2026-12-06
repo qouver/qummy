@@ -105,7 +105,7 @@ proc addRouteInternal(
     middlewares: middlewares
   ))
 
-proc use*(router: var Router, middleware: Middleware) =
+proc use*(router: var Router, middleware: Middleware) {.raises: [QummyError].} =
   ## Registers a global middleware on `router`. Global middlewares wrap the
   ## entire router dispatch (including 200, 404, and 405 responses) in
   ## registration order.
@@ -113,7 +113,7 @@ proc use*(router: var Router, middleware: Middleware) =
     raise newException(QummyError, "Middleware must not be nil")
   router.middlewares.add(middleware)
 
-proc use*(group: var RouteGroup, middleware: Middleware) =
+proc use*(group: var RouteGroup, middleware: Middleware) {.raises: [QummyError].} =
   ## Registers a group-scoped middleware on `group`. Group middlewares wrap
   ## only routes registered inside `group` (and its nested subgroups) after
   ## route matching, so matched `request.pathParams` are already populated.
@@ -125,7 +125,7 @@ proc addRoute*(
   router: var Router,
   httpMethod, route: string | static string,
   handler: RequestHandler
-) =
+) {.raises: [QummyError].} =
   ## Adds a route to the router. Routes are a path string and an HTTP method.
   ## When a request comes in, it is tested against the routes in the order
   ## they were added. The handler for the first matching route is called.
@@ -154,7 +154,7 @@ proc addRoute*(
   group: var RouteGroup,
   httpMethod, route: string,
   handler: RequestHandler
-) =
+) {.raises: [QummyError].} =
   ## Adds a route to the owning router under `group`'s prefix and current
   ## group middleware stack.
   if group.router == nil:
@@ -228,7 +228,7 @@ proc mount*(
   router: var Router,
   prefix: string,
   subRouter: Router
-) {.raises: [ValueError].} =
+) {.raises: [QummyError].} =
   ## Copies every route of `subRouter` into `router` under `prefix`, like Chi
   ## `r.Mount` or Axum `Router::nest`. The copy is a snapshot: routes added to
   ## `subRouter` afterwards do not appear in `router`. Middlewares compose
@@ -236,40 +236,34 @@ proc mount*(
   ## usual), then `subRouter`'s global middlewares, then each mounted route's
   ## own middlewares.
   if prefix.len == 0 or prefix[0] != '/':
-    raise newException(ValueError, "Mount prefix must begin with /")
-  try:
-    router.mountRoutes(normalizePrefix(prefix), @[], subRouter)
-  except QummyError as e:
-    raise newException(ValueError, e.msg)
+    raise newException(QummyError, "Mount prefix must begin with /")
+  router.mountRoutes(normalizePrefix(prefix), @[], subRouter)
 
 proc mount*(
   group: var RouteGroup,
   prefix: string,
   subRouter: Router
-) {.raises: [ValueError].} =
+) {.raises: [QummyError].} =
   ## Copies every route of `subRouter` into the owning router under `prefix`
   ## joined to `group`'s prefix. Same snapshot and middleware composition
   ## rules as `router.mount`, with the group's middlewares wrapping the
   ## sub-router's.
   if group.router == nil:
-    raise newException(ValueError, "RouteGroup is not attached to a Router")
+    raise newException(QummyError, "RouteGroup is not attached to a Router")
   if prefix.len == 0 or prefix[0] != '/':
-    raise newException(ValueError, "Mount prefix must begin with /")
-  try:
-    group.router[].mountRoutes(
-      joinRoutePath(group.prefix, normalizePrefix(prefix)),
-      group.middlewares,
-      subRouter
-    )
-  except QummyError as e:
-    raise newException(ValueError, e.msg)
+    raise newException(QummyError, "Mount prefix must begin with /")
+  group.router[].mountRoutes(
+    joinRoutePath(group.prefix, normalizePrefix(prefix)),
+    group.middlewares,
+    subRouter
+  )
 
 template defineHttpVerb(procName: untyped, httpMethodName: static string) =
   proc procName*(
     router: var Router,
     route: string | static string,
     handler: RequestHandler
-  ) =
+  ) {.raises: [QummyError].} =
     ## Adds a route for the corresponding HTTP method. See `addRoute` for more info.
     router.addRoute(httpMethodName, route, handler)
 
@@ -277,7 +271,7 @@ template defineHttpVerb(procName: untyped, httpMethodName: static string) =
     group: var RouteGroup,
     route: string,
     handler: RequestHandler
-  ) =
+  ) {.raises: [QummyError].} =
     ## Adds a route to `group` for the corresponding HTTP method.
     ## See `addRoute` for more info.
     group.addRoute(httpMethodName, route, handler)
@@ -627,7 +621,7 @@ proc compileRoutes(
           methods.insert("HEAD", getIdx + 1)
       entry.allowHeader = methods.join(", ")
 
-proc toHandler*(router: Router): RequestHandler =
+proc toHandler*(router: Router): RequestHandler {.raises: [].} =
   var
     staticRoutes = initTable[string, StaticEntry]()
     fallbackRoutes: seq[CompiledRoute]

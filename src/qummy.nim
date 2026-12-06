@@ -353,7 +353,7 @@ proc serverConfig*(
   trustedProxies: seq[string] = @[],
   maxConnectionsPerPeer = 0,
   overloadRetryAfter = 1
-): ServerConfig {.raises: [], gcsafe.} =
+): ServerConfig {.raises: [], gcsafe, deprecated: "Construct ServerConfig(...) directly; serverConfig() will be removed in 0.14.0".} =
   ## Convenience constructor: unset fields keep production defaults.
   ##
   ## `inlineHandler = true` runs handlers on the reactor threads: any
@@ -612,7 +612,7 @@ proc bytesWritten*(server: Server): int {.raises: [], gcsafe.} =
   ## Total bytes written to client sockets across all IO reactors.
   server.impl.totalBytesWritten.load(moRelaxed)
 
-proc waitUntilReady*(server: Server, timeout: float = 10) =
+proc waitUntilReady*(server: Server, timeout: float = 10) {.raises: [QummyError].} =
   ## Blocks until the server is ready to receive requests or the timeout
   ## (in seconds) has passed — useful in tests that must know the server is
   ## ready before sending requests. Returns immediately if already ready.

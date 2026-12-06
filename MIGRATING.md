@@ -234,6 +234,41 @@ longer pull in `qummy/routers`.
   `InfoLevel`, so handler double-response bugs remain visible under error-only
   log filters.
 
+### `serverConfig()` deprecated (removed in 0.14.0)
+
+`serverConfig(...)` is now marked `{.deprecated.}`. Start from
+`defaultServerConfig()` and override fields directly, or construct
+`ServerConfig` directly:
+
+```nim
+var cfg = defaultServerConfig()
+cfg.workerThreads = 8
+cfg.maxConnections = 2048
+let server = newServer(handler, config = cfg)
+```
+
+### Unified `QummyError` taxonomy and explicit `{.raises.}` annotations
+
+- **`Router.mount` / `RouteGroup.mount` and `bodyLimitMiddleware`** now raise
+  `QummyError` on invalid prefixes, detached groups, or negative limits
+  (previously `ValueError`), matching `addRoute`, `joinRoutePath`,
+  `corsMiddleware`, and `validate(config)`. Standalone value parsers and
+  formatters (`parseCidr`, `formatSetCookie`, `setCookie`, `deleteCookie`)
+  continue to raise `ValueError`.
+- **`compressBody`** (`qummy/compression`) now wraps `ZippyError` in
+  `QummyError` (`{.raises: [QummyError], gcsafe.}`), removing the third-party
+  exception from Qummy's effect contract.
+- **`waitUntilReady` and router registration procs** (`use`, `addRoute`,
+  `mount`, `get`, `head`, `post`, `put`, `delete`, `options`, `patch`) now
+  declare explicit `{.raises: [QummyError].}` pragmas; `toHandler` declares
+  `{.raises: [].}`.
+
+### `ReactorObj.activeStreams` removed
+
+The write-only `activeStreams` `HashSet` on `ReactorObj` was collapsed into
+`activeStreamSerials` inside `qummy/stream_registry` (`activeStreamsLen`
+remains as the atomic length mirror).
+
 ---
 
 ## One release at a time
