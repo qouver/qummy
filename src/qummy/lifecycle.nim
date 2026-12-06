@@ -65,8 +65,8 @@ proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
     discard # Unclean reactor exit: leak rather than risk use-after-free
 
 proc waitCloseSignaling*(server: Server) {.raises: [].} =
-  ## Ensures a concurrent `close()` that won `ssServing -> ssClosing` has
-  ## finished iterating `server.reactors` before `destroy()` frees them.
+  ## Waits for a concurrent `close()` that won `ssServing -> ssClosing` to
+  ## finish iterating `server.impl.reactors` before `destroy()` frees them.
   var expected = ssServing.uint8
   if not server.impl.lifecycleState.compareExchange(
     expected, ssClosed.uint8, moAcquireRelease, moAcquire

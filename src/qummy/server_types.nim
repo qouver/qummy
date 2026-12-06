@@ -354,7 +354,7 @@ type
     incomingQueue*: seq[IncomingConnection]
     incomingLock*: Lock
     incomingEventArmed*: bool # Protected by incomingLock
-    # One 128-byte slot per Dekker wakeup flag, for the same reason.
+    # One 128-byte slot per Dekker wakeup flag (Apple M-series cache lines are 128 bytes).
     wakeupPad: array[128, byte]
     ioInSelect*: Atomic[bool]
     ioInSelectPad: array[127, byte]
@@ -454,7 +454,7 @@ type
     awaitingDispatchPending*: Atomic[int]
     queuedEventBytes*: Table[WebSocket, int]
     websocketGoneSince*: Table[WebSocket, float64]
-    # One 128-byte slot per hot counter: Apple M-series lines are 128.
+    # One 128-byte cache-line slot per hot counter to prevent false sharing.
     countersPad: array[128, byte]
     queuedTasks*: Atomic[int]
     queuedTasksPad: array[120, byte]
