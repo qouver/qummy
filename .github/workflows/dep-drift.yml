@@ -54,7 +54,10 @@ jobs:
               exit 1
             fi
             # The tags endpoint pages newest first; 100 covers every repo here.
-            latest=$(gh api "repos/$repo/tags?per_page=100" --jq '.[].name' | sort -V | tail -n1)
+            # Filter to exact semver (stripping an optional leading 'v') so
+            # prereleases and non-semver tags do not skew sort -V.
+            latest=$(gh api "repos/$repo/tags?per_page=100" --jq '.[].name' \
+              | sed -nE 's/^v?([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -n1)
             if [ -z "$latest" ]; then
               echo "no tags returned for $repo" >&2
               exit 1
@@ -65,13 +68,17 @@ jobs:
               drift="${drift}- \`$dep\`: floor \`$floor\`, latest \`$latest\` ($repo)"$'\n'
             fi
           done
+          existing=$(gh issue list --state open --search '"Dependency drift" in:title' \
+            --json number,title --jq '.[] | select(.title == "Dependency drift") | .number' | head -n1)
           if [ -z "$drift" ]; then
             echo "no drift: every floor equals the latest upstream tag"
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --comment "Resolved: every floor in qummy.nimble matches the latest upstream tag."
+              echo "closed resolved issue #$existing"
+            fi
             exit 0
           fi
           body=$(printf 'Floors in `qummy.nimble` behind the latest upstream tags:\n\n%s\nCI pins and licences are recorded in `docs/DEPENDENCIES.md`; what a bump takes is analysed in `docs/RELEASING.md`.\n' "$drift")
-          existing=$(gh issue list --state open --search '"Dependency drift" in:title' \
-            --json number,title --jq '.[] | select(.title == "Dependency drift") | .number' | head -n1)
           if [ -n "$existing" ]; then
             gh issue edit "$existing" --body "$body"
             echo "updated issue #$existing"
