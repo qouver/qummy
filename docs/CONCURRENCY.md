@@ -90,8 +90,9 @@ is idle. This bound depends on three legs in `src/qummy/workers.nim`:
 
 ### I6. No dispatch after shutdown
 Workers check `lane.destroyCalled` under `lane.lock` before popping and check
-`not victim.destroyCalled` when stealing (`workerProc`). Shutdown in
-`src/qummy.nim` (`close`, `destroy`) follows a strict sequence:
+`not victim.destroyCalled` when stealing (`workerProc`). Shutdown across
+`src/qummy.nim` (`close`) and `src/qummy/lifecycle.nim` (`destroy`,
+`waitCloseSignaling`, `runReactors`) follows a strict sequence:
 
 1. Store `drainingFlag = true` (`moRelease`) so readiness probes fail closed.
 2. Transition `lifecycleState` via CAS (`ssServing -> ssClosing`), trigger each

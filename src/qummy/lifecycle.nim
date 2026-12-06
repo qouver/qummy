@@ -1,0 +1,147 @@
+## Internal server lifecycle orchestration: startup, reactor supervision,
+## shutdown handoff, and teardown. Kept below `src/qummy.nim` so the public
+## facade stays a thin composition root.
+
+import ./common, ./internal, ./ip_limits, ./listener, ./reactor,
+  ./server_types, ./shutdown_signals, ./workers,
+  std/[atomics, locks, monotimes, os]
+
+when defined(linux) and not defined(nimdoc):
+  import std/posix
+
+proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
+  server.impl.lifecycleState.store(ssClosed.uint8, moRelease)
+  if server.impl.unixSocketOwned:
+    # PERF-7: remove the socket file only while it is still the one this
+    # server bound; another server may have replaced it in the meantime.
+    server.impl.unixSocketOwned = false
+    unlinkUnixSocketIfOwned(
+      server.impl.unixSocketPath, server.impl.unixSocketDev,
+      server.impl.unixSocketIno
+    )
+  server.signalWorkerLanesShutdown()
+  if joinThreads:
+    server.closeReactorResources()
+    if server.impl.peerLimiter != nil:
+      destroy(server.impl.peerLimiter)
+      server.impl.peerLimiter = nil
+    var allWorkersExited = true
+    if server.impl.threadsStarted > 0:
+      let joinDeadline = getMonoTime().ticks + workerJoinGraceNs
+      while server.impl.exitedWorkers.load(moAcquire) < server.impl.threadsStarted:
+        if getMonoTime().ticks >= joinDeadline:
+          allWorkersExited = false
+          break
+        sleep(5)
+    if not allWorkersExited:
+      let stuck = server.impl.threadsStarted - server.impl.exitedWorkers.load(moAcquire)
+      server.log(
+        ErrorLevel,
+        "Shutdown timed out waiting for ", $stuck,
+        " stuck worker thread(s); leaving server allocated to avoid use-after-free"
+      )
+      return
+    for i in 0 ..< server.impl.threadsStarted:
+      joinThread(server.impl.workerThreads[i])
+    server.drainWorkerLanes()
+    for i in 0 ..< server.impl.requestPoolLen:
+      deallocShared(server.impl.requestPool[i])
+    server.impl.requestPoolLen = 0
+    for r in server.impl.reactors:
+      if r == nil:
+        continue
+      destroyReactor(r)
+    server.impl.reactors.setLen(0)
+    if server.impl.laneLocksInitialized:
+      server.deinitWorkerLanes()
+    if server.impl.locksInitialized:
+      deinitLock(server.impl.websocketQueuesLock)
+      deinitLock(server.impl.requestPoolLock)
+    {.gcsafe.}:
+      # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
+      `=destroy`(server[])
+    deallocShared(server)
+  else:
+    discard # Unclean reactor exit: leak rather than risk use-after-free
+
+proc waitCloseSignaling*(server: Server) {.raises: [].} =
+  ## Ensures a concurrent `close()` that won `ssServing -> ssClosing` has
+  ## finished iterating `server.reactors` before `destroy()` frees them.
+  var expected = ssServing.uint8
+  if not server.impl.lifecycleState.compareExchange(
+    expected, ssClosed.uint8, moAcquireRelease, moAcquire
+  ):
+    if expected == ssClosing.uint8:
+      while not server.impl.closeSignalingDone.load(moAcquire):
+        sleep(1)
+
+proc beginServing*(server: Server) {.raises: [QummyError].} =
+  ## Atomically claims `ssInit -> ssServing` before binding a listener.
+  var expected = ssInit.uint8
+  if not server.impl.lifecycleState.compareExchange(
+    expected, ssServing.uint8, moAcquireRelease, moAcquire
+  ):
+    raise newException(QummyError, "Server already serving or closed")
+
+proc stopStartedReactors*(server: Server) {.raises: [].} =
+  for i in 1 ..< server.impl.reactorThreadsStarted + 1:
+    server.trigger(server.impl.reactors[i].shutdown)
+  for i in 0 ..< server.impl.reactorThreadsStarted:
+    joinThread(server.impl.reactorThreads[i])
+
+proc startSecondaryReactors*(server: Server) {.raises: [ResourceExhaustedError].} =
+  for i in 1 ..< server.config.ioThreads:
+    createThread(
+      server.impl.reactorThreads[i - 1],
+      reactorProc,
+      server.impl.reactors[i]
+    )
+    inc server.impl.reactorThreadsStarted
+
+proc abortStartup*(server: Server) {.raises: [].} =
+  ## Stops secondary reactors spawned before a startup failure and tears down.
+  server.stopStartedReactors()
+  server.waitCloseSignaling()
+  server.destroy(true)
+
+proc runReactors*(
+  server: Server,
+  signalWatch: var ShutdownSignalWatch
+) {.raises: [QummyError].} =
+  when defined(linux) and not defined(nimdoc):
+    discard posix.signal(SIGPIPE, SIG_IGN) # Ignore SIGPIPE on closed peer sockets
+  server.impl.serving.store(true, moRelease)
+
+  var loopFailed = false
+  try:
+    server.impl.reactors[0].loopForever()
+  except Exception as e:
+    loopFailed = true
+    server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())
+    server.impl.reactorFailed.store(true, moRelease)
+    for i in 1 ..< server.config.ioThreads:
+      server.trigger(server.impl.reactors[i].shutdown)
+    let joinDeadline = getMonoTime().ticks + workerJoinGraceNs
+    while server.impl.exitedReactors.load(moAcquire) < server.impl.reactorThreadsStarted:
+      if getMonoTime().ticks >= joinDeadline:
+        break
+      sleep(5)
+    if server.impl.exitedReactors.load(moAcquire) == server.impl.reactorThreadsStarted:
+      for i in 0 ..< server.impl.reactorThreadsStarted:
+        joinThread(server.impl.reactorThreads[i])
+    server.waitCloseSignaling()
+    # Stop (and join) the watcher before destroying the server it would
+    # close, or a signal landing in the gap calls into freed memory.
+    stopShutdownSignalWatch(signalWatch)
+    server.destroy(false)
+    raise currentExceptionAsQummyError()
+
+  if not loopFailed:
+    for i in 0 ..< server.impl.reactorThreadsStarted:
+      joinThread(server.impl.reactorThreads[i])
+    server.waitCloseSignaling()
+    stopShutdownSignalWatch(signalWatch)
+    if server.impl.reactorFailed.load(moAcquire):
+      server.destroy(false)
+      raise newException(QummyError, "Reactor loop failed")
+    server.destroy(true)
