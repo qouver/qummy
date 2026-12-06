@@ -2,7 +2,6 @@
 """Qummy stability soak: one phase per stability row, plus a chaos mix.
 
     python3 tests/soak.py            # run all ten
-    python3 tests/soak.py --strict   # same run; the mode the PR quotes
 
 The weekly `.github/workflows/soak.yml` run is the one CI use: it is not a
 required check on any pull request, and `--duration` shortens the chaos phase
@@ -12,7 +11,7 @@ Exit 0 only when all ten phases were measured and passed. A phase that fails
 prints the number that failed it; a phase that could not be measured prints why
 and is not a pass. `--skip` exists to iterate on one phase, and exit 0 is
 impossible with any phase skipped, so a subset run can never be mistaken for a
-green one. `--strict` refuses `--skip` outright.
+green one.
 
 Phases, in run order:
 
@@ -1151,8 +1150,6 @@ def build_probe(workdir):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--strict", action="store_true",
-                   help="a phase that could not be measured is a failure")
     p.add_argument("--idle-wait", type=float, default=15.0,
                    help="seconds the idle phase holds its connections before "
                         "checking (default 15; the landed deadline must be "
@@ -1170,15 +1167,9 @@ def main():
                    help=f"chaos RSS growth after warm-up in MB "
                         f"(default {CHAOS_MAX_GROWTH_MB})")
     p.add_argument("--skip", action="append", default=[], metavar="PHASE",
-                   help="skip a phase by name (repeatable); a skipped phase "
-                        "fails --strict")
+                   help="skip a phase by name (repeatable); any skipped phase "
+                        "still exits non-zero")
     args = p.parse_args()
-    if args.strict and args.skip:
-        # --strict is the mode the PR quotes. It refuses to run a subset: a
-        # phase left out is exactly the one that would have caught the
-        # regression, so it is an error before the first measurement, not a
-        # line in the report.
-        p.error("--strict does not take --skip; run every phase")
 
     started = time.time()
     workdir = tempfile.mkdtemp(prefix="qummy-soak-")
@@ -1227,9 +1218,8 @@ def main():
     skipped = [name for name, verdict, _ in results if verdict == "SKIP"]
     print(f"\nran {len(results)} phases in {elapsed:.1f}s", flush=True)
     if skipped:
-        # Exit 0 needs every phase measured and passing. A skipped phase is not a
-        # pass: --strict changes only the wording, so no run can look green by
-        # dropping the phase that would have caught the regression.
+        # Exit 0 needs every phase measured and passing, so no run can look
+        # green by dropping or failing to measure a phase.
         print(f"not measured: {', '.join(skipped)}", flush=True)
     if failed or skipped:
         print("RESULT:", "FAIL " + ", ".join(failed + skipped), flush=True)
