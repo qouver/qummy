@@ -1,12 +1,10 @@
 import ./common, ./log_escape, std/[atomics, deques, locks, times]
 
-## Since Qummy is a multithreaded server, we need an easy way to handle incoming
-## logs from many threads.
+## Thread-safe file logger.
 ##
-## FileLogger queues incoming logs from any number of threads, then an internal
-## writer thread appends them to a file.
-##
-## Error logs skip the queue and are flushed directly by the calling thread.
+## `FileLogger` queues log entries from worker threads and appends them to a
+## file on a background writer thread. Error logs skip the queue and flush
+## directly on the calling thread.
 
 type
   LogFormat* = enum
@@ -54,8 +52,6 @@ proc reportWriteError(
     )
 
 proc formatLine(logger: FileLogger, level: LogLevel, message: string): string =
-  ## The bytes a queued line becomes. Text mode appends a newline; JSON mode
-  ## emits one object with a fixed key order.
   case logger.format
   of lfText:
     result = message & "\n"
@@ -131,35 +127,32 @@ proc debug*(
   logger: FileLogger,
   args: varargs[string, `$`]
 ) {.raises: [], inline, gcsafe.} =
-  ## Adds a debug log entry to the queue. Log entries are taken from the queue
-  ## and written to the file by an internal thread.
+  ## Queues a debug entry. See `log`.
   logger.log(DebugLevel, args)
 
 proc info*(
   logger: FileLogger,
   args: varargs[string, `$`]
 ) {.raises: [], inline, gcsafe.} =
-  ## Adds an info log entry to the queue. Log entries are taken from the queue
-  ## and written to the file by an internal thread.
+  ## Queues an info entry. See `log`.
   logger.log(InfoLevel, args)
 
 proc error*(
   logger: FileLogger,
   args: varargs[string, `$`]
 ) {.raises: [], inline, gcsafe.} =
-  ## Error logs skip the queue and are flushed directly by the calling thread.
+  ## Flushes an error entry directly on the calling thread. See `log`.
   logger.log(ErrorLevel, args)
 
 proc logHandler*(
   logger: FileLogger,
   minLevel: LogLevel = DebugLevel
 ): LogHandler {.raises: [], gcsafe.} =
-  ## Returns a `LogHandler` forwarding entries at or above `minLevel` to
-  ## `logger`, so a `FileLogger` plugs directly into `newServer`.
-  let target = logger
+  ## Returns a `LogHandler` that forwards entries at or above `minLevel` to
+  ## `logger`.
   result = proc(level: LogLevel, args: varargs[string]) {.gcsafe.} =
     if level >= minLevel:
-      target.log(level, args)
+      logger.log(level, args)
 
 proc destroy(logger: FileLogger, closeFile = true) {.raises: [], gcsafe.} =
   if logger == nil:
