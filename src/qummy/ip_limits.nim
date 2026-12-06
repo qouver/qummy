@@ -6,7 +6,7 @@
 ## given, so one host cannot open 2^64 connections past the cap.
 
 import ./server_types, ./trusted_proxy, std/[
-  locks, monotimes, strutils, sysrand, tables
+  locks, monotimes, sysrand, tables
 ]
 
 proc generateShardSeed*(fallbackAddr: uint64): uint64 {.raises: [], gcsafe.} =
@@ -55,11 +55,18 @@ proc normalizePeerKey*(ip: string): string {.raises: [], gcsafe.} =
       $(v4 and 0xFF'u32)
   # The /64 is the first four 16-bit groups, written in one canonical form so
   # the full and compressed spellings of one address produce one key.
+  const hexDigits = "0123456789abcdef"
+  result = newStringOfCap(24)
   for k in 0 ..< 4:
     if k > 0:
       result.add ':'
-    let word = (uint16(v6[2 * k]) shl 8) or uint16(v6[2 * k + 1])
-    result.add toHex(word).toLowerAscii
+    let
+      hi = v6[2 * k]
+      lo = v6[2 * k + 1]
+    result.add hexDigits[hi shr 4]
+    result.add hexDigits[hi and 0x0F'u8]
+    result.add hexDigits[lo shr 4]
+    result.add hexDigits[lo and 0x0F'u8]
   result.add "::/64"
 
 proc newPeerConnectionLimiter*(maxPerPeer: int): PeerConnectionLimiter {.raises: [].} =
