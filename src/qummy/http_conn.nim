@@ -177,16 +177,9 @@ proc parseHeaderField(
     return false
 
   var
-    leftStart = lineStart
-    leftLen = splitAt - leftStart
     rightStart = splitAt + 1
     rightLen = lineStart + lineLen - rightStart
 
-  while leftLen > 0 and dataEntry.recvBuf[leftStart] in whitespace:
-    inc leftStart
-    dec leftLen
-  while leftLen > 0 and dataEntry.recvBuf[leftStart + leftLen - 1] in whitespace:
-    dec leftLen
   while rightLen > 0 and dataEntry.recvBuf[rightStart] in whitespace:
     inc rightStart
     dec rightLen
@@ -207,7 +200,7 @@ proc parseHeaderField(
       return false
 
   dataEntry.requestState.headers.add((
-    dataEntry.recvBuf[leftStart ..< leftStart + leftLen],
+    dataEntry.recvBuf[lineStart ..< splitAt],
     dataEntry.recvBuf[rightStart ..< rightStart + rightLen]
   ))
   true
