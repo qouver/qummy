@@ -612,14 +612,9 @@ proc hash*(websocket: WebSocket): Hash {.inline, raises: [], gcsafe.} =
   hash(websocket.priv)
 
 proc `$`*(request: Request): string {.gcsafe.} =
-  result = request.httpMethod & " " & request.uri & " "
-  {.gcsafe.}:
-    case request.httpVersion:
-    of Http10:
-      result &= http10
-    else:
-      result &= http11
-  result &= " (" & $cast[uint](request) & ")"
+  let version = if request.httpVersion == Http10: "HTTP/1.0" else: "HTTP/1.1"
+  request.httpMethod & " " & request.uri & " " & version &
+    " (" & $cast[uint](request) & ")"
 
 proc `$`*(websocket: WebSocket): string =
   "WebSocket " & $cast[uint](hash(websocket))

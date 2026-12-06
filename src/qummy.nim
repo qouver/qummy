@@ -405,7 +405,7 @@ proc newInlineServer*(
   var cfg = config
   cfg.inlineHandler = true
   if websocketHandler == nil and
-    cfg.workerThreads == max(countProcessors() * 10, 1):
+    cfg.workerThreads == defaultServerConfig().workerThreads:
     cfg.workerThreads = 0
   newServer(handler, websocketHandler, logHandler, cfg)
 

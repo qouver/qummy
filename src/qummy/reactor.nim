@@ -375,14 +375,8 @@ proc deliverResponse*(
           if frameIsClose:
             reactor.noteCloseQueued(clientDataEntry)
       clientDataEntry.sendsWaitingForUpgrade.setLen(0)
-  # Write it now, in this pass, instead of waking
-  # the loop again for a Write event. Anything the socket does not
-  # take stays queued with Write armed.
   if reactor.writeQueuedNow(clientSocket, clientDataEntry):
     return true
-  # The next pipelined request, if the buffer already holds a
-  # complete one, is parsed in this pass: no Read event is coming
-  # for bytes the kernel already handed over.
   if not isStreamContinuation:
     reactor.schedulePipelinedParse(clientSocket, clientDataEntry)
   false
