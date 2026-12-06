@@ -225,18 +225,16 @@ proc middleware*(limiter: RateLimiter): Middleware {.raises: [], gcsafe.} =
   ## A middleware that answers `429 Too Many Requests` with `Retry-After` when
   ## the caller's bucket is empty, and otherwise adds `X-RateLimit-Limit` and
   ## `X-RateLimit-Remaining` to the response.
-  let
-    cfg = limiter.config
-    limit =
-      if cfg.requestsPerSecond >= 1e9: 1_000_000_000
-      else: max(int(cfg.requestsPerSecond.ceil), 1)
+  let limit =
+    if limiter.config.requestsPerSecond >= 1e9: 1_000_000_000
+    else: max(int(limiter.config.requestsPerSecond.ceil), 1)
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     let key =
-      if cfg.keyExtractor != nil: cfg.keyExtractor(request)
-      else: normalizePeerKey(request.clientIp())
-    let decision =
-      if cfg.clock != nil: limiter.take(key, cfg.clock())
-      else: limiter.take(key)
+      if limiter.config.keyExtractor != nil:
+        limiter.config.keyExtractor(request)
+      else:
+        normalizePeerKey(request.clientIp())
+    let decision = limiter.take(key)
     var headers: HttpHeaders
     headers["X-RateLimit-Limit"] = $limit
     headers["X-RateLimit-Remaining"] = $decision.remaining
