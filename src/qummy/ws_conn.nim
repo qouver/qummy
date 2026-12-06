@@ -5,6 +5,8 @@ import common, internal, response_io, server_types, workers, ws_frames, std/[
   atomics, deques, locks, nativesockets, selectors, sets, tables
 ]
 
+from http_conn import consumeRecvBuf
+
 proc noteCloseQueued*(
   reactor: Reactor,
   dataEntry: DataEntry
@@ -162,16 +164,7 @@ proc afterRecvWebSocket*(
       if payloadLen > 0:
         message.data = dataEntry.recvBuf[pos ..< pos + payloadLen]
 
-      let controlFrameLen = pos + payloadLen
-      if dataEntry.bytesReceived == controlFrameLen:
-        dataEntry.bytesReceived = 0
-      else:
-        moveMem( # overlap-shift-guard
-          dataEntry.recvBuf[0].addr,
-          dataEntry.recvBuf[controlFrameLen].addr,
-          dataEntry.bytesReceived - controlFrameLen
-        )
-        dataEntry.bytesReceived -= controlFrameLen
+      dataEntry.consumeRecvBuf(pos + payloadLen)
 
       if opcode == 0x8: # Close
         # If we already queued a close, just close the connection
@@ -223,16 +216,7 @@ proc afterRecvWebSocket*(
       )
       dataEntry.frameState.frameLen += payloadLen
 
-    let frameLen = pos + payloadLen
-    if dataEntry.bytesReceived == frameLen:
-      dataEntry.bytesReceived = 0
-    else:
-      moveMem( # overlap-shift-guard
-        dataEntry.recvBuf[0].addr,
-        dataEntry.recvBuf[frameLen].addr,
-        dataEntry.bytesReceived - frameLen
-      )
-      dataEntry.bytesReceived -= frameLen
+    dataEntry.consumeRecvBuf(pos + payloadLen)
 
     if fin:
       let frameOpcode = dataEntry.frameState.opcode

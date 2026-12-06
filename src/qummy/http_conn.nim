@@ -6,6 +6,20 @@ import common, http_parse, internal, response_io, server_types, stream_registry,
 
 from std/strutils import find, cmpIgnoreCase
 
+proc consumeRecvBuf*(
+  dataEntry: DataEntry,
+  consumed: int
+) {.inline, raises: [], gcsafe.} =
+  ## Shifts unread bytes in `recvBuf` left by `consumed` bytes.
+  let bytesRemaining = dataEntry.bytesReceived - consumed
+  if bytesRemaining > 0:
+    moveMem( # overlap-shift-guard
+      dataEntry.recvBuf[0].addr,
+      dataEntry.recvBuf[consumed].addr,
+      bytesRemaining
+    )
+  dataEntry.bytesReceived = bytesRemaining
+
 proc popRequest*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -351,16 +365,7 @@ proc parseHeaders(
 
   # Remove the headers from the receive buffer so we can move a full body
   # directly instead of copying it.
-  let bodyStart = headersEnd + 4
-  if dataEntry.bytesReceived == bodyStart:
-    dataEntry.bytesReceived = 0
-  else:
-    moveMem( # overlap-shift-guard
-      dataEntry.recvBuf[0].addr,
-      dataEntry.recvBuf[bodyStart].addr,
-      dataEntry.bytesReceived - bodyStart
-    )
-    dataEntry.bytesReceived -= bodyStart
+  dataEntry.consumeRecvBuf(headersEnd + 4)
 
   # RFC 9110 10.1.1: send 100 Continue on HTTP/1.1 when body bytes are still
   # awaited after header validation succeeds.
@@ -429,16 +434,8 @@ proc parseChunkedBody(
             )
             return prClose
 
-      let
-        consumed = trailerLineEnd + 2
-        bytesRemaining = dataEntry.bytesReceived - consumed
-      if bytesRemaining > 0:
-        moveMem( # overlap-shift-guard
-          dataEntry.recvBuf[0].addr,
-          dataEntry.recvBuf[consumed].addr,
-          bytesRemaining
-        )
-      dataEntry.bytesReceived = bytesRemaining
+      let consumed = trailerLineEnd + 2
+      dataEntry.consumeRecvBuf(consumed)
       dataEntry.requestState.trailerBytes += consumed
 
       if trailerLineEnd == 0:
@@ -504,14 +501,7 @@ proc parseChunkedBody(
     let chunkStart = chunkLenEnd + 2
     if chunkLen == 0: # A chunk of len 0 marks the end of the request body
       # Only the chunk-size line is consumed: the trailer-section follows
-      let bytesRemaining = dataEntry.bytesReceived - chunkStart
-      if bytesRemaining > 0:
-        moveMem( # overlap-shift-guard
-          dataEntry.recvBuf[0].addr,
-          dataEntry.recvBuf[chunkStart].addr,
-          bytesRemaining
-        )
-      dataEntry.bytesReceived = bytesRemaining
+      dataEntry.consumeRecvBuf(chunkStart)
       dataEntry.requestState.inTrailer = true
       continue
 
@@ -538,16 +528,7 @@ proc parseChunkedBody(
     )
     dataEntry.requestState.contentLength += chunkLen
 
-    let
-      nextChunkStart = chunkLenEnd + 2 + chunkLen + 2
-      bytesRemaining = dataEntry.bytesReceived - nextChunkStart
-    if bytesRemaining > 0:
-      moveMem( # overlap-shift-guard
-        dataEntry.recvBuf[0].addr,
-        dataEntry.recvBuf[nextChunkStart].addr,
-        bytesRemaining
-      )
-    dataEntry.bytesReceived = bytesRemaining
+    dataEntry.consumeRecvBuf(chunkStart + chunkLen + 2)
 
 proc parseFixedBody(
   reactor: Reactor,
