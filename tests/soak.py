@@ -357,45 +357,6 @@ def ws_upgrade(port, path="/ws", timeout=5.0):
     return sock
 
 
-def scan_for_close_frame(sock, budget):
-    """Drain up to budget bytes of unmasked server frames, return True if one
-    had opcode 0x8. A server frame header is 2 bytes plus 0/2/8 extended."""
-    total = 0
-    buf = b""
-    sock.settimeout(2.0)
-    while total < budget:
-        try:
-            chunk = sock.recv(min(65536, budget - total))
-        except socket.timeout:
-            break
-        except OSError:
-            break
-        if not chunk:
-            break
-        total += len(chunk)
-        buf += chunk
-        while len(buf) >= 2:
-            opcode = buf[0] & 0x0F
-            length = buf[1] & 0x7F
-            offset = 2
-            if length == 126:
-                if len(buf) < 4:
-                    break
-                length = int.from_bytes(buf[2:4], "big")
-                offset = 4
-            elif length == 127:
-                if len(buf) < 10:
-                    break
-                length = int.from_bytes(buf[2:10], "big")
-                offset = 10
-            if len(buf) < offset + length:
-                break
-            if opcode == 0x8:
-                return True
-            buf = buf[offset + length:]
-    return False
-
-
 # --- phases ---------------------------------------------------------------
 
 
