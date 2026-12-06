@@ -98,11 +98,10 @@ proc corsMiddleware*(
     return proc(request: Request, next: RequestHandler) {.gcsafe.} =
       next(request)
   let
-    cfg = config
-    wildcard = "*" in cfg.allowOrigins
-    methods = cfg.allowMethods.join(", ")
-    allowHeaders = cfg.allowHeaders.join(", ")
-    exposeHeaders = cfg.exposeHeaders.join(", ")
+    wildcard = "*" in config.allowOrigins
+    methods = config.allowMethods.join(", ")
+    allowHeaders = config.allowHeaders.join(", ")
+    exposeHeaders = config.exposeHeaders.join(", ")
 
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     let
@@ -112,7 +111,7 @@ proc corsMiddleware*(
         origin.len > 0 and
         request.headers["Access-Control-Request-Method"].len > 0
       allowed =
-        origin.len > 0 and (wildcard or origin in cfg.allowOrigins)
+        origin.len > 0 and (wildcard or origin in config.allowOrigins)
 
     if not wildcard:
       request.addVaryOrigin()
@@ -124,14 +123,14 @@ proc corsMiddleware*(
       var headers: HttpHeaders
       headers["Access-Control-Allow-Origin"] =
         if wildcard: "*" else: origin
-      if cfg.allowCredentials:
+      if config.allowCredentials:
         headers["Access-Control-Allow-Credentials"] = "true"
       if methods.len > 0:
         headers["Access-Control-Allow-Methods"] = methods
       if allowHeaders.len > 0:
         headers["Access-Control-Allow-Headers"] = allowHeaders
-      if cfg.maxAge >= 0:
-        headers["Access-Control-Max-Age"] = $cfg.maxAge
+      if config.maxAge >= 0:
+        headers["Access-Control-Max-Age"] = $config.maxAge
       request.respond(204, headers)
       return
 
@@ -139,7 +138,7 @@ proc corsMiddleware*(
       var headers: HttpHeaders
       headers["Access-Control-Allow-Origin"] =
         if wildcard: "*" else: origin
-      if cfg.allowCredentials:
+      if config.allowCredentials:
         headers["Access-Control-Allow-Credentials"] = "true"
       if exposeHeaders.len > 0:
         headers["Access-Control-Expose-Headers"] = exposeHeaders
@@ -151,18 +150,19 @@ proc securityHeadersMiddleware*(
   config: SecurityHeadersConfig = defaultSecurityHeadersConfig()
 ): Middleware {.raises: [], gcsafe.} =
   ## Adds the configured security headers to every response the router writes.
+  var staticHeaders: HttpHeaders
+  if config.xContentTypeOptions.len > 0:
+    staticHeaders["X-Content-Type-Options"] = config.xContentTypeOptions
+  if config.xFrameOptions.len > 0:
+    staticHeaders["X-Frame-Options"] = config.xFrameOptions
+  if config.referrerPolicy.len > 0:
+    staticHeaders["Referrer-Policy"] = config.referrerPolicy
+  if config.contentSecurityPolicy.len > 0:
+    staticHeaders["Content-Security-Policy"] = config.contentSecurityPolicy
+  if config.strictTransportSecurity.len > 0:
+    staticHeaders["Strict-Transport-Security"] = config.strictTransportSecurity
+  let headers = staticHeaders
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
-    var headers: HttpHeaders
-    if config.xContentTypeOptions.len > 0:
-      headers["X-Content-Type-Options"] = config.xContentTypeOptions
-    if config.xFrameOptions.len > 0:
-      headers["X-Frame-Options"] = config.xFrameOptions
-    if config.referrerPolicy.len > 0:
-      headers["Referrer-Policy"] = config.referrerPolicy
-    if config.contentSecurityPolicy.len > 0:
-      headers["Content-Security-Policy"] = config.contentSecurityPolicy
-    if config.strictTransportSecurity.len > 0:
-      headers["Strict-Transport-Security"] = config.strictTransportSecurity
     mergeResponseHeaders(request.responseHeaders, headers)
     next(request)
 
@@ -242,9 +242,8 @@ proc accessLogMiddleware*(
   ## middleware's reach). The query string is logged only when `includeQuery`
   ## is set; path, User-Agent, and request ID are control-char escaped so a
   ## client cannot forge log lines.
-  let cfg = config
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
-    if request.path in cfg.skipPaths:
+    if request.path in config.skipPaths:
       next(request)
       return
     let start = getMonoTime()
@@ -257,14 +256,14 @@ proc accessLogMiddleware*(
             if request.responseStatus == 0: 500 else: request.responseStatus
           latencyMs = float64(getMonoTime().ticks - start.ticks) / 1e6
         var target = request.path
-        if cfg.includeQuery:
+        if config.includeQuery:
           let q = request.uri.find('?')
           if q >= 0:
             target = request.path & request.uri[q .. ^1]
         var requestId = request.responseHeaders["X-Request-Id"]
         if requestId.len == 0:
           requestId = request.headers["X-Request-Id"]
-        case cfg.format
+        case config.format
         of alfText:
           var line = "method=" & escapeControlChars(request.httpMethod) &
             " path=" & escapeControlChars(target) &
@@ -273,10 +272,10 @@ proc accessLogMiddleware*(
             " client_ip=" & request.clientIp()
           if requestId.len > 0:
             line.add " request_id=" & escapeControlChars(requestId)
-          if cfg.includeUserAgent:
+          if config.includeUserAgent:
             line.add " user_agent=" &
               escapeControlChars(request.headers["User-Agent"])
-          request.impl.server.log(cfg.level, line)
+          request.impl.server.log(config.level, line)
         of alfJson:
           var line = "{\"method\":\"" & jsonEscape(request.httpMethod) &
             "\",\"path\":\"" & jsonEscape(target) &
@@ -285,11 +284,11 @@ proc accessLogMiddleware*(
             ",\"client_ip\":\"" & jsonEscape(request.clientIp()) & "\""
           if requestId.len > 0:
             line.add ",\"request_id\":\"" & jsonEscape(requestId) & "\""
-          if cfg.includeUserAgent:
+          if config.includeUserAgent:
             line.add ",\"user_agent\":\"" &
               jsonEscape(request.headers["User-Agent"]) & "\""
           line.add "}"
-          request.impl.server.log(cfg.level, line)
+          request.impl.server.log(config.level, line)
 
 proc bodyLimitMiddleware*(
   maxBytes: int
