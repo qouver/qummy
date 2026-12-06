@@ -6,12 +6,7 @@ import common, compression, http_parse, internal, server_types, stream_registry,
 
 from std/strutils import cmpIgnoreCase, split, strip
 
-when defined(linux):
-  when defined(nimdoc):
-    from std/posix import EAGAIN
-  else:
-    import std/posix
-elif defined(windows):
+when defined(windows):
   from std/winlean import WSAEWOULDBLOCK
 elif defined(posix):
   from std/posix import
