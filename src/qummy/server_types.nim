@@ -169,6 +169,7 @@ type
   PeerConnectionLimiterObj* = object
     maxPerPeer*: int
     shards*: array[64, PeerShard] # 64 shards: see `peerLimiterShards`
+    seed*: uint64
 
   PeerConnectionLimiter* = ptr PeerConnectionLimiterObj
 

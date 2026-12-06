@@ -9,11 +9,6 @@ import ./server_types, ./trusted_proxy, std/[
   locks, monotimes, strutils, sysrand, tables
 ]
 
-type
-  SeededPeerLimiterObj = object
-    base: PeerConnectionLimiterObj
-    seed: uint64
-
 proc generateShardSeed*(fallbackAddr: uint64): uint64 {.raises: [], gcsafe.} =
   ## Returns a per-instance random 64-bit seed for shard hashing, falling back
   ## to monotonic time mixed with the limiter pointer if OS randomness fails.
@@ -73,32 +68,29 @@ proc newPeerConnectionLimiter*(maxPerPeer: int): PeerConnectionLimiter {.raises:
   ## table entirely.
   if maxPerPeer <= 0:
     return nil
-  let seeded = cast[ptr SeededPeerLimiterObj](
-    allocShared0(sizeof(SeededPeerLimiterObj))
+  result = cast[PeerConnectionLimiter](
+    allocShared0(sizeof(PeerConnectionLimiterObj))
   )
-  seeded.base.maxPerPeer = maxPerPeer
-  seeded.seed = generateShardSeed(cast[uint64](seeded))
-  for shard in seeded.base.shards.mitems:
+  result.maxPerPeer = maxPerPeer
+  result.seed = generateShardSeed(cast[uint64](result))
+  for shard in result.shards.mitems:
     initLock(shard.lock)
-  addr seeded.base
 
 proc destroy*(limiter: PeerConnectionLimiter) {.raises: [], gcsafe.} =
   ## Frees every shard. Safe on `nil`, so teardown does not need a branch.
   if limiter == nil:
     return
-  let seeded = cast[ptr SeededPeerLimiterObj](limiter)
-  for shard in seeded.base.shards.mitems:
+  for shard in limiter.shards.mitems:
     deinitLock(shard.lock)
     {.gcsafe.}:
       `=destroy`(shard.counts)
-  deallocShared(seeded)
+  deallocShared(limiter)
 
 proc shardOf(
   limiter: PeerConnectionLimiter,
   key: string
 ): int {.inline, raises: [], gcsafe.} =
-  let seeded = cast[ptr SeededPeerLimiterObj](limiter)
-  seededShardIndex(key, seeded.seed, peerLimiterShards.uint64)
+  seededShardIndex(key, limiter.seed, peerLimiterShards.uint64)
 
 proc tryAcquire*(
   limiter: PeerConnectionLimiter,
