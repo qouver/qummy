@@ -189,7 +189,7 @@ block:
   # margin for the lane broadcast that follows the store), so the worker
   # loops back with shutdown already signalled.
   deadline = epochTime() + 5
-  while activeServer.lifecycleState.load(moAcquire) != ssClosed.uint8:
+  while activeServer.impl.lifecycleState.load(moAcquire) != ssClosed.uint8:
     doAssert epochTime() < deadline, "destroy() never ran"
     sleep(5)
   sleep(50)

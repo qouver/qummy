@@ -279,16 +279,16 @@ proc clientIp*(request: Request): string {.raises: [], gcsafe.} =
   ## The resolved client address: `request.remoteAddress` unless the request
   ## arrived from a trusted proxy with a valid `X-Forwarded-For`. Resolved once
   ## per request and cached until the pooled request is reused.
-  if request.clientIpCached:
-    return request.cachedClientIp
-  request.clientIpCached = true
-  request.cachedClientIp = resolveClientIp(
+  if request.impl.clientIpCached:
+    return request.impl.cachedClientIp
+  request.impl.clientIpCached = true
+  request.impl.cachedClientIp = resolveClientIp(
     request.remoteAddress,
     request.headers,
-    request.server.trustedCidrs,
-    request.server.trustUnixPeer
+    request.impl.server.impl.trustedCidrs,
+    request.impl.server.impl.trustUnixPeer
   )
-  request.cachedClientIp
+  request.impl.cachedClientIp
 
 proc validateOrigin*(
   request: Request,

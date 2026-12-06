@@ -186,9 +186,35 @@ The 21 duplicated fields moved under `server.config` are: `ioThreads`,
 `overloadRetryAfter`.
 
 Five unused legacy fields were removed from `ServerObj`: `taskQueue`,
-`taskQueueLock`, `taskQueueCond`, `waitingWorkers`, and `destroyCalled`. Live
-worker-lane queues and counters live on `WorkerLaneObj` (`server.lanes`), and
-parsed proxy rules remain on `server.trustedCidrs` and `server.trustUnixPeer`.
+`taskQueueLock`, `taskQueueCond`, `waitingWorkers`, and `destroyCalled`.
+
+### Internal handle fields hidden on `ServerObj`, `RequestObj`, `ResponseStream`, and `WebSocket`
+
+Internal runtime state on all four handle types is now unexported and
+unreachable via `import qummy`:
+
+- **`ServerObj`**: keeps `config: ServerConfig` public; internal reactors,
+  worker lanes, locks, queues, sockets, handlers, and raw atomic counters are
+  hidden. Use `server.metrics()`, `server.isDraining()`, and the counter
+  accessors (`activeConnections()`, `queuedTaskCount()`, `busyWorkerCount()`,
+  `requestsTotal()`, `bytesRead()`, `bytesWritten()`, and rejection counters).
+- **`RequestObj`**: keeps the 12 HTTP request fields public (`httpVersion`,
+  `httpMethod`, `uri`, `path`, `queryParams`, `pathParams`, `headers`, `body`,
+  `responseHeaders`, `remoteAddress`, `locals`, `responseStatus`). Transport,
+  inline-dispatch, stream, and memoization internals (`server`, `clientSocket`,
+  `clientId`, `reactorIdx`, `reqClose`, `reqKeepAlive`, `responseState`,
+  `allowMethods`, `inlineDataEntry`, `inlineNeedsClose`, `streamSerial`,
+  `requestGeneration`, `cookiesParsed`, `parsedCookies`, `clientIpCached`,
+  `cachedClientIp`) are hidden. Use `request.responded()`,
+  `request.allowedMethods()`, `request.cookies()`, and `request.clientIp()`.
+- **`ResponseStream`**: all internal fields (`server`, `clientSocket`,
+  `clientId`, `reactorIdx`, `serial`, `requestGeneration`, `request`,
+  `inlineDataEntry`, `inlineNeedsClose`, `closeConnection`, `isHead`, `closed`)
+  are hidden. Interact via `startStream`, `writeChunk`, `finish`, and
+  `qummy/helpers` (`isOpen`, `sendEvent`, `sendComment`).
+- **`WebSocket`**: all internal fields (`server`, `clientSocket`, `clientId`,
+  `reactorIdx`) are hidden and raw struct construction is disallowed. Interact
+  via `upgradeToWebSocket`, `send`, `close`, `$`, `hash`, and `==`.
 
 ---
 

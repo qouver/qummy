@@ -14,12 +14,12 @@ proc popRequest*(
   ## Materializes the completed request and resets the parse state.
   result = reactor.acquireRequest()
   reactor.stampRequest(dataEntry, result)
-  result.server = reactor.server
-  result.clientSocket = clientSocket
-  result.clientId = dataEntry.clientId
-  result.reactorIdx = reactor.id
-  result.reqClose = dataEntry.requestState.reqClose
-  result.reqKeepAlive = dataEntry.requestState.reqKeepAlive
+  result.impl.server = reactor.server
+  result.impl.clientSocket = clientSocket
+  result.impl.clientId = dataEntry.clientId
+  result.impl.reactorIdx = reactor.id
+  result.impl.reqClose = dataEntry.requestState.reqClose
+  result.impl.reqKeepAlive = dataEntry.requestState.reqKeepAlive
   result.remoteAddress = dataEntry.remoteAddress
   result.httpVersion = dataEntry.requestState.httpVersion
   result.httpMethod = move dataEntry.requestState.httpMethod
@@ -655,5 +655,5 @@ proc afterRecvHttp*(
   dataEntry: DataEntry
 ): bool {.raises: [].} =
   ## Direct-test overload used by `tests/fuzz_recv.nim`.
-  server.reactors[0].afterRecvHttp(clientSocket, dataEntry)
+  server.impl.reactors[0].afterRecvHttp(clientSocket, dataEntry)
 

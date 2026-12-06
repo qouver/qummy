@@ -411,8 +411,8 @@ proc dispatchMiddlewareStep(
   var nextCalled = false
   let nextProc: RequestHandler = proc(r: Request) {.gcsafe.} =
     if nextCalled:
-      if r != nil and r.server != nil:
-        r.server.log(
+      if r != nil and r.impl.server != nil:
+        r.impl.server.log(
           DebugLevel,
           "Ignoring duplicate next() call in middleware"
         )
@@ -649,8 +649,8 @@ proc toHandler*(router: Router): RequestHandler =
 
   let dispatchHandler: RequestHandler = proc(request: Request) {.gcsafe.} =
     ## All requests arrive here to be routed
-    if request.allowMethods.len > 0:
-      request.allowMethods.setLen(0)
+    if request.impl.allowMethods.len > 0:
+      request.impl.allowMethods.setLen(0)
 
     template notFound() =
       if request.pathParams.len > 0:
@@ -703,7 +703,7 @@ proc toHandler*(router: Router): RequestHandler =
                 break
           matchedSomeRoute = true
           if not entry.hasLaterFallback:
-            request.allowMethods = entry.allowHeader
+            request.impl.allowMethods = entry.allowHeader
             methodNotAllowed()
             return
           for pair in entry.handlers:
@@ -775,7 +775,7 @@ proc toHandler*(router: Router): RequestHandler =
               return
 
       if matchedSomeRoute:
-        request.allowMethods = allowed.join(", ")
+        request.impl.allowMethods = allowed.join(", ")
         methodNotAllowed()
       else:
         notFound()

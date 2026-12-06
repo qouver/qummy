@@ -325,12 +325,12 @@ block recoveryWithNilServerDoesNotCrash:
   let mw = recoveryMiddleware()
   let req = cast[Request](allocShared0(sizeof(RequestObj)))
   defer: deallocShared(req)
-  req.server = nil
-  req.responseState = rsFresh
+  req.impl.server = nil
+  req.impl.responseState = rsFresh
   mw(req, proc(r: Request) {.gcsafe.} =
     raise newException(ValueError, "boom before commit")
   )
-  req.responseState = rsResponded
+  req.impl.responseState = rsResponded
   mw(req, proc(r: Request) {.gcsafe.} =
     raise newException(ValueError, "boom after commit")
   )
@@ -500,7 +500,7 @@ block accessLogWithNilServerDoesNotCrash:
   let mw = accessLogMiddleware()
   let req = cast[Request](allocShared0(sizeof(RequestObj)))
   defer: deallocShared(req)
-  req.server = nil
+  req.impl.server = nil
   mw(req, proc(r: Request) {.gcsafe.} = discard)
   doAssertRaises ValueError:
     mw(req, proc(r: Request) {.gcsafe.} =

@@ -51,7 +51,7 @@ proc readinessHandler*(
     var headers: HttpHeaders
     headers["Content-Type"] = "application/json; charset=utf-8"
     headers["Cache-Control"] = "no-store"
-    if server == nil or server.drainingFlag.load(moAcquire):
+    if server == nil or server.impl.drainingFlag.load(moAcquire):
       headers["Retry-After"] = "1"
       request.respond(503, headers, "{\"status\":\"draining\"}")
       return

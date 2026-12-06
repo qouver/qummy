@@ -25,20 +25,20 @@ proc inlineHandler(request: Request) {.gcsafe.} =
     {.cast(gcsafe).}:
       retainedInline = request[]
       canaryNeedsClose = false
-      retainedInline.inlineNeedsClose = addr canaryNeedsClose
+      (addr retainedInline).impl.inlineNeedsClose = addr canaryNeedsClose
     request.respond(200, body = "first")
   of "/after":
     {.cast(gcsafe).}:
       var staleBuf = OutgoingBuffer(
-        clientSocket: retainedInline.clientSocket,
-        clientId: retainedInline.clientId,
+        clientSocket: (addr retainedInline).impl.clientSocket,
+        clientId: (addr retainedInline).impl.clientId,
         closeConnection: true,
         buffer1: "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nSTALE"
       )
       dispatchEncoded(addr retainedInline, move staleBuf)
       respond(addr retainedInline, 200, body = "STALE2")
       let s = startStream(addr retainedInline, 200)
-      doAssert s.closed, "startStream on stale inline Request must return closed"
+      doAssert s.impl.closed, "startStream on stale inline Request must return closed"
       inlineStaleAttempted.store(true, moRelease)
     request.respond(200, body = "second")
   else:
@@ -66,7 +66,7 @@ proc dispatchedHandler(request: Request) {.gcsafe.} =
     {.cast(gcsafe).}:
       var staleStreamCopy = retainedDispatched
       var staleStream = startStream(addr staleStreamCopy, 200)
-      doAssert staleStream.closed,
+      doAssert staleStream.impl.closed,
         "stale dispatched startStream must not overwrite live stream"
       doAssert not staleStream.writeChunk("STALE_LIVE_CHUNK")
       staleStream.finish()
@@ -131,8 +131,8 @@ proc driverProc() =
   # on the retained copy while idle must also be inert and leave canary untouched.
   {.cast(gcsafe).}:
     var idleBuf = OutgoingBuffer(
-      clientSocket: retainedInline.clientSocket,
-      clientId: retainedInline.clientId,
+      clientSocket: (addr retainedInline).impl.clientSocket,
+      clientId: (addr retainedInline).impl.clientId,
       closeConnection: true,
       buffer1: "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nIDLE"
     )

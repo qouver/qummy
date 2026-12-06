@@ -139,7 +139,7 @@ block:
 
   # Release the stuck worker and join it cleanly so TSan reports 0 thread leaks.
   releaseStuck.store(true, moRelease)
-  joinThread(activeServer.workerThreads[0])
+  joinThread(activeServer.impl.workerThreads[0])
   echo "  stuck worker: serve returned in ", formatFloat(elapsed, ffDecimal, 2),
     "s with ErrorLevel warning"
 

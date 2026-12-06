@@ -21,6 +21,7 @@ proc sampleHttpHandler(request: Request) {.gcsafe.} =
   discard request.pathParams
   discard request.headers
   discard request.body
+  discard request.responseHeaders
   discard request.remoteAddress
   discard request.responseStatus
   discard request.responded
@@ -37,6 +38,8 @@ proc sampleHttpHandler(request: Request) {.gcsafe.} =
     try:
       let ws: WebSocket = request.upgradeToWebSocket()
       discard $ws
+      discard hash(ws)
+      doAssert ws == ws
       ws.send("hello", TextMessage)
       ws.close()
     except WebSocketVersionError:
@@ -85,6 +88,8 @@ block: # Public types, constructors, config validation, and server metrics
     logH: LogHandler = sampleLogHandler
     server: Server = newServer(h, wsH, logH, cfg)
 
+  doAssert server.config.workerThreads == 1
+  doAssert server.config.ioThreads == 1
   doAssert server.connectionsRejected() == 0
   doAssert server.activeWebSocketCount() == 0
   doAssert server.tasksRejected() == 0
@@ -171,5 +176,96 @@ block: # Internal runtime types and helpers must NOT leak through `import qummy`
   doAssert not compiles(block:
     discard createListenerSocket("localhost", Port(0), false)
   )
+
+block: # Internal handle types, accessors, and field paths must NOT leak through `import qummy`
+  doAssert not compiles(block:
+    var x: ServerInternalObj
+    discard x
+  )
+  doAssert not compiles(block:
+    var x: RequestInternalObj
+    discard x
+  )
+  doAssert not compiles(block:
+    var x: ResponseStreamInternalObj
+    discard x
+  )
+  doAssert not compiles(block:
+    var x: WebSocketInternalObj
+    discard x
+  )
+  doAssert not compiles(initResponseStream)
+  doAssert not compiles(initWebSocket)
+
+  var
+    s: Server
+    req: Request
+    stream: ResponseStream
+    ws: WebSocket
+
+  # ServerObj internals
+  doAssert not compiles(s.impl)
+  doAssert not compiles(s.priv)
+  doAssert not compiles(s.reactors)
+  doAssert not compiles(s.lanes)
+  doAssert not compiles(s.handler)
+  doAssert not compiles(s.websocketHandler)
+  doAssert not compiles(s.logHandler)
+  doAssert not compiles(s.drainingFlag)
+  doAssert not compiles(s.lifecycleState)
+  doAssert not compiles(s.queuedTasks)
+  doAssert not compiles(s.requestPool)
+  doAssert not compiles(s.websocketQueues)
+  doAssert not compiles(s.websocketQueuesLock)
+  doAssert not compiles(s.trustedCidrs)
+  doAssert not compiles(s.peerLimiter)
+
+  # RequestObj internals (incl. DataEntry path leak)
+  doAssert not compiles(req.impl)
+  doAssert not compiles(req.priv)
+  doAssert not compiles(req.inlineNeedsClose)
+  doAssert not compiles(req.inlineDataEntry)
+  doAssert not compiles(req.inlineDataEntry.recvBuf)
+  doAssert not compiles(req.clientSocket)
+  doAssert not compiles(req.clientId)
+  doAssert not compiles(req.reactorIdx)
+  doAssert not compiles(req.server)
+  doAssert not compiles(req.reqClose)
+  doAssert not compiles(req.reqKeepAlive)
+  doAssert not compiles(req.responseState)
+  doAssert not compiles(req.allowMethods)
+  doAssert not compiles(req.streamSerial)
+  doAssert not compiles(req.requestGeneration)
+  doAssert not compiles(req.cookiesParsed)
+  doAssert not compiles(req.parsedCookies)
+  doAssert not compiles(req.clientIpCached)
+  doAssert not compiles(req.cachedClientIp)
+
+  # ResponseStream internals
+  doAssert not compiles(stream.impl)
+  doAssert not compiles(stream.implMut)
+  doAssert not compiles(stream.priv)
+  doAssert not compiles(stream.closed)
+  doAssert not compiles(stream.serial)
+  doAssert not compiles(stream.server)
+  doAssert not compiles(stream.clientSocket)
+  doAssert not compiles(stream.clientId)
+  doAssert not compiles(stream.reactorIdx)
+  doAssert not compiles(stream.request)
+  doAssert not compiles(stream.requestGeneration)
+  doAssert not compiles(stream.inlineDataEntry)
+  doAssert not compiles(stream.inlineNeedsClose)
+  doAssert not compiles(stream.closeConnection)
+  doAssert not compiles(stream.isHead)
+  doAssert not compiles(ResponseStream(closed: false))
+
+  # WebSocket internals
+  doAssert not compiles(ws.impl)
+  doAssert not compiles(ws.priv)
+  doAssert not compiles(ws.server)
+  doAssert not compiles(ws.clientSocket)
+  doAssert not compiles(ws.clientId)
+  doAssert not compiles(ws.reactorIdx)
+  doAssert not compiles(WebSocket(clientId: 1'u64))
 
 echo "test_public_api_facade: OK"

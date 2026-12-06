@@ -218,14 +218,14 @@ proc recoveryMiddleware*(
     except BadRequestError as e:
       raise e
     except CatchableError as e:
-      if request.responseState == rsFresh:
+      if request.impl.responseState == rsFresh:
         if onError != nil:
           onError(request, e)
-        elif request.server != nil:
-          request.server.log(ErrorLevel, "Recovered handler error: " & e.msg)
+        elif request.impl.server != nil:
+          request.impl.server.log(ErrorLevel, "Recovered handler error: " & e.msg)
           request.respond(500)
-      elif request.server != nil:
-        request.server.log(
+      elif request.impl.server != nil:
+        request.impl.server.log(
           ErrorLevel,
           "Handler error after the response was committed: " & e.msg
         )
@@ -251,7 +251,7 @@ proc accessLogMiddleware*(
     try:
       next(request)
     finally:
-      if request.server != nil:
+      if request.impl.server != nil:
         let
           status =
             if request.responseStatus == 0: 500 else: request.responseStatus
@@ -276,7 +276,7 @@ proc accessLogMiddleware*(
           if cfg.includeUserAgent:
             line.add " user_agent=" &
               escapeControlChars(request.headers["User-Agent"])
-          request.server.log(cfg.level, line)
+          request.impl.server.log(cfg.level, line)
         of alfJson:
           var line = "{\"method\":\"" & jsonEscape(request.httpMethod) &
             "\",\"path\":\"" & jsonEscape(target) &
@@ -289,7 +289,7 @@ proc accessLogMiddleware*(
             line.add ",\"user_agent\":\"" &
               jsonEscape(request.headers["User-Agent"]) & "\""
           line.add "}"
-          request.server.log(cfg.level, line)
+          request.impl.server.log(cfg.level, line)
 
 proc bodyLimitMiddleware*(
   maxBytes: int

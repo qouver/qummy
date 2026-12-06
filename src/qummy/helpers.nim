@@ -57,8 +57,8 @@ proc redirect*(
   ## to build an absolute `location` itself; this does not rewrite the scheme
   ## or host from `X-Forwarded-Proto`/`X-Forwarded-Host`.
   if not validLocation(location):
-    if request.server != nil:
-      request.server.log(
+    if request.impl.server != nil:
+      request.impl.server.log(
         ErrorLevel,
         "Refusing redirect with invalid Location header value"
       )

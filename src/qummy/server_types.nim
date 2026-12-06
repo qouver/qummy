@@ -86,23 +86,11 @@ type
     rsResponded
     rsUpgraded
 
-  RequestObj* = object
-    httpVersion*: HttpVersion ## HTTP version from the request line.
-    httpMethod*: string ## HTTP method from the request line.
-    uri*: string ## Raw URI from the HTTP request line.
-    path*: string ## Decoded request URI path.
-    queryParams*: QueryParams ## Decoded request query parameter key-value pairs.
-    pathParams*: PathParams ## Router named path parameter key-value pairs.
-    headers*: HttpHeaders ## HTTP headers key-value pairs.
-    body*: string ## Request body.
-    responseHeaders*: HttpHeaders ## Headers merged into the response on `respond`/`startStream`.
+  RequestInternalObj* = object
     cookiesParsed*: bool ## Per-request cookie parse cache, reset with the pool slot.
     parsedCookies*: seq[(string, string)] ## Cached result of `cookies()`.
     clientIpCached*: bool ## Per-request `clientIp()` cache, reset with the pool slot.
     cachedClientIp*: string ## Cached result of `clientIp()`.
-    remoteAddress*: string ## Network address of the request sender.
-    locals*: RequestLocals ## Per-request key-value storage reset on pool reuse.
-    responseStatus*: int ## HTTP status code written for this request (0 if none yet).
     server*: Server
     clientSocket*: SocketHandle
     clientId*: uint64
@@ -116,13 +104,24 @@ type
     streamSerial*: uint64 ## Serial of the stream this request started (0 = none); copied by the termination fallback.
     requestGeneration*: uint64 ## Per-request generation stamp (0 = inactive/pooled).
 
+  RequestObj* = object
+    httpVersion*: HttpVersion ## HTTP version from the request line.
+    httpMethod*: string ## HTTP method from the request line.
+    uri*: string ## Raw URI from the HTTP request line.
+    path*: string ## Decoded request URI path.
+    queryParams*: QueryParams ## Decoded request query parameter key-value pairs.
+    pathParams*: PathParams ## Router named path parameter key-value pairs.
+    headers*: HttpHeaders ## HTTP headers key-value pairs.
+    body*: string ## Request body.
+    responseHeaders*: HttpHeaders ## Headers merged into the response on `respond`/`startStream`.
+    remoteAddress*: string ## Network address of the request sender.
+    locals*: RequestLocals ## Per-request key-value storage reset on pool reuse.
+    responseStatus*: int ## HTTP status code written for this request (0 if none yet).
+    priv: RequestInternalObj
+
   Request* = ptr RequestObj
 
-  ResponseStream* = object
-    ## Handle for writing an HTTP/1.1 chunked response incrementally (e.g.
-    ## Server-Sent Events) via `startStream`, `writeChunk`, and `finish`.
-    ## Valid only until the handler returns: the server terminates any stream
-    ## still open then, and a retained copy is inert.
+  ResponseStreamInternalObj* = object
     server*: Server
     clientSocket*: SocketHandle
     clientId*: uint64
@@ -136,11 +135,21 @@ type
     isHead*: bool
     closed*: bool
 
-  WebSocket* = object
+  ResponseStream* = object
+    ## Handle for writing an HTTP/1.1 chunked response incrementally (e.g.
+    ## Server-Sent Events) via `startStream`, `writeChunk`, and `finish`.
+    ## Valid only until the handler returns: the server terminates any stream
+    ## still open then, and a retained copy is inert.
+    priv: ResponseStreamInternalObj
+
+  WebSocketInternalObj* = object
     server*: Server
     clientSocket*: SocketHandle
     clientId*: uint64
     reactorIdx*: uint16
+
+  WebSocket* = object
+    priv: WebSocketInternalObj
 
   Message* = object
     kind*: MessageKind
@@ -381,8 +390,7 @@ type
 
   WorkerLane* = ptr WorkerLaneObj
 
-  ServerObj* = object
-    config*: ServerConfig
+  ServerInternalObj* = object
     handler*: RequestHandler
     websocketHandler*: WebSocketHandler
     logHandler*: LogHandler
@@ -456,6 +464,10 @@ type
     logHandlerFailed*: Atomic[bool]
     lastDroppedLogAt*, lastEventDropLogAt*: Atomic[int64] # Monotonic ticks
     retainedEventBytes*: Atomic[int] # Lock-free: `metrics()` reads it without a lock
+
+  ServerObj* = object
+    config*: ServerConfig
+    priv: ServerInternalObj
 
   Server* = ptr ServerObj
 
@@ -561,6 +573,30 @@ type
     message*: Message
     countedBytes*: int
 
+proc impl*(server: Server): ptr ServerInternalObj {.inline, raises: [], gcsafe.} =
+  addr server.priv
+
+proc impl*(request: Request): ptr RequestInternalObj {.inline, raises: [], gcsafe.} =
+  addr request.priv
+
+proc impl*(stream: ResponseStream): lent ResponseStreamInternalObj {.inline, raises: [], gcsafe.} =
+  stream.priv
+
+proc implMut*(stream: var ResponseStream): var ResponseStreamInternalObj {.inline, raises: [], gcsafe.} =
+  stream.priv
+
+proc initResponseStream*(inner: sink ResponseStreamInternalObj): ResponseStream {.inline, raises: [], gcsafe.} =
+  ResponseStream(priv: inner)
+
+proc impl*(websocket: WebSocket): lent WebSocketInternalObj {.inline, raises: [], gcsafe.} =
+  websocket.priv
+
+proc initWebSocket*(inner: sink WebSocketInternalObj): WebSocket {.inline, raises: [], gcsafe.} =
+  WebSocket(priv: inner)
+
+proc hash*(websocket: WebSocket): Hash {.inline, raises: [], gcsafe.} =
+  hash(websocket.priv)
+
 proc `$`*(request: Request): string {.gcsafe.} =
   result = request.httpMethod & " " & request.uri & " "
   {.gcsafe.}:
@@ -577,12 +613,12 @@ proc `$`*(websocket: WebSocket): string =
 proc responded*(request: Request): bool {.inline, raises: [], gcsafe.} =
   ## True once this request has been responded to. Informational responses
   ## (1xx status codes) do not mark a request responded.
-  request.responseState in {rsStreaming, rsResponded}
+  request.priv.responseState in {rsStreaming, rsResponded}
 
 proc allowedMethods*(request: Request): string {.inline, raises: [], gcsafe.} =
   ## Returns the comma-separated HTTP methods allowed for the matched path when
   ## handling a 405 Method Not Allowed response, or an empty string otherwise.
-  request.allowMethods
+  request.priv.allowMethods
 
 proc shouldLogRateLimited*(
   stamp: var Atomic[int64],
@@ -602,19 +638,19 @@ proc countStatusClass*(server: Server, statusCode: int) {.inline, raises: [].} =
   ## OPS-1: one relaxed atomic add on response commit, so an operator can alert
   ## on 5xx rate without a latency histogram on the hot path.
   case statusCode div 100
-  of 2: discard server.responses2xx.fetchAdd(1, moRelaxed)
-  of 3: discard server.responses3xx.fetchAdd(1, moRelaxed)
-  of 4: discard server.responses4xx.fetchAdd(1, moRelaxed)
-  of 5: discard server.responses5xx.fetchAdd(1, moRelaxed)
+  of 2: discard server.priv.responses2xx.fetchAdd(1, moRelaxed)
+  of 3: discard server.priv.responses3xx.fetchAdd(1, moRelaxed)
+  of 4: discard server.priv.responses4xx.fetchAdd(1, moRelaxed)
+  of 5: discard server.priv.responses5xx.fetchAdd(1, moRelaxed)
   else: discard # 1xx is not a final response class
 
 proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].} =
-  if server.logHandler == nil:
+  if server.priv.logHandler == nil:
     return
   try:
-    server.logHandler(level, args)
+    server.priv.logHandler(level, args)
   except Exception as e:
-    if not server.logHandlerFailed.exchange(true):
+    if not server.priv.logHandlerFailed.exchange(true):
       try:
         stderr.writeLine(
           "Qummy: the log handler raised " & $e.name & ": " & e.msg &
@@ -656,30 +692,30 @@ proc owningReactor*(
   server: Server,
   idx: uint16
 ): Reactor {.inline, raises: [], gcsafe.} =
-  server.reactors[idx.int]
+  server.priv.reactors[idx.int]
 
 proc wsHandle*(
   reactor: Reactor,
   clientSocket: SocketHandle,
   clientId: uint64
 ): WebSocket {.inline, raises: [], gcsafe.} =
-  WebSocket(
+  WebSocket(priv: WebSocketInternalObj(
     server: reactor.server,
     clientSocket: clientSocket,
     clientId: clientId,
     reactorIdx: reactor.id
-  )
+  ))
 
 proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsafe.} =
   ## Atomically reserves one slot against `maxConnections` across all reactors.
   if server.config.maxConnections <= 0:
-    discard server.activeConnections.fetchAdd(1, moRelaxed)
+    discard server.priv.activeConnections.fetchAdd(1, moRelaxed)
     return true
-  var cur = server.activeConnections.load(moRelaxed)
+  var cur = server.priv.activeConnections.load(moRelaxed)
   while true:
     if cur >= server.config.maxConnections:
       return false
-    if server.activeConnections.compareExchange(
+    if server.priv.activeConnections.compareExchange(
       cur, cur + 1, moAcquireRelease, moRelaxed
     ):
       return true
@@ -791,16 +827,16 @@ proc clearActiveStream*(
     reactor.clearStreamHook(reactor, clientSocket, clientId)
 
 proc streamRegistered*(stream: ResponseStream): bool {.inline, raises: [], gcsafe, deprecated: "use stream_registry.isStreamRegistered".} =
-  if stream.server == nil:
+  if stream.priv.server == nil:
     return false
-  let reactor = stream.server.owningReactor(stream.reactorIdx)
+  let reactor = stream.priv.server.owningReactor(stream.priv.reactorIdx)
   if reactor.streamRegisteredHook != nil:
     return reactor.streamRegisteredHook(stream)
 
 proc isStreamAlive*(stream: ResponseStream): bool {.inline, raises: [], gcsafe, deprecated: "use stream_registry.isStreamOpen".} =
-  if stream.closed or stream.isHead or stream.server == nil:
+  if stream.priv.closed or stream.priv.isHead or stream.priv.server == nil:
     return false
-  let reactor = stream.server.owningReactor(stream.reactorIdx)
+  let reactor = stream.priv.server.owningReactor(stream.priv.reactorIdx)
   reactor.streamRegisteredHook != nil and reactor.streamRegisteredHook(stream)
 
 proc enqueueStreamBuffer*(
@@ -812,7 +848,7 @@ proc enqueueStreamBuffer*(
 
 proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.
-  for r in server.reactors:
+  for r in server.priv.reactors:
     if r == nil:
       continue
     result += r.activeWebSocketsLen.load(moAcquire)
@@ -821,24 +857,24 @@ proc metrics*(server: Server): ServerMetrics {.raises: [], gcsafe.} =
   ## A weakly consistent snapshot of every counter. Each field is one atomic
   ## load, so two fields can disagree by one event; nothing here takes a lock.
   ServerMetrics(
-    activeConnections: server.activeConnections.load(moRelaxed),
+    activeConnections: server.priv.activeConnections.load(moRelaxed),
     activeWebSockets: server.activeWebSocketsTotal(),
-    queuedTasks: server.queuedTasks.load(moRelaxed),
-    busyWorkers: server.busyWorkers.load(moRelaxed),
-    requestsTotal: server.totalRequests.load(moRelaxed),
-    responses2xxTotal: server.responses2xx.load(moRelaxed),
-    responses3xxTotal: server.responses3xx.load(moRelaxed),
-    responses4xxTotal: server.responses4xx.load(moRelaxed),
-    responses5xxTotal: server.responses5xx.load(moRelaxed),
-    bytesReadTotal: server.totalBytesRead.load(moRelaxed),
-    bytesWrittenTotal: server.totalBytesWritten.load(moRelaxed),
-    connectionsRejectedTotal: server.rejectedConnections.load(moRelaxed),
-    perPeerConnectionsRejectedTotal: server.rejectedPerPeer.load(moRelaxed),
-    tasksRejectedTotal: server.rejectedTasks.load(moRelaxed),
-    acceptFailuresTotal: server.acceptFailures.load(moRelaxed),
-    slowConsumersClosedTotal: server.slowConsumerCloses.load(moRelaxed),
-    websocketsDroppedTotal: server.websocketsDropped.load(moRelaxed),
-    retainedEventBytes: server.retainedEventBytes.load(moRelaxed),
-    eventBytesDroppedTotal: server.eventBytesDropped.load(moRelaxed)
+    queuedTasks: server.priv.queuedTasks.load(moRelaxed),
+    busyWorkers: server.priv.busyWorkers.load(moRelaxed),
+    requestsTotal: server.priv.totalRequests.load(moRelaxed),
+    responses2xxTotal: server.priv.responses2xx.load(moRelaxed),
+    responses3xxTotal: server.priv.responses3xx.load(moRelaxed),
+    responses4xxTotal: server.priv.responses4xx.load(moRelaxed),
+    responses5xxTotal: server.priv.responses5xx.load(moRelaxed),
+    bytesReadTotal: server.priv.totalBytesRead.load(moRelaxed),
+    bytesWrittenTotal: server.priv.totalBytesWritten.load(moRelaxed),
+    connectionsRejectedTotal: server.priv.rejectedConnections.load(moRelaxed),
+    perPeerConnectionsRejectedTotal: server.priv.rejectedPerPeer.load(moRelaxed),
+    tasksRejectedTotal: server.priv.rejectedTasks.load(moRelaxed),
+    acceptFailuresTotal: server.priv.acceptFailures.load(moRelaxed),
+    slowConsumersClosedTotal: server.priv.slowConsumerCloses.load(moRelaxed),
+    websocketsDroppedTotal: server.priv.websocketsDropped.load(moRelaxed),
+    retainedEventBytes: server.priv.retainedEventBytes.load(moRelaxed),
+    eventBytesDroppedTotal: server.priv.eventBytesDropped.load(moRelaxed)
   )
 
