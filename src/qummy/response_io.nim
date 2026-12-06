@@ -386,7 +386,7 @@ proc respondFileFd*(
       if fileFd >= 0:
         closeFd(fileFd)
     request.impl.server.log(
-      InfoLevel,
+      ErrorLevel,
       "Ignoring respondFile() on a request that has already been answered"
     )
     return
@@ -438,7 +438,7 @@ proc respond*(
 ) {.raises: [], gcsafe.} =
   ## Sends the response for the request.
   ## A request produces at most one non-1xx response on the wire; duplicate
-  ## calls after responding, streaming, or upgrading log at `InfoLevel` and
+  ## calls after responding, streaming, or upgrading log at `ErrorLevel` and
   ## return without writing.
 
   if not request.isRequestLive():
@@ -447,17 +447,17 @@ proc respond*(
     case request.impl.responseState
     of rsStreaming:
       request.impl.server.log(
-        InfoLevel,
+        ErrorLevel,
         "Ignoring respond() on a request that has already started streaming"
       )
     of rsResponded:
       request.impl.server.log(
-        InfoLevel,
+        ErrorLevel,
         "Ignoring duplicate respond() on a request that has already received a non-1xx response"
       )
     of rsUpgraded:
       request.impl.server.log(
-        InfoLevel,
+        ErrorLevel,
         "Ignoring respond() on a request that has already upgraded to WebSocket"
       )
     of rsFresh:
@@ -590,7 +590,7 @@ proc startStream*(
     return initResponseStream(ResponseStreamInternalObj(closed: true))
   if request.impl.responseState != rsFresh:
     request.impl.server.log(
-      InfoLevel,
+      ErrorLevel,
       "Ignoring startStream() on a request that has already responded, started streaming, or upgraded"
     )
     return initResponseStream(ResponseStreamInternalObj(closed: true))
@@ -774,7 +774,7 @@ proc upgradeToWebSocket*(
     )
   if request.impl.responseState != rsFresh:
     request.impl.server.log(
-      InfoLevel,
+      ErrorLevel,
       "Ignoring upgradeToWebSocket() on a request that has already responded, started streaming, or upgraded"
     )
     raise newException(

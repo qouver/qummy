@@ -1,16 +1,10 @@
 import ./common, ./server_types, ./response_io, std/[strutils, tables],
   webby/[httpheaders, queryparams]
 
-export queryparams, allowedMethods
+export queryparams, allowedMethods, server_types.Middleware,
+  server_types.RequestErrorHandler
 
 type
-  Middleware* = proc(request: Request, next: RequestHandler) {.gcsafe.}
-    ## Intercepts HTTP request handling. Call `next(request)` to continue down
-    ## the chain, or write a response and return to short-circuit. Calling
-    ## `next(request)` more than once is a deterministic no-op.
-
-  RequestErrorHandler* = proc(request: Request, e: ref Exception) {.gcsafe.}
-
   Router* = object
     ## See `addRoute` for the routing rules.
     notFoundHandler*: RequestHandler

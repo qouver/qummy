@@ -121,7 +121,19 @@ block:
   s4.close()
   let s5 = newServer(noopHandler, config = serverConfig(workerThreads = 1))
   s5.close()
-  echo "  newServer() call shapes: ok"
+  let s6 = newInlineServer(noopHandler)
+  doAssert s6.config.inlineHandler
+  doAssert s6.config.workerThreads == 0
+  s6.close()
+  let s7 = newInlineServer(noopHandler, noopWsHandler)
+  doAssert s7.config.inlineHandler
+  doAssert s7.config.workerThreads >= 1
+  s7.close()
+  let s8 = newInlineServer(noopHandler, config = serverConfig(workerThreads = 2))
+  doAssert s8.config.inlineHandler
+  doAssert s8.config.workerThreads == 2
+  s8.close()
+  echo "  newServer() & newInlineServer() call shapes: ok"
 
 # 6. Fail-closed validation rejects every invalid bound and negative/NaN timeout.
 block:

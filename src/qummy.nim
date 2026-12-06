@@ -23,7 +23,8 @@ export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.RequestObj, server_types.Request, server_types.ResponseStream,
   server_types.WebSocket, server_types.Message, server_types.WebSocketEvent,
   server_types.MessageKind, server_types.ServerConfig,
-  server_types.RequestHandler, server_types.WebSocketHandler,
+  server_types.RequestHandler, server_types.Middleware,
+  server_types.RequestErrorHandler, server_types.WebSocketHandler,
   server_types.Server, server_types.ServerMetrics, server_types.metrics,
   server_types.`$`, server_types.hash, server_types.responded,
   server_types.allowedMethods
@@ -516,6 +517,24 @@ proc newServer*(
     # reported: a half-built server is never handed back.
     result.destroy(true)
     raise currentExceptionAsQummyError()
+
+proc newInlineServer*(
+  handler: RequestHandler,
+  websocketHandler: WebSocketHandler = nil,
+  logHandler: LogHandler = nil,
+  config: ServerConfig = defaultServerConfig()
+): Server {.raises: [QummyError].} =
+  ## Creates an inline-mode server (`config.inlineHandler = true`) where HTTP
+  ## handlers run directly on the owning IO reactor threads. Any blocking call
+  ## inside `handler` stalls every connection on that reactor until it returns;
+  ## use `newServer` when a handler can block. Defaults `workerThreads` to `0`
+  ## when `websocketHandler == nil` and `config.workerThreads` is unchanged.
+  var cfg = config
+  cfg.inlineHandler = true
+  if websocketHandler == nil and
+    cfg.workerThreads == max(countProcessors() * 10, 1):
+    cfg.workerThreads = 0
+  newServer(handler, websocketHandler, logHandler, cfg)
 
 proc connectionsRejected*(server: Server): int =
   ## Connections answered 503 because `maxConnections` was already reached.

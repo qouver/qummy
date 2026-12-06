@@ -5,8 +5,11 @@
 import qummy, qummy/routers, ./raw_tcp
 import std/[atomics, nativesockets, strutils]
 
-# 1. Privacy (BK-03), routeCount(), joinRoutePath(), and validation.
+# 1. Privacy (BK-03), routeCount(), joinRoutePath(), Middleware identity, and validation.
 block:
+  static:
+    doAssert qummy.Middleware is routers.Middleware
+    doAssert qummy.RequestErrorHandler is routers.RequestErrorHandler
   var router: Router
   doAssert router.routeCount() == 0
   doAssert not compiles(router.routes)

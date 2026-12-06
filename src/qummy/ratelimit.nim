@@ -5,7 +5,7 @@
 ## key are both constant time. There is no sweep on insert, so a flood of new
 ## keys costs one allocation and one eviction each, never a scan.
 
-import ./common, ./server_types, ./routers, ./response_io, ./ip_limits,
+import ./common, ./server_types, ./response_io, ./ip_limits,
   ./trusted_proxy, std/[
   locks, math, monotimes, tables
 ], webby/httpheaders

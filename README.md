@@ -59,6 +59,11 @@ echo "Serving on http://localhost:8080"
 server.serve(Port(8080))
 ```
 
+`server.serve(Port(8080))` binds `localhost` by default; in containers or
+public listeners pass an explicit address such as `server.serve(Port(8080), "0.0.0.0")`.
+Protocol and overload rejections (`400`, `413`, `503`) include `Connection: close`
+and close the socket after writing the response.
+
 ```sh
 nim c --threads:on --mm:orc -r examples/basic_router.nim
 curl http://localhost:8080/
@@ -135,11 +140,11 @@ Qummy has two canonical configurations:
   (database calls, `sleep`, blocking I/O) without stalling other connections.
   This is the shipped default and the safe choice. Reactors scale with cores
   by default (`ioThreads`).
-- Inline: `serverConfig(inlineHandler = true)` runs handlers on the reactor
-  threads and removes the dispatch handoff, the highest-throughput setup for
-  non-blocking handlers. Any blocking call inside an inline handler stalls
-  every connection on that reactor until it returns; if a handler can block,
-  keep the default.
+- Inline: `newInlineServer(handler)` (or `serverConfig(inlineHandler = true)`)
+  runs handlers on the reactor threads and removes the dispatch handoff, the
+  highest-throughput setup for non-blocking handlers. Any blocking call inside
+  an inline handler stalls every connection on that reactor until it returns;
+  if a handler can block, keep `newServer`.
 
 <details>
 <summary><strong>Supported platforms</strong></summary>

@@ -84,9 +84,19 @@ block: # Public types, constructors, config validation, and server metrics
 
   let
     h: RequestHandler = sampleHttpHandler
+    mw: Middleware = proc(request: Request, next: RequestHandler) {.gcsafe.} =
+      next(request)
+    errH: RequestErrorHandler = proc(request: Request, e: ref Exception) {.gcsafe.} =
+      discard
     wsH: WebSocketHandler = sampleWsHandler
     logH: LogHandler = sampleLogHandler
     server: Server = newServer(h, wsH, logH, cfg)
+  doAssert mw != nil and errH != nil
+
+  let inlineSrv: Server = newInlineServer(h, logHandler = logH)
+  doAssert inlineSrv.config.inlineHandler
+  doAssert inlineSrv.config.workerThreads == 0
+  inlineSrv.close()
 
   doAssert server.config.workerThreads == 1
   doAssert server.config.ioThreads == 1

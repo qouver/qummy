@@ -216,6 +216,24 @@ unreachable via `import qummy`:
   `reactorIdx`) are hidden and raw struct construction is disallowed. Interact
   via `upgradeToWebSocket`, `send`, `close`, `$`, `hash`, and `==`.
 
+### `Middleware` and `RequestErrorHandler` relocated (no code change required)
+
+`Middleware` and `RequestErrorHandler` moved from `qummy/routers` to
+`qummy/server_types` and are re-exported from both `qummy` and `qummy/routers`
+with identical type identity. `qummy/middlewares` and `qummy/ratelimit` no
+longer pull in `qummy/routers`.
+
+### Predictability updates (`newInlineServer` and duplicate-response log level)
+
+- **`newInlineServer(...)`** is available as an explicit, greppable constructor
+  for inline mode (`config.inlineHandler = true`, defaulting `workerThreads = 0`
+  when `websocketHandler == nil`). Existing `newServer(..., config = serverConfig(inlineHandler = true))`
+  call sites keep working.
+- **Duplicate `respond()`, `respondFile()`, `startStream()`, and `upgradeToWebSocket()`**
+  calls on an already-answered request now log at `ErrorLevel` instead of
+  `InfoLevel`, so handler double-response bugs remain visible under error-only
+  log filters.
+
 ---
 
 ## One release at a time

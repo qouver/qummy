@@ -3,7 +3,7 @@
 ## unless a `Router` registers it, and routes without middlewares keep their
 ## zero-wrapper dispatch.
 
-import ./common, ./server_types, ./routers, ./response_io, ./ratelimit,
+import ./common, ./server_types, ./response_io, ./ratelimit,
   ./trusted_proxy, ./log_escape, std/[
   atomics, monotimes, strutils
 ], webby/httpheaders

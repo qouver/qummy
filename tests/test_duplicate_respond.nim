@@ -51,16 +51,16 @@ const
 var
   activeServer: Server
   serveThread: Thread[void]
-  infoLogs: Atomic[int]
+  errorLogs: Atomic[int]
   poolLeakCount: Atomic[int]
   handlerErrors: Atomic[int]
   disconnectStarted: Atomic[bool]
 
 proc logHandler(level: LogLevel, args: varargs[string]) {.gcsafe.} =
-  if level == InfoLevel:
+  if level == ErrorLevel:
     for arg in args:
       if "Ignoring" in arg:
-        discard infoLogs.fetchAdd(1, moRelaxed)
+        discard errorLogs.fetchAdd(1, moRelaxed)
 
 proc checkFreshPoolState(request: Request) {.gcsafe.} =
   if request.locals.len != 0 or
@@ -189,7 +189,7 @@ proc readExactlyNResponses(sock: SocketHandle, expected: int): string =
 
 # 2. Worker-pool tests: lifecycle transitions, pipelining, and pool reset.
 block:
-  infoLogs.store(0, moRelaxed)
+  errorLogs.store(0, moRelaxed)
   poolLeakCount.store(0, moRelaxed)
   handlerErrors.store(0, moRelaxed)
   activeServer = newServer(
@@ -217,7 +217,7 @@ block:
         doAssert resp.count("first") == 2, repr(resp)
       finally:
         sock.close()
-      doAssert infoLogs.load(moRelaxed) >= 2
+      doAssert errorLogs.load(moRelaxed) >= 2
       echo "  pipelined duplicate respond() no-op: ok"
 
     # 100 Continue followed by 200 OK, then ignored 400.

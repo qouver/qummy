@@ -271,6 +271,13 @@ type
     ## The Request (and any ResponseStream started from it) is valid only
     ## until the handler returns; retaining either past that is inert by design.
 
+  Middleware* = proc(request: Request, next: RequestHandler) {.gcsafe.}
+    ## Intercepts HTTP request handling. Call `next(request)` to continue down
+    ## the chain, or write a response and return to short-circuit. Calling
+    ## `next(request)` more than once is a deterministic no-op.
+
+  RequestErrorHandler* = proc(request: Request, e: ref Exception) {.gcsafe.}
+
   WebSocketHandler* = proc(
     websocket: WebSocket,
     event: WebSocketEvent,

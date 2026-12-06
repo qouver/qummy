@@ -39,6 +39,7 @@ view that sees every addition.
 from __future__ import annotations
 
 import argparse
+import json
 import pathlib
 import re
 import subprocess
@@ -79,6 +80,9 @@ EXPORT_SHAPE = re.compile(
 )
 
 PRAGMA_BLOCK = re.compile(r"\{\.\s*(.*?)\s*\.\}")
+IMPORT_LINE = re.compile(r"^\s*import\s+(.+)$")
+FROM_IMPORT_LINE = re.compile(r"^\s*from\s+([^\s]+)\s+import\b")
+EXPORT_LINE = re.compile(r"^\s*export\s+(.+)$")
 
 CONTINUATION_CHARS = "(,:{[="
 
@@ -204,6 +208,9 @@ class Surface:
         self.routines: dict[str, set[str]] = {}
         self.values: dict[str, str] = {}
         self.types: dict[str, TypeEntry] = {}
+        # Local module stems imported and re-export entries (`(mod_stem|None, sym)`).
+        self.imports: set[str] = set()
+        self.exports: list[tuple[str | None, str]] = []
         # Export-marked names the parser could not classify (fail-closed).
         self.unknown: list[str] = []
 
@@ -331,12 +338,76 @@ def parse_module(text: str) -> Surface:
                 continue
         i += 1
         offset += len(line) + 1
+    # Parse local import stems and `export` re-export statements (including
+    # multi-line comma/bracket continuations) so moved+re-exported symbols can
+    # be verified against their new home module.
+    clean_lines = strip_comments(text).splitlines()
+    stmt_buf: str | None = None
+    stmts: list[str] = []
+    for raw_ln in clean_lines:
+        s = raw_ln.strip()
+        if stmt_buf is not None:
+            if not s:
+                stmts.append(stmt_buf)
+                stmt_buf = None
+                continue
+            stmt_buf += " " + s
+            if not s.endswith((",", "[")):
+                stmts.append(stmt_buf)
+                stmt_buf = None
+        elif re.match(r"^(?:import|from|export)\b", s):
+            if s.endswith((",", "[")):
+                stmt_buf = s
+            else:
+                stmts.append(s)
+    if stmt_buf is not None:
+        stmts.append(stmt_buf)
+
+    for st in stmts:
+        m_from = FROM_IMPORT_LINE.match(st)
+        if m_from:
+            stem = m_from.group(1).strip().strip('"').split("/")[-1].split(".")[0]
+            if stem:
+                surface.imports.add(stem)
+            continue
+        m_imp = IMPORT_LINE.match(st)
+        if m_imp:
+            body = re.sub(r"\{\.[^}]*\.\}", "", m_imp.group(1))
+            # Expand `prefix/[a, b]` groups into individual module entries.
+            body = re.sub(
+                r"[^\s,\[]+\[([^\]]*)\]",
+                lambda g: ",".join(x.strip() for x in g.group(1).split(",")),
+                body,
+            )
+            for item in body.split(","):
+                tok = item.strip().split(" as ")[0].strip().strip('"')
+                if not tok:
+                    continue
+                stem = tok.split("/")[-1].split(".")[0]
+                if stem:
+                    surface.imports.add(stem)
+            continue
+        m_exp = EXPORT_LINE.match(st)
+        if m_exp:
+            for item in m_exp.group(1).split(","):
+                tok = item.strip()
+                if not tok:
+                    continue
+                if "." in tok:
+                    mod_part, sym_part = tok.rsplit(".", 1)
+                    mod_stem = mod_part.strip().split("/")[-1]
+                    sym_name = sym_part.strip().strip("`")
+                    if mod_stem and sym_name:
+                        surface.exports.append((mod_stem, sym_name))
+                else:
+                    surface.exports.append((None, tok.strip("`")))
+
     # Fail closed on export shapes the parser did not classify: an export
     # marker whose name is nowhere in the recorded surface means a
     # declaration form this parser does not know (e.g. a const guarded by a
     # `when` block), and it must not enter the surface silently.
     known = surface.known_names()
-    for line in strip_comments(text).splitlines():
+    for line in clean_lines:
         match = EXPORT_SHAPE.match(line)
         if match:
             name = match.group(1) or match.group(2)
@@ -421,8 +492,143 @@ DEPRECATION_NOTE = (
 )
 
 
+def resolve_reexported(
+    module_name: str,
+    sym: str,
+    kind: str,
+    new_modules: dict[str, Surface] | None,
+) -> str | None:
+    """If `new_modules[module_name]` re-exports `sym` (of `kind`: routines/values/types)
+    from another local module in `new_modules`, return that target module path."""
+    if not new_modules or module_name not in new_modules:
+        return None
+    surface = new_modules[module_name]
+    stem_to_mod: dict[str, str] = {}
+    for mod_path in new_modules:
+        stem = pathlib.Path(mod_path).stem
+        stem_to_mod[stem] = mod_path
+
+    def has_sym(mod_path: str) -> bool:
+        target = new_modules[mod_path]
+        return sym in getattr(target, kind)
+
+    for exp_mod, exp_sym in surface.exports:
+        if exp_mod is not None:
+            if exp_sym == sym and exp_mod in stem_to_mod:
+                target_path = stem_to_mod[exp_mod]
+                if target_path != module_name and has_sym(target_path):
+                    return target_path
+        else:
+            if exp_sym in stem_to_mod and exp_sym in surface.imports:
+                target_path = stem_to_mod[exp_sym]
+                if target_path != module_name and has_sym(target_path):
+                    return target_path
+            if exp_sym == sym:
+                for imp in sorted(surface.imports):
+                    target_path = stem_to_mod.get(imp)
+                    if target_path and target_path != module_name and has_sym(target_path):
+                        return target_path
+    return None
+
+
+def _diff_routine_sym(
+    name: str,
+    sym: str,
+    old_sigs: set[str],
+    new_sigs: set[str],
+    failures: list[str],
+    additions: list[str],
+    default_changes: list[str],
+    deprecations: list[str],
+) -> None:
+    gone = sorted(old_sigs - new_sigs)
+    arrived = sorted(new_sigs - old_sigs)
+    dep_pool: dict[str, list[str]] = {}
+    for sig in arrived:
+        dep_pool.setdefault(strip_deprecated(sig), []).append(sig)
+    remaining_gone: list[str] = []
+    for sig in gone:
+        match = dep_pool.get(strip_deprecated(sig))
+        if match:
+            new_sig = match.pop(0)
+            if "deprecated" in new_sig and "deprecated" not in sig:
+                kind = "deprecation announced"
+            elif "deprecated" in sig and "deprecated" not in new_sig:
+                kind = "deprecation lifted"
+            else:
+                kind = "deprecation changed"
+            deprecations.append(
+                f"{name}: {kind} {sym}"
+                f"\n    OLD {sig}\n    NEW {new_sig}"
+            )
+        else:
+            remaining_gone.append(sig)
+    arrived = [sig for sigs in dep_pool.values() for sig in sigs]
+    gone = remaining_gone
+    skeletons: dict[str, list[str]] = {}
+    for sig in arrived:
+        skeletons.setdefault(strip_defaults(sig), []).append(sig)
+    for sig in gone:
+        match = skeletons.get(strip_defaults(sig))
+        if match:
+            new_sig = match.pop(0)
+            default_changes.append(
+                f"{name}: default changed {sym}"
+                f"\n    OLD {sig}\n    NEW {new_sig}"
+            )
+        else:
+            note = DEPRECATION_NOTE if "deprecated" in sig else ""
+            failures.append(f"{name}: signature changed {sym}{note}\n    OLD {sig}")
+    for sigs in skeletons.values():
+        for sig in sigs:
+            additions.append(f"{name}: added overload {sym}: {sig[:120]}")
+
+
+def _diff_type_sym(
+    name: str,
+    sym: str,
+    o: TypeEntry,
+    n: TypeEntry,
+    failures: list[str],
+    additions: list[str],
+    deprecations: list[str],
+) -> None:
+    if o.kind != n.kind:
+        failures.append(
+            f"{name}: type changed {sym}\n    OLD {o.sig[:160]}\n    NEW {n.sig[:160]}"
+        )
+        return
+    if o.sig != n.sig:
+        if strip_deprecated(o.sig) == strip_deprecated(n.sig):
+            deprecations.append(
+                f"{name}: deprecation changed {sym}"
+                f"\n    OLD {o.sig[:160]}\n    NEW {n.sig[:160]}"
+            )
+        else:
+            failures.append(
+                f"{name}: type changed {sym}\n    OLD {o.sig[:160]}\n    NEW {n.sig[:160]}"
+            )
+            return
+    if o.members is None or n.members is None:
+        return
+    for field in sorted(set(o.members) - set(n.members)):
+        failures.append(f"{name}: removed {sym}.{field}")
+    for field in sorted(set(n.members) - set(o.members)):
+        additions.append(f"{name}: added {sym}.{field}")
+    for field in sorted(set(o.members) & set(n.members)):
+        if o.members[field] != n.members[field]:
+            failures.append(
+                f"{name}: field retyped {sym}.{field}"
+                f"\n    OLD {o.members[field][:120]}\n    NEW {n.members[field][:120]}"
+            )
+
+
 def diff_module(
-    name: str, old: Surface, new: Surface
+    name: str,
+    old: Surface,
+    new: Surface,
+    new_modules: dict[str, Surface] | None = None,
+    relocated: list[str] | None = None,
 ) -> tuple[list[str], list[str], list[str], list[str]]:
     """Return (failures, additions, default_changes, deprecations) lines."""
     failures: list[str] = []
@@ -431,64 +637,49 @@ def diff_module(
     deprecations: list[str] = []
 
     for sym in sorted(set(old.routines) - set(new.routines)):
-        note = DEPRECATION_NOTE if any("deprecated" in s for s in old.routines[sym]) else ""
-        failures.append(f"{name}: removed routine {sym}{note}")
+        target = resolve_reexported(name, sym, "routines", new_modules)
+        if target is not None and new_modules is not None:
+            before = len(failures)
+            _diff_routine_sym(
+                name, sym, old.routines[sym], new_modules[target].routines[sym],
+                failures, additions, default_changes, deprecations,
+            )
+            if len(failures) == before and relocated is not None:
+                relocated.append(f"{name}: relocated routine {sym} -> {target} (re-exported)")
+        else:
+            note = DEPRECATION_NOTE if any("deprecated" in s for s in old.routines[sym]) else ""
+            failures.append(f"{name}: removed routine {sym}{note}")
     for sym in sorted(set(new.routines) - set(old.routines)):
         additions.append(f"{name}: added routine {sym}")
     for sym in sorted(set(old.routines) & set(new.routines)):
-        gone = sorted(old.routines[sym] - new.routines[sym])
-        arrived = sorted(new.routines[sym] - old.routines[sym])
-        # Deprecation pairing first: signatures equal once the `deprecated`
-        # pragma tag is stripped differ only by that tag (added, reworded, or
-        # lifted). The policy announces deprecation one minor before removal,
-        # so this is reported, not failed. Pairing runs before the
-        # default-value pass so an overload that only gained
-        # `{.deprecated.}` is not misread as a signature change.
-        dep_pool: dict[str, list[str]] = {}
-        for sig in arrived:
-            dep_pool.setdefault(strip_deprecated(sig), []).append(sig)
-        remaining_gone: list[str] = []
-        for sig in gone:
-            match = dep_pool.get(strip_deprecated(sig))
-            if match:
-                new_sig = match.pop(0)
-                if "deprecated" in new_sig and "deprecated" not in sig:
-                    kind = "deprecation announced"
-                elif "deprecated" in sig and "deprecated" not in new_sig:
-                    kind = "deprecation lifted"
-                else:
-                    kind = "deprecation changed"
-                deprecations.append(
-                    f"{name}: {kind} {sym}"
-                    f"\n    OLD {sig}\n    NEW {new_sig}"
-                )
-            else:
-                remaining_gone.append(sig)
-        arrived = [sig for sigs in dep_pool.values() for sig in sigs]
-        gone = remaining_gone
-        # Pair signatures that differ only in default values: same skeleton
-        # after stripping defaults means every caller still compiles.
-        skeletons: dict[str, list[str]] = {}
-        for sig in arrived:
-            skeletons.setdefault(strip_defaults(sig), []).append(sig)
-        for sig in gone:
-            match = skeletons.get(strip_defaults(sig))
-            if match:
-                new_sig = match.pop(0)
-                default_changes.append(
-                    f"{name}: default changed {sym}"
-                    f"\n    OLD {sig}\n    NEW {new_sig}"
-                )
-            else:
-                note = DEPRECATION_NOTE if "deprecated" in sig else ""
-                failures.append(f"{name}: signature changed {sym}{note}\n    OLD {sig}")
-        for sigs in skeletons.values():
-            for sig in sigs:
-                additions.append(f"{name}: added overload {sym}: {sig[:120]}")
+        _diff_routine_sym(
+            name, sym, old.routines[sym], new.routines[sym],
+            failures, additions, default_changes, deprecations,
+        )
 
     for sym in sorted(set(old.values) - set(new.values)):
-        note = DEPRECATION_NOTE if "deprecated" in old.values[sym] else ""
-        failures.append(f"{name}: removed {sym}{note}")
+        target = resolve_reexported(name, sym, "values", new_modules)
+        if target is not None and new_modules is not None:
+            old_val = old.values[sym]
+            new_val = new_modules[target].values[sym]
+            if old_val == new_val:
+                if relocated is not None:
+                    relocated.append(f"{name}: relocated {sym} -> {target} (re-exported)")
+            elif strip_deprecated(old_val) == strip_deprecated(new_val):
+                deprecations.append(
+                    f"{name}: deprecation changed {sym}"
+                    f"\n    OLD {old_val[:160]}\n    NEW {new_val[:160]}"
+                )
+                if relocated is not None:
+                    relocated.append(f"{name}: relocated {sym} -> {target} (re-exported)")
+            else:
+                failures.append(
+                    f"{name}: value changed {sym}\n    OLD {old_val[:160]}"
+                    f"\n    NEW {new_val[:160]}"
+                )
+        else:
+            note = DEPRECATION_NOTE if "deprecated" in old.values[sym] else ""
+            failures.append(f"{name}: removed {sym}{note}")
     for sym in sorted(set(new.values) - set(old.values)):
         additions.append(f"{name}: added {sym}")
     for sym in sorted(set(old.values) & set(new.values)):
@@ -505,11 +696,6 @@ def diff_module(
                 and VERSION_VALUE.fullmatch(old.values[sym])
                 and VERSION_VALUE.fullmatch(new.values[sym])
             ):
-                # Release-mechanical: the version constant changes every
-                # release by design; release.yml separately refuses a tag
-                # whose qummyVersion does not match it. Pinned to the one
-                # module that defines it, and both sides must be string
-                # literals — a type change here breaks every reader.
                 additions.append(
                     f"{name}: version constant bumped {sym} "
                     f"({old.values[sym]} -> {new.values[sym]})"
@@ -521,41 +707,46 @@ def diff_module(
             )
 
     for sym in sorted(set(old.types) - set(new.types)):
-        note = DEPRECATION_NOTE if "deprecated" in old.types[sym].sig else ""
-        failures.append(f"{name}: removed type {sym}{note}")
+        target = resolve_reexported(name, sym, "types", new_modules)
+        if target is not None and new_modules is not None:
+            before = len(failures)
+            _diff_type_sym(
+                name, sym, old.types[sym], new_modules[target].types[sym],
+                failures, additions, deprecations,
+            )
+            if len(failures) == before and relocated is not None:
+                relocated.append(f"{name}: relocated type {sym} -> {target} (re-exported)")
+        else:
+            note = DEPRECATION_NOTE if "deprecated" in old.types[sym].sig else ""
+            failures.append(f"{name}: removed type {sym}{note}")
     for sym in sorted(set(new.types) - set(old.types)):
         additions.append(f"{name}: added type {sym}")
     for sym in sorted(set(old.types) & set(new.types)):
-        o, n = old.types[sym], new.types[sym]
-        if o.kind != n.kind:
-            failures.append(
-                f"{name}: type changed {sym}\n    OLD {o.sig[:160]}\n    NEW {n.sig[:160]}"
-            )
-            continue
-        if o.sig != n.sig:
-            if strip_deprecated(o.sig) == strip_deprecated(n.sig):
-                deprecations.append(
-                    f"{name}: deprecation changed {sym}"
-                    f"\n    OLD {o.sig[:160]}\n    NEW {n.sig[:160]}"
-                )
-            else:
-                failures.append(
-                    f"{name}: type changed {sym}\n    OLD {o.sig[:160]}\n    NEW {n.sig[:160]}"
-                )
-                continue
-        if o.members is None or n.members is None:
-            continue
-        for field in sorted(set(o.members) - set(n.members)):
-            failures.append(f"{name}: removed {sym}.{field}")
-        for field in sorted(set(n.members) - set(o.members)):
-            additions.append(f"{name}: added {sym}.{field}")
-        for field in sorted(set(o.members) & set(n.members)):
-            if o.members[field] != n.members[field]:
-                failures.append(
-                    f"{name}: field retyped {sym}.{field}"
-                    f"\n    OLD {o.members[field][:120]}\n    NEW {n.members[field][:120]}"
-                )
+        _diff_type_sym(
+            name, sym, old.types[sym], new.types[sym],
+            failures, additions, deprecations,
+        )
     return failures, additions, default_changes, deprecations
+
+
+def apply_waivers(
+    failures: list[str],
+    baseline_ref: str,
+    waivers_data: dict[str, dict],
+) -> tuple[list[str], list[str]]:
+    """Split `failures` into (unwaived, waived) by exact line match for `baseline_ref`."""
+    entry = waivers_data.get(baseline_ref)
+    if not entry:
+        return failures, []
+    allowed = set(entry.get("allow", []))
+    remaining: list[str] = []
+    waived: list[str] = []
+    for item in failures:
+        if item in allowed:
+            waived.append(item)
+        else:
+            remaining.append(item)
+    return remaining, waived
 
 
 def self_test() -> int:
@@ -679,6 +870,95 @@ def self_test() -> int:
     f, a, d, dep = diff_module("m.nim", old, parse_module("proc foo*(x: int): int = x\n"))
     check(not f and not a and not d and not dep, "identical modules diff clean")
 
+    # Relocated type with `export` re-export passes as relocated, not breaking.
+    old_router = parse_module("type\n  Middleware* = proc(x: int) {.gcsafe.}\n")
+    new_types = parse_module("type\n  Middleware* = proc(x: int) {.gcsafe.}\n")
+    new_router_reexp = parse_module(
+        "import ./server_types\nexport server_types.Middleware\n"
+    )
+    rel: list[str] = []
+    f, _, _, _ = diff_module(
+        "src/qummy/routers.nim",
+        old_router,
+        new_router_reexp,
+        new_modules={
+            "src/qummy/routers.nim": new_router_reexp,
+            "src/qummy/server_types.nim": new_types,
+        },
+        relocated=rel,
+    )
+    check(not f and len(rel) == 1, "relocated type with re-export is non-breaking")
+
+    # Relocated type WITHOUT `export` re-export fails as removed.
+    new_router_no_exp = parse_module("import ./server_types\n")
+    rel = []
+    f, _, _, _ = diff_module(
+        "src/qummy/routers.nim",
+        old_router,
+        new_router_no_exp,
+        new_modules={
+            "src/qummy/routers.nim": new_router_no_exp,
+            "src/qummy/server_types.nim": new_types,
+        },
+        relocated=rel,
+    )
+    check(
+        any("removed type Middleware" in line for line in f) and not rel,
+        "relocated type without re-export fails the gate",
+    )
+
+    # Relocated type with re-export BUT incompatible retype still fails.
+    new_types_retyped = parse_module("type\n  Middleware* = proc(x: string) {.gcsafe.}\n")
+    rel = []
+    f, _, _, _ = diff_module(
+        "src/qummy/routers.nim",
+        old_router,
+        new_router_reexp,
+        new_modules={
+            "src/qummy/routers.nim": new_router_reexp,
+            "src/qummy/server_types.nim": new_types_retyped,
+        },
+        relocated=rel,
+    )
+    check(
+        any("type changed Middleware" in line for line in f) and not rel,
+        "retyped relocated symbol fails despite re-export",
+    )
+
+    # Relocated routine with unqualified re-export passes.
+    old_mod = parse_module("proc helper*(x: int): int = x\n")
+    new_leaf = parse_module("proc helper*(x: int): int = x\n")
+    new_mod_reexp = parse_module("import ./leaf\nexport helper\n")
+    rel = []
+    f, _, _, _ = diff_module(
+        "src/mod.nim",
+        old_mod,
+        new_mod_reexp,
+        new_modules={"src/mod.nim": new_mod_reexp, "src/leaf.nim": new_leaf},
+        relocated=rel,
+    )
+    check(not f and len(rel) == 1, "relocated routine with unqualified re-export passes")
+
+    # Exact waivers: waive only listed lines for the matching baseline ref;
+    # unwaived failures and wrong-baseline refs still fail closed.
+    waivers = {
+        "0.12.0": {"allow": ["m.nim: removed Obj.a"]}
+    }
+    rem, w = apply_waivers(["m.nim: removed Obj.a"], "0.12.0", waivers)
+    check(not rem and w == ["m.nim: removed Obj.a"], "exact waiver passes matching failure")
+    rem, w = apply_waivers(
+        ["m.nim: removed Obj.a", "m.nim: removed Obj.b"], "0.12.0", waivers
+    )
+    check(
+        rem == ["m.nim: removed Obj.b"] and w == ["m.nim: removed Obj.a"],
+        "unwaived failure still fails alongside a waiver",
+    )
+    rem, w = apply_waivers(["m.nim: removed Obj.a"], "0.13.0", waivers)
+    check(
+        rem == ["m.nim: removed Obj.a"] and not w,
+        "waivers do not leak across baseline refs",
+    )
+
     if problems:
         for label in problems:
             print(f"self-test FAIL: {label}", file=sys.stderr)
@@ -687,11 +967,24 @@ def self_test() -> int:
     return 0
 
 
+DEFAULT_WAIVERS = pathlib.Path(__file__).resolve().parent / "api_surface_waivers.json"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("old", nargs="?", help="baseline ref (tag, branch, or SHA)")
     parser.add_argument("new", nargs="?", help="candidate ref")
     parser.add_argument("--repo", default=str(pathlib.Path(__file__).resolve().parent.parent))
+    parser.add_argument(
+        "--waivers",
+        default=str(DEFAULT_WAIVERS),
+        help="JSON file of exact breaking-line waivers keyed by baseline ref",
+    )
+    parser.add_argument(
+        "--no-waivers",
+        action="store_true",
+        help="ignore waivers and report every breaking diff",
+    )
     parser.add_argument(
         "--self-test",
         action="store_true",
@@ -703,6 +996,12 @@ def main() -> int:
         return self_test()
     if not args.old or not args.new:
         parser.error("old and new refs are required unless --self-test is given")
+
+    waivers_data: dict[str, dict] = {}
+    if not args.no_waivers and args.waivers:
+        wpath = pathlib.Path(args.waivers)
+        if wpath.is_file():
+            waivers_data = json.loads(wpath.read_text(encoding="utf-8"))
 
     with tempfile.TemporaryDirectory() as tmp:
         old_dir = pathlib.Path(tmp, "old")
@@ -716,6 +1015,7 @@ def main() -> int:
     additions: list[str] = []
     default_changes: list[str] = []
     deprecations: list[str] = []
+    relocated: list[str] = []
     for module in sorted(set(old) | set(new)):
         if module not in new:
             failures.append(f"{module}: module removed")
@@ -725,11 +1025,18 @@ def main() -> int:
                 f"{module}: added module ({surface.total()} exported symbols)"
             )
         else:
-            f, a, d, dep = diff_module(module, old[module], new[module])
+            f, a, d, dep = diff_module(
+                module, old[module], new[module],
+                new_modules=new, relocated=relocated,
+            )
             failures.extend(f)
             additions.extend(a)
             default_changes.extend(d)
             deprecations.extend(dep)
+
+    failures, waived = apply_waivers(failures, args.old, waivers_data)
+
+    # Unparsed export shapes are never waivable (fail-closed).
     for side, modules in (("baseline", old), ("candidate", new)):
         for module in sorted(modules):
             for sym in modules[module].unknown:
@@ -746,12 +1053,19 @@ def main() -> int:
     print(f"added ({len(additions)}):")
     for line in additions:
         print(f"  {line}")
+    print(f"relocated ({len(relocated)}):")
+    for line in relocated:
+        print(f"  {line}")
     print(f"default-changed ({len(default_changes)}):")
     for line in default_changes:
         print(f"  {line}")
     print(f"deprecated ({len(deprecations)}):")
     for line in deprecations:
         print(f"  {line}")
+    if waived:
+        print(f"waived ({len(waived)} for baseline {args.old}):")
+        for line in waived:
+            print(f"  {line}")
     if failures:
         print(f"breaking ({len(failures)}):", file=sys.stderr)
         for line in failures:
