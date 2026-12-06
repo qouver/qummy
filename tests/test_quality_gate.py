@@ -24,6 +24,22 @@ def _unique_lines(prefix: str, count: int) -> str:
     return "\n".join(f"let {prefix}_{i} = {i}" for i in range(1, count + 1)) + "\n"
 
 
+REPEATED_BLOCK = "\n".join(
+    [
+        "proc dupStep(x: int): int =",
+        "  var acc = x + 1",
+        "  acc = acc * 2",
+        "  acc = acc - 3",
+        "  acc = acc + 4",
+        "  acc = acc * 5",
+        "  acc = acc - 6",
+        "  acc = acc + 7",
+        "  acc = acc * 8",
+        "  result = acc",
+    ]
+)
+
+
 class QualityGateRulesTest(unittest.TestCase):
     def test_clean_tree_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,34 +107,19 @@ class QualityGateRulesTest(unittest.TestCase):
             self.assertEqual(by_loc[listener_over].scope, "new")
             self.assertEqual(by_loc[future_over].scope, "new")
 
-    def test_duplication_breach_and_comment_exclusion(self) -> None:
-        repeated_block = "\n".join(
-            [
-                "proc dupStep(x: int): int =",
-                "  var acc = x + 1",
-                "  acc = acc * 2",
-                "  acc = acc - 3",
-                "  acc = acc + 4",
-                "  acc = acc * 5",
-                "  acc = acc - 6",
-                "  acc = acc + 7",
-                "  acc = acc * 8",
-                "  result = acc",
-            ]
-        )
-
+    def test_duplication_breach_at_or_above_threshold(self) -> None:
         # Cross-file duplication >= 3.0% (20 duplicated lines out of 200 = 10.0%).
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_file(
                 root,
                 "src/qummy.nim",
-                _unique_lines("a", 90) + "\n# leading comment\n" + repeated_block + "\n",
+                _unique_lines("a", 90) + "\n# leading comment\n" + REPEATED_BLOCK + "\n",
             )
             # Re-indent and interleave blank/comment lines in second copy: still matches!
             spaced_copy = "\n".join(
                 f"  {line}  # inline note" if idx % 2 == 0 else f"\n    {line}"
-                for idx, line in enumerate(repeated_block.splitlines())
+                for idx, line in enumerate(REPEATED_BLOCK.splitlines())
             )
             _write_file(
                 root,
@@ -136,18 +137,19 @@ class QualityGateRulesTest(unittest.TestCase):
                 self.assertEqual(len(parts), 4)
                 self.assertEqual(parts[0], "QG-DUPLICATION")
 
+    def test_duplication_passes_below_threshold(self) -> None:
         # Duplication strictly below 3.0% (20 duplicated lines out of 720 = 2.78%) must pass.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_file(
                 root,
                 "src/qummy.nim",
-                _unique_lines("p", 350) + "\n" + repeated_block + "\n",
+                _unique_lines("p", 350) + "\n" + REPEATED_BLOCK + "\n",
             )
             _write_file(
                 root,
                 "src/qummy/helpers.nim",
-                _unique_lines("q", 350) + "\n" + repeated_block + "\n",
+                _unique_lines("q", 350) + "\n" + REPEATED_BLOCK + "\n",
             )
 
             report = qg.run_gate(root)
@@ -155,6 +157,7 @@ class QualityGateRulesTest(unittest.TestCase):
             self.assertGreater(report.duplication_pct, 0.0)
             self.assertLess(report.duplication_pct, 3.0)
 
+    def test_duplication_excludes_comment_blocks(self) -> None:
         # Identical 12-line comment blocks must NOT count as duplicated code.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -165,6 +168,40 @@ class QualityGateRulesTest(unittest.TestCase):
             report = qg.run_gate(root)
             self.assertTrue(report.passed, report.violations)
             self.assertEqual(report.duplicated_lines, 0)
+
+    def test_empty_source_tree_triggers_qg_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            report = qg.run_gate(Path(tmp))
+            self.assertFalse(report.passed)
+            self.assertEqual(report.files_checked, 0)
+            self.assertEqual([v.rule_id for v in report.violations], ["QG-CONFIG"])
+
+    def test_nested_block_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(
+                root,
+                "src/qummy/cookies.nim",
+                "\n".join(
+                    [
+                        "#[ outer",
+                        "  #[ inner",
+                        "    discard",
+                        "  ]#",
+                        "  discard",
+                        "]#",
+                        "proc after() =",
+                        "  discard",
+                    ]
+                )
+                + "\n",
+            )
+            report = qg.run_gate(root)
+            self.assertFalse(report.passed)
+            self.assertEqual(
+                [(v.rule_id, v.location) for v in report.violations],
+                [("QG-BARE-DISCARD", "src/qummy/cookies.nim:8")],
+            )
 
     def test_todo_fixme_xxx_breach(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
