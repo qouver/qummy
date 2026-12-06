@@ -175,9 +175,11 @@ class QualityGateRulesTest(unittest.TestCase):
                 "\n".join(
                     [
                         "# clean comment about methodology and prefix",
+                        'let literal = "TODO FIXME XXX inside string"',
                         "# TODO: clean this up",
                         "let a = 1 # FIXME handle edge case",
                         "# XXX temporary workaround",
+                        "#[ TODO inside block comment ]#",
                     ]
                 )
                 + "\n",
@@ -189,10 +191,25 @@ class QualityGateRulesTest(unittest.TestCase):
             self.assertEqual(
                 [(v.location, v.actual_vs_limit) for v in todo_violations],
                 [
-                    ("src/qummy.nim:2", "found TODO vs 0 allowed"),
-                    ("src/qummy.nim:3", "found FIXME vs 0 allowed"),
-                    ("src/qummy.nim:4", "found XXX vs 0 allowed"),
+                    ("src/qummy.nim:3", "found TODO vs 0 allowed"),
+                    ("src/qummy.nim:4", "found FIXME vs 0 allowed"),
+                    ("src/qummy.nim:5", "found XXX vs 0 allowed"),
+                    ("src/qummy.nim:6", "found TODO vs 0 allowed"),
                 ],
+            )
+
+    def test_discover_source_files_recurses_subdirectories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_file(root, "src/qummy.nim", _unique_lines("entry", 5))
+            _write_file(root, "src/qummy/sub/nested.nim", "proc f() =\n  discard\n")
+
+            report = qg.run_gate(root)
+            self.assertEqual(report.files_checked, 2)
+            self.assertFalse(report.passed)
+            self.assertEqual(
+                [(v.rule_id, v.location) for v in report.violations],
+                [("QG-BARE-DISCARD", "src/qummy/sub/nested.nim:2")],
             )
 
     def test_bare_discard_on_new_modules_only(self) -> None:

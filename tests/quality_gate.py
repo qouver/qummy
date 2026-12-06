@@ -21,35 +21,29 @@ import re
 import sys
 
 
-# Measured baseline ceilings. Locked after A4 (2a86008) and raised once, in
-# 0.9.0, for the two files that grew with features that belong in them:
-# reactor.nim for sendfile teardown and the file-transfer deadline,
-# response_io.nim for the file body send path, qummy.nim for `serveUnix`
-# the trusted-proxy/per-peer config and `metrics()`, reactor.nim for the
-# per-peer cap.
-# Every other ceiling is unchanged.
-# Shrinking ratchet: refactored core files stay bounded at their locked ceilings,
-# while all brand-new modules (listener.nim, 0.9.0 modules, and any future module)
-# are capped at NEW_MODULE_MAX_LINES.
+NEW_MODULE_MAX_LINES = 600
+
+# Legacy modules retain `"baseline"` scope (exempt from QG-BARE-DISCARD).
+# Sub-600 legacy modules are capped at NEW_MODULE_MAX_LINES; the seven larger
+# legacy modules keep their locked ceilings. Every other module is `"new"` and
+# capped at NEW_MODULE_MAX_LINES. Never raise a ceiling to fit a change.
 BASELINE_FILE_LIMITS: dict[str, int] = {
-    "src/qummy.nim": 640,
+    "src/qummy.nim": NEW_MODULE_MAX_LINES,
     "src/qummy/reactor.nim": 1240,
-    "src/qummy/common.nim": 900,
-    "src/qummy/compression.nim": 900,
-    "src/qummy/fileloggers.nim": 900,
+    "src/qummy/common.nim": NEW_MODULE_MAX_LINES,
+    "src/qummy/compression.nim": NEW_MODULE_MAX_LINES,
+    "src/qummy/fileloggers.nim": NEW_MODULE_MAX_LINES,
     "src/qummy/http_conn.nim": 900,
-    "src/qummy/http_parse.nim": 900,
-    "src/qummy/internal.nim": 900,
+    "src/qummy/http_parse.nim": NEW_MODULE_MAX_LINES,
+    "src/qummy/internal.nim": NEW_MODULE_MAX_LINES,
     "src/qummy/multipart.nim": 900,
     "src/qummy/response_io.nim": 925,
     "src/qummy/routers.nim": 900,
     "src/qummy/server_types.nim": 900,
     "src/qummy/workers.nim": 900,
-    "src/qummy/ws_conn.nim": 900,
-    "src/qummy/ws_frames.nim": 900,
+    "src/qummy/ws_conn.nim": NEW_MODULE_MAX_LINES,
+    "src/qummy/ws_frames.nim": NEW_MODULE_MAX_LINES,
 }
-
-NEW_MODULE_MAX_LINES = 600
 
 DUPLICATION_WINDOW_LINES = 10
 DUPLICATION_MAX_PCT = 3.0
@@ -101,14 +95,14 @@ def classify_file(rel_path: str) -> tuple[str, int]:
 
 
 def discover_source_files(root: Path) -> list[tuple[str, Path]]:
-    """Return sorted (posix_rel_path, abs_path) pairs for src/qummy.nim and src/qummy/*.nim."""
+    """Return sorted (posix_rel_path, abs_path) pairs for src/qummy.nim and src/qummy/**/*.nim."""
     files: list[tuple[str, Path]] = []
     entry = root / "src" / "qummy.nim"
     if entry.is_file():
         files.append(("src/qummy.nim", entry))
     pkg_dir = root / "src" / "qummy"
     if pkg_dir.is_dir():
-        for path in sorted(pkg_dir.glob("*.nim")):
+        for path in sorted(pkg_dir.rglob("*.nim")):
             if path.is_file():
                 files.append((path.relative_to(root).as_posix(), path))
     return files
@@ -184,9 +178,13 @@ def parse_nim_lines(text: str) -> list[ParsedLine]:
                     i += 2
                 elif raw.startswith("]##", i):
                     block_comment_depth -= 1
+                    if block_comment_depth == 0:
+                        comment_chunks.append(" ")
                     i += 3
                 elif raw.startswith("]#", i):
                     block_comment_depth -= 1
+                    if block_comment_depth == 0:
+                        comment_chunks.append(" ")
                     i += 2
                 else:
                     comment_chunks.append(raw[i])
@@ -258,7 +256,7 @@ def parse_nim_lines(text: str) -> list[ParsedLine]:
 
             if ch == "#":
                 rest = raw[i + 1 :].lstrip("#")
-                comment_chunks.append(rest)
+                comment_chunks.append(" " + rest)
                 break
 
             code_chars.append(ch)
@@ -271,7 +269,7 @@ def parse_nim_lines(text: str) -> list[ParsedLine]:
                 raw=raw,
                 code="".join(code_chars),
                 masked_code="".join(masked_chars),
-                inline_comment=" ".join(c.strip() for c in comment_chunks if c.strip()),
+                inline_comment="".join(comment_chunks).strip(),
                 started_in_multiline_str=started_in_multiline_str,
             )
         )
@@ -297,7 +295,7 @@ def _check_todo_markers(rel_path: str, parsed_lines: list[ParsedLine]) -> list[V
     scope, _ = classify_file(rel_path)
     violations: list[Violation] = []
     for pl in parsed_lines:
-        match = TODO_PATTERN.search(pl.raw)
+        match = TODO_PATTERN.search(pl.inline_comment)
         if match:
             violations.append(
                 Violation(
