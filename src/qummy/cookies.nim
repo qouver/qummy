@@ -3,7 +3,12 @@
 ## attacker-controlled text that ends up in a response header, so anything that
 ## could break the header out of its line is rejected with `ValueError`.
 
-import ./server_types, ./response_io, std/strutils, webby/httpheaders
+import ./http_parse, ./server_types, ./response_io, std/strutils,
+  webby/httpheaders
+
+const
+  hostPrefix = "__host-"
+  securePrefix = "__secure-"
 
 type
   SameSite* = enum
@@ -27,16 +32,11 @@ proc isCookieOctet(c: char): bool {.inline, raises: [].} =
   c == '!' or (o >= 0x23 and o <= 0x2B) or (o >= 0x2D and o <= 0x3A) or
     (o >= 0x3C and o <= 0x5B) or (o >= 0x5D and o <= 0x7E)
 
-proc isToken(c: char): bool {.inline, raises: [].} =
-  ## RFC 9110 5.6.2 tchar, which is what a cookie name has to be.
-  c in {'!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|',
-    '~'} or c in {'0'..'9'} or c in {'a'..'z'} or c in {'A'..'Z'}
-
 proc validCookieName(name: string): bool {.raises: [].} =
   if name.len == 0:
     return false
   for c in name:
-    if not isToken(c):
+    if c notin tchar:
       return false
   true
 
@@ -52,14 +52,6 @@ proc validCookieAttrValue(value: string): bool {.raises: [].} =
   for c in value:
     let o = ord(c)
     if o < 0x20 or o >= 0x7F or c == ';':
-      return false
-  true
-
-proc startsWithIgnoreAsciiCase(s, prefix: string): bool {.inline, raises: [].} =
-  if s.len < prefix.len:
-    return false
-  for i in 0 ..< prefix.len:
-    if toLowerAscii(s[i]) != toLowerAscii(prefix[i]):
       return false
   true
 
@@ -136,13 +128,15 @@ proc formatSetCookie*(cookie: Cookie): string {.raises: [ValueError], gcsafe.} =
   if cookie.sameSite == ssNone and not cookie.secure:
     # RFC 6265bis 4.1.2.7: browsers reject SameSite=None without Secure.
     raise newException(ValueError, "SameSite=None requires Secure")
-  if startsWithIgnoreAsciiCase(cookie.name, "__Host-"):
+  if cookie.name.len >= hostPrefix.len and
+      eqIgnoreCaseSlice(cookie.name, 0, hostPrefix.len, hostPrefix):
     if not cookie.secure or cookie.path != "/" or cookie.domain.len != 0:
       raise newException(
         ValueError,
         "__Host- cookies require Secure, Path=/ and no Domain"
       )
-  elif startsWithIgnoreAsciiCase(cookie.name, "__Secure-"):
+  elif cookie.name.len >= securePrefix.len and
+      eqIgnoreCaseSlice(cookie.name, 0, securePrefix.len, securePrefix):
     if not cookie.secure:
       raise newException(ValueError, "__Secure- cookies require Secure")
 
@@ -212,8 +206,10 @@ proc deleteCookie*(
   ## cookie prefixes so deleting them satisfies RFC 6265bis.
   let needsSecure =
     secure or
-    startsWithIgnoreAsciiCase(name, "__Host-") or
-    startsWithIgnoreAsciiCase(name, "__Secure-")
+    (name.len >= hostPrefix.len and
+      eqIgnoreCaseSlice(name, 0, hostPrefix.len, hostPrefix)) or
+    (name.len >= securePrefix.len and
+      eqIgnoreCaseSlice(name, 0, securePrefix.len, securePrefix))
   headers.setCookie(Cookie(
     name: name,
     value: "",
