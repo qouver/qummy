@@ -134,13 +134,22 @@ proc formatSetCookie*(cookie: Cookie): string {.raises: [ValueError], gcsafe.} =
     if not cookie.secure:
       raise newException(ValueError, "__Secure- cookies require Secure")
 
-  result = cookie.name & "=" & cookie.value
+  result = newStringOfCap(
+    cookie.name.len + 1 + cookie.value.len +
+    cookie.domain.len + cookie.path.len + 64
+  )
+  result.add cookie.name
+  result.add '='
+  result.add cookie.value
   if cookie.domain.len > 0:
-    result.add "; Domain=" & cookie.domain
+    result.add "; Domain="
+    result.add cookie.domain
   if cookie.path.len > 0:
-    result.add "; Path=" & cookie.path
+    result.add "; Path="
+    result.add cookie.path
   if cookie.maxAge >= 0:
-    result.add "; Max-Age=" & $cookie.maxAge
+    result.add "; Max-Age="
+    result.addInt cookie.maxAge
     if cookie.maxAge == 0:
       # RFC 6265 5.3 also wants Expires for agents that predate Max-Age.
       result.add "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
@@ -202,13 +211,11 @@ proc deleteCookie*(
       eqIgnoreCaseSlice(name, 0, hostPrefix.len, hostPrefix)) or
     (name.len >= securePrefix.len and
       eqIgnoreCaseSlice(name, 0, securePrefix.len, securePrefix))
-  headers.setCookie(Cookie(
-    name: name,
-    value: "",
-    path: path,
-    domain: domain,
-    maxAge: 0,
-    httpOnly: true,
-    secure: needsSecure,
-    sameSite: ssLax
+  headers.setCookie(newCookie(
+    name,
+    "",
+    path = path,
+    secure = needsSecure,
+    maxAge = 0,
+    domain = domain
   ))
