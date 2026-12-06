@@ -12,8 +12,8 @@ export ratelimit
 
 type
   CorsConfig* = object
-    ## `allowOrigins` is the only required field: CORS is off until an origin
-    ## is listed, and `"*"` echoes any origin unless credentials are allowed.
+    ## `allowOrigins` is the only required field. CORS stays off until you list
+    ## an origin. `"*"` sends `"*"` unless `allowCredentials` is true.
     allowOrigins*: seq[string]
     allowMethods*: seq[string]
     allowHeaders*: seq[string]
@@ -191,9 +191,8 @@ proc requestIdMiddleware*(
     if not isValidRequestId(id):
       id = nextRequestId()
     request.locals[localKey] = id
-    var headers: HttpHeaders
-    headers[headerName] = id
-    mergeResponseHeaders(request.responseHeaders, headers)
+    if not request.responseHeaders.contains(headerName):
+      request.responseHeaders[headerName] = id
     next(request)
 
 proc recoveryMiddleware*(
@@ -218,7 +217,7 @@ proc recoveryMiddleware*(
         else:
           request.impl.server.log(ErrorLevel, "Recovered handler error: " & e.msg)
           request.respond(500)
-      elif request.impl.server != nil:
+      else:
         request.impl.server.log(
           ErrorLevel,
           "Handler error after the response was committed: " & e.msg
@@ -259,29 +258,46 @@ proc accessLogMiddleware*(
           requestId = request.headers["X-Request-Id"]
         case config.format
         of alfText:
-          var line = "method=" & escapeControlChars(request.httpMethod) &
-            " path=" & escapeControlChars(target) &
-            " status=" & $status &
-            " latency_ms=" & formatFloat(latencyMs, ffDecimal, 2) &
-            " client_ip=" & request.clientIp()
+          var line = newStringOfCap(128 + target.len)
+          line.add "method="
+          line.add escapeControlChars(request.httpMethod)
+          line.add " path="
+          line.add escapeControlChars(target)
+          line.add " status="
+          line.addInt status
+          line.add " latency_ms="
+          line.add formatFloat(latencyMs, ffDecimal, 2)
+          line.add " client_ip="
+          line.add request.clientIp()
           if requestId.len > 0:
-            line.add " request_id=" & escapeControlChars(requestId)
+            line.add " request_id="
+            line.add escapeControlChars(requestId)
           if config.includeUserAgent:
-            line.add " user_agent=" &
-              escapeControlChars(request.headers["User-Agent"])
+            line.add " user_agent="
+            line.add escapeControlChars(request.headers["User-Agent"])
           request.impl.server.log(config.level, line)
         of alfJson:
-          var line = "{\"method\":\"" & jsonEscape(request.httpMethod) &
-            "\",\"path\":\"" & jsonEscape(target) &
-            "\",\"status\":" & $status &
-            ",\"latency_ms\":" & formatFloat(latencyMs, ffDecimal, 2) &
-            ",\"client_ip\":\"" & jsonEscape(request.clientIp()) & "\""
+          var line = newStringOfCap(160 + target.len)
+          line.add "{\"method\":\""
+          line.add jsonEscape(request.httpMethod)
+          line.add "\",\"path\":\""
+          line.add jsonEscape(target)
+          line.add "\",\"status\":"
+          line.addInt status
+          line.add ",\"latency_ms\":"
+          line.add formatFloat(latencyMs, ffDecimal, 2)
+          line.add ",\"client_ip\":\""
+          line.add jsonEscape(request.clientIp())
+          line.add '\"'
           if requestId.len > 0:
-            line.add ",\"request_id\":\"" & jsonEscape(requestId) & "\""
+            line.add ",\"request_id\":\""
+            line.add jsonEscape(requestId)
+            line.add '\"'
           if config.includeUserAgent:
-            line.add ",\"user_agent\":\"" &
-              jsonEscape(request.headers["User-Agent"]) & "\""
-          line.add "}"
+            line.add ",\"user_agent\":\""
+            line.add jsonEscape(request.headers["User-Agent"])
+            line.add '\"'
+          line.add '}'
           request.impl.server.log(config.level, line)
 
 proc bodyLimitMiddleware*(
