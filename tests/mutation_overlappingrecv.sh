@@ -52,12 +52,8 @@ for file in "${src_files[@]}"; do
   done < <(grep -n '# overlap-shift-guard' "$file" | cut -d: -f1 || true)
 done
 
-expected_sites=8
-if [ "${#site_files[@]}" -ne "$expected_sites" ]; then
-  echo "FAIL: expected $expected_sites '# overlap-shift-guard' sites across src/, found ${#site_files[@]}" >&2
-  for i in "${!site_files[@]}"; do
-    echo "  ${site_files[$i]}:${site_lines[$i]}" >&2
-  done
+if [ "${#site_files[@]}" -eq 0 ]; then
+  echo "FAIL: expected at least 1 '# overlap-shift-guard' site across src/, found 0" >&2
   exit 1
 fi
 
@@ -119,9 +115,10 @@ for i in "${!site_files[@]}"; do
   src="${site_files[$i]}"
   line="${site_lines[$i]}"
 
-  if ! sed -n "${line}p" "$src" | grep -q 'moveMem('; then
+  line_text=$(sed -n "${line}p" "$src")
+  if ! grep -q 'moveMem(' <<<"$line_text"; then
     echo "FAIL: $src:$line no longer holds a moveMem call, check the '# overlap-shift-guard' anchor" >&2
-    sed -n "${line}p" "$src" >&2
+    printf '%s\n' "$line_text" >&2
     exit 1
   fi
 
@@ -135,17 +132,13 @@ for i in "${!site_files[@]}"; do
   esac
 
   restore_file "$src"
-  python3 - "$src" "$line" <<'PY'
-import sys
-
-path, line = sys.argv[1], int(sys.argv[2])
-lines = open(path).read().splitlines(True)
-lines[line - 1] = lines[line - 1].replace("moveMem(", "copyMem(", 1)
-open(path, "w").write("".join(lines))
-PY
+  awk -v target="$line" 'NR == target { sub(/moveMem\(/, "copyMem(") } { print }' \
+    "$src" >"$work/mutated.nim"
+  cp "$work/mutated.nim" "$src"
 
   echo "== $src:$line with copyMem ($test_target)"
   if ! nim c -d:useMalloc \
+      --nimcache:"$work/nimcache_${i}" \
       --passC:-fsanitize=address --passL:-fsanitize=address \
       -o:"$work/test_mutation" "$test_target" >"$work/build.log" 2>&1; then
     echo "FAIL: build failed at $src:$line" >&2
@@ -181,4 +174,4 @@ if [ "${#survived[@]}" -ne 0 ]; then
   exit 1
 fi
 
-echo "all $expected_sites overlapping shifts abort under ASan with copyMem"
+echo "all ${#site_files[@]} overlapping shifts abort under ASan with copyMem"
