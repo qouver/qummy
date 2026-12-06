@@ -328,7 +328,7 @@ when defined(posix) and not defined(nimdoc):
     headers: sink HttpHeaders = emptyHttpHeaders()
   ) {.raises: [], gcsafe.} =
     # PERF-3: out of descriptors is the server's condition, not a 404.
-    if request.impl.server.config.overloadRetryAfter > 0:
+    if request.impl.server != nil and request.impl.server.config.overloadRetryAfter > 0:
       headers["Retry-After"] = $request.impl.server.config.overloadRetryAfter
     request.respond(503, headers)
 

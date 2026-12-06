@@ -282,12 +282,15 @@ proc clientIp*(request: Request): string {.raises: [], gcsafe.} =
   if request.impl.clientIpCached:
     return request.impl.cachedClientIp
   request.impl.clientIpCached = true
-  request.impl.cachedClientIp = resolveClientIp(
-    request.remoteAddress,
-    request.headers,
-    request.impl.server.impl.trustedCidrs,
-    request.impl.server.impl.trustUnixPeer
-  )
+  if request.impl.server == nil:
+    request.impl.cachedClientIp = request.remoteAddress
+  else:
+    request.impl.cachedClientIp = resolveClientIp(
+      request.remoteAddress,
+      request.headers,
+      request.impl.server.impl.trustedCidrs,
+      request.impl.server.impl.trustUnixPeer
+    )
   request.impl.cachedClientIp
 
 proc validateOrigin*(

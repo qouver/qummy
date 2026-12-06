@@ -4,7 +4,8 @@
 ## Zero sockets, zero listening ports, zero worker or reactor threads.
 
 import qummy/common, qummy/helpers, qummy/middlewares, qummy/response_io,
-  qummy/routers, qummy/server_types, std/strutils, webby/httpheaders, zippy
+  qummy/routers, qummy/server_types, qummy/trusted_proxy, std/strutils,
+  webby/httpheaders, zippy
 
 type
   CapturedResponse = object
@@ -194,5 +195,29 @@ block middlewaresAndRouterSocketFree:
     doAssert head.startsWith("HTTP/1.1 500"), head
 
   echo "  CORS + bodyLimit + recovery + securityHeaders + Router: ok"
+
+# 5. Nil-server safety for startStream, upgradeToWebSocket, clientIp, and respondFileFd.
+block nilServerSafety:
+  captured.setLen(0)
+  let req = newTestRequest(path = "/nil-server")
+  defer: freeTestRequest(req)
+  req.remoteAddress = "198.51.100.7"
+  doAssert req.clientIp() == "198.51.100.7"
+
+  var stream = req.startStream(200)
+  doAssert not stream.isOpen()
+  doAssert not stream.writeChunk("ignored")
+  stream.finish()
+
+  doAssertRaises QummyError:
+    discard req.upgradeToWebSocket()
+
+  # respondFileFd with invalid fd (-1) and zero length must not deref nil server.
+  var h: HttpHeaders
+  req.respondFileFd(200, h, -1, 0, 0)
+  doAssert captured.len == 1
+  let (head, _) = splitWire(captured[0].wire)
+  doAssert head.startsWith("HTTP/1.1 200"), head
+  echo "  nil-server startStream/upgradeToWebSocket/clientIp/respondFileFd: ok"
 
 echo "test_delivery_port: OK"

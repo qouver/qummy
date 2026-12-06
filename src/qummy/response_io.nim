@@ -424,7 +424,8 @@ proc respondFileFd*(
   encodedResponse.fileFd = fileFd
   encodedResponse.fileOffset = fileOffset
   encodedResponse.fileRemaining = fileLength
-  if fileLength > 0 and request.impl.server.config.fileTransferTimeout > 0:
+  if fileLength > 0 and request.impl.server != nil and
+    request.impl.server.config.fileTransferTimeout > 0:
     encodedResponse.fileDeadlineAt =
       getMonoTime().ticks + int64(request.impl.server.config.fileTransferTimeout * 1e9)
 
@@ -591,7 +592,7 @@ proc startStream*(
   ## by queuing the status line and headers with `Transfer-Encoding: chunked`.
   ## Write chunks with `writeChunk`, end with `finish`; valid only until the
   ## handler returns (see `ResponseStream`).
-  if not request.isRequestLive():
+  if not request.isRequestLive() or request.impl.server == nil:
     return initResponseStream(ResponseStreamInternalObj(closed: true))
   if request.impl.responseState != rsFresh:
     request.impl.server.log(
@@ -772,7 +773,7 @@ proc upgradeToWebSocket*(
   ## provided to `newServer`. The first event will be onOpen.
   ## Note: if the client disconnects before receiving this upgrade response,
   ## no onOpen event will be received.
-  if not request.isRequestLive():
+  if not request.isRequestLive() or request.impl.server == nil:
     raise newException(
       QummyError,
       "Cannot upgrade a request after its handler has returned"
