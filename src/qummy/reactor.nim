@@ -569,6 +569,25 @@ proc deferAccept(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
     discard
   reactor.acceptRetryAt = passNow + acceptFailureBackoffMs.int64 * 1_000_000
 
+proc rejectAccepted503(
+  reactor: Reactor, clientSocket: SocketHandle, passNow: int64,
+  counter: var Atomic[int], reason: CloseReason,
+  setting: string, limit: int, countLabel: string
+) {.raises: [], gcsafe.} =
+  ## Registers an over-limit socket only to send 503 and close it.
+  let server = reactor.server
+  let count = counter.fetchAdd(1, moRelaxed) + 1
+  if shouldLogRateLimited(server.impl.lastRejectedLogAt, passNow):
+    server.log(
+      DebugLevel, "Answered 503, at ", setting, " ", $limit,
+      " (", $count, " ", countLabel, " rejected so far)"
+    )
+  let dataEntry =
+    reactor.tryRegisterAccepted(clientSocket, "", countedInActive = false)
+  if dataEntry != nil:
+    dataEntry.markClose(reason)
+    discard reactor.rejectHttp(clientSocket, dataEntry, 503)
+
 proc acceptPending(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
   ## One bounded pass over the listener backlog, run on listener readability
   ## and once per backoff expiry. The probe is needed because a connection
@@ -613,36 +632,21 @@ proc acceptPending(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
     server.setNoSigPipe(clientSocket)
 
     if not server.tryAcquireConnectionSlot():
-      # Past the global cap: register only far enough to 503 + close.
-      let count = server.impl.rejectedConnections.fetchAdd(1, moRelaxed) + 1
-      if shouldLogRateLimited(server.impl.lastRejectedLogAt, passNow):
-        server.log(
-          DebugLevel, "Answered 503, at maxConnections ",
-          $server.config.maxConnections, " (", $count,
-          " connections rejected so far)"
-        )
-      let dataEntry =
-        reactor.tryRegisterAccepted(clientSocket, "", countedInActive = false)
-      if dataEntry != nil:
-        dataEntry.markClose(crMaxConnections)
-        discard reactor.rejectHttp(clientSocket, dataEntry, 503)
+      reactor.rejectAccepted503(
+        clientSocket, passNow, server.impl.rejectedConnections,
+        crMaxConnections, "maxConnections", server.config.maxConnections,
+        "connections"
+      )
       continue
 
     if not server.impl.peerLimiter.tryAcquire(remoteAddress):
       # Release the global slot so per-peer rejects never leak it.
       discard server.impl.activeConnections.fetchSub(1, moRelaxed)
-      let count = server.impl.rejectedPerPeer.fetchAdd(1, moRelaxed) + 1
-      if shouldLogRateLimited(server.impl.lastRejectedLogAt, passNow):
-        server.log(
-          DebugLevel, "Answered 503, at maxConnectionsPerPeer ",
-          $server.config.maxConnectionsPerPeer, " (", $count,
-          " per-peer connections rejected so far)"
-        )
-      let dataEntry =
-        reactor.tryRegisterAccepted(clientSocket, "", countedInActive = false)
-      if dataEntry != nil:
-        dataEntry.markClose(crMaxConnectionsPerPeer)
-        discard reactor.rejectHttp(clientSocket, dataEntry, 503)
+      reactor.rejectAccepted503(
+        clientSocket, passNow, server.impl.rejectedPerPeer,
+        crMaxConnectionsPerPeer, "maxConnectionsPerPeer",
+        server.config.maxConnectionsPerPeer, "per-peer connections"
+      )
       continue
 
     if server.config.tcpNoDelay and not server.impl.unixListener:
