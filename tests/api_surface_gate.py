@@ -261,14 +261,19 @@ def parse_enum_members(lines: list[str], start: int, base_indent: int) -> dict[s
 
 def parse_module(text: str) -> Surface:
     surface = Surface()
+    raw_lines = text.splitlines(keepends=True)
     lines = text.splitlines()
-    offset = 0  # char offset of lines[0] in text
+    offsets: list[int] = []
+    pos = 0
+    for raw in raw_lines:
+        offsets.append(pos)
+        pos += len(raw)
     i = 0
     while i < len(lines):
         line = lines[i]
         routine = ROUTINE.match(line)
         if routine:
-            header = scan_routine_header(text, offset + routine.start())
+            header = scan_routine_header(text, offsets[i] + routine.start())
             surface.routines.setdefault(routine.group(2), set()).add(normalize(header))
         else:
             inline = INLINE_VALUE.match(line)
@@ -280,7 +285,6 @@ def parse_module(text: str) -> Surface:
                     j += 1
                 surface.values[inline.group(2)] = normalize("\n".join(body))
                 i = j
-                offset = sum(len(ln) + 1 for ln in lines[:i])
                 continue
             section_match = SECTION.match(line)
             if section_match:
@@ -334,10 +338,8 @@ def parse_module(text: str) -> Surface:
                     j = k
                     continue
                 i = j
-                offset = sum(len(ln) + 1 for ln in lines[:i])
                 continue
         i += 1
-        offset += len(line) + 1
     # Parse local import stems and `export` re-export statements (including
     # multi-line comma/bracket continuations) so moved+re-exported symbols can
     # be verified against their new home module.
@@ -531,6 +533,24 @@ def resolve_reexported(
     return None
 
 
+def _has_deprecated_pragma(sig: str) -> bool:
+    for match in PRAGMA_BLOCK.finditer(sig):
+        for tag in (t.strip() for t in match.group(1).split(",")):
+            if tag == "deprecated" or tag.startswith("deprecated:"):
+                return True
+    return False
+
+
+def _deprecation_kind(old_sig: str, new_sig: str) -> str:
+    old_dep = _has_deprecated_pragma(old_sig)
+    new_dep = _has_deprecated_pragma(new_sig)
+    if new_dep and not old_dep:
+        return "deprecation announced"
+    if old_dep and not new_dep:
+        return "deprecation lifted"
+    return "deprecation changed"
+
+
 def _diff_routine_sym(
     name: str,
     sym: str,
@@ -551,12 +571,7 @@ def _diff_routine_sym(
         match = dep_pool.get(strip_deprecated(sig))
         if match:
             new_sig = match.pop(0)
-            if "deprecated" in new_sig and "deprecated" not in sig:
-                kind = "deprecation announced"
-            elif "deprecated" in sig and "deprecated" not in new_sig:
-                kind = "deprecation lifted"
-            else:
-                kind = "deprecation changed"
+            kind = _deprecation_kind(sig, new_sig)
             deprecations.append(
                 f"{name}: {kind} {sym}"
                 f"\n    OLD {sig}\n    NEW {new_sig}"
@@ -601,7 +616,7 @@ def _diff_type_sym(
     if o.sig != n.sig:
         if strip_deprecated(o.sig) == strip_deprecated(n.sig):
             deprecations.append(
-                f"{name}: deprecation changed {sym}"
+                f"{name}: {_deprecation_kind(o.sig, n.sig)} {sym}"
                 f"\n    OLD {o.sig[:160]}\n    NEW {n.sig[:160]}"
             )
         else:
@@ -667,7 +682,7 @@ def diff_module(
                     relocated.append(f"{name}: relocated {sym} -> {target} (re-exported)")
             elif strip_deprecated(old_val) == strip_deprecated(new_val):
                 deprecations.append(
-                    f"{name}: deprecation changed {sym}"
+                    f"{name}: {_deprecation_kind(old_val, new_val)} {sym}"
                     f"\n    OLD {old_val[:160]}\n    NEW {new_val[:160]}"
                 )
                 if relocated is not None:
@@ -686,7 +701,7 @@ def diff_module(
         if old.values[sym] != new.values[sym]:
             if strip_deprecated(old.values[sym]) == strip_deprecated(new.values[sym]):
                 deprecations.append(
-                    f"{name}: deprecation changed {sym}"
+                    f"{name}: {_deprecation_kind(old.values[sym], new.values[sym])} {sym}"
                     f"\n    OLD {old.values[sym][:160]}\n    NEW {new.values[sym][:160]}"
                 )
                 continue
@@ -750,221 +765,21 @@ def apply_waivers(
 
 
 def self_test() -> int:
-    """Fixture checks for the parser and the diff classification.
+    """Run the companion unittest suite in tests/test_api_surface_gate.py."""
+    import unittest
 
-    Each fixture is a synthetic module pair pushed through parse_module and
-    diff_module; the expected gate verdict is asserted. Exits 1 naming every
-    fixture whose expectation did not hold.
-    """
-    problems: list[str] = []
-    checks = 0
-
-    def check(condition: bool, label: str) -> None:
-        nonlocal checks
-        checks += 1
-        if not condition:
-            problems.append(label)
-
-    # Comma-grouped object fields: every name in `a*, b*, c*: int` is an
-    # exported field, and retyping the group fails the gate.
-    old = parse_module("type\n  Obj* = object\n    a*, b*, c*: int\n")
-    check(
-        set(old.types["Obj"].members) == {"a", "b", "c"},
-        "comma-grouped fields all visible",
+    suite = unittest.defaultTestLoader.discover(
+        str(pathlib.Path(__file__).resolve().parent),
+        pattern="test_api_surface_gate.py",
     )
-    new = parse_module("type\n  Obj* = object\n    a*, b*, c*: string\n")
-    f, _, _, _ = diff_module("m.nim", old, new)
-    check(
-        sum("field retyped Obj." in line for line in f) == 3,
-        "retyped comma-grouped field fails the gate",
-    )
-
-    # Adding {.deprecated.} to a routine is reported under `deprecated`,
-    # never failed; removing the deprecated routine stays breaking and the
-    # message points at the deprecation window.
-    old = parse_module("proc foo*(x: int): int = x\n")
-    new = parse_module("proc foo*(x: int): int {.deprecated.} = x\n")
-    f, _, _, dep = diff_module("m.nim", old, new)
-    check(not f and len(dep) == 1, "adding {.deprecated.} is reported, not failed")
-    gone = parse_module("proc bar*() = discard\n")
-    f, _, _, _ = diff_module("m.nim", new, gone)
-    check(
-        any("removed routine foo" in line and "deprecation" in line for line in f),
-        "removing a deprecated routine fails with a deprecation-window note",
-    )
-
-    # A pragma-annotated type is visible to the gate; adding the pragma to an
-    # existing type is reported, not failed; removing it stays breaking.
-    plain = parse_module("type\n  Foo* = object\n    x*: int\n")
-    marked = parse_module("type\n  Foo* {.deprecated.} = object\n    x*: int\n")
-    check("Foo" in marked.types, "pragma-annotated type is parsed")
-    f, _, _, dep = diff_module("m.nim", plain, marked)
-    check(not f and len(dep) == 1, "deprecating a type is reported, not failed")
-    f, _, _, _ = diff_module("m.nim", marked, parse_module(""))
-    check(
-        any("removed type Foo" in line and "deprecation" in line for line in f),
-        "removing a deprecated type fails with a deprecation-window note",
-    )
-
-    # The qummyVersion exemption is pinned to the metrics module and to
-    # string literals: a retype fails everywhere, a bump passes only there.
-    ver_old = parse_module('const qummyVersion* = "0.11.2"\n')
-    ver_new = parse_module('const qummyVersion* = "0.12.0"\n')
-    f, a, _, _ = diff_module(VERSION_MODULE, ver_old, ver_new)
-    check(not f and any("version constant bumped" in line for line in a),
-          "string bump in metrics.nim is release-mechanical")
-    retyped = parse_module("const qummyVersion* = 42\n")
-    f, _, _, _ = diff_module(VERSION_MODULE, ver_old, retyped)
-    check(any("value changed" in line for line in f),
-          "retyped qummyVersion in metrics.nim fails")
-    f, _, _, _ = diff_module("src/qummy/other.nim", ver_old, retyped)
-    check(any("value changed" in line for line in f),
-          "qummyVersion-shaped const outside metrics.nim fails")
-
-    # Fail closed: an export shape the parser does not know (a const guarded
-    # by a `when` block) is reported, not silently invisible.
-    guarded = parse_module("when defined(posix):\n  const hidden* = 1\n")
-    check(guarded.unknown == ["hidden"], "when-guarded const is flagged")
-
-    # A ptr alias inside an indented `type` section (the `when defined(posix)`
-    # shape shutdown_signals.nim uses) is a classified alias, not an unknown
-    # export shape; a retype of it still fails the gate.
-    watch = parse_module(
-        "when defined(posix):\n"
-        "  type\n"
-        "    Watch* = ptr WatchObj\n"
-        "      ## doc line\n"
-        "    WatchObj = object\n"
-        "      x: int\n"
-    )
-    check(
-        "Watch" in watch.types and watch.types["Watch"].kind == "alias",
-        "indented ptr alias is classified as a type alias",
-    )
-    check(not watch.unknown, "indented ptr alias is not flagged unknown")
-    watch_retyped = parse_module(
-        "when defined(posix):\n  type\n    Watch* = ref WatchObj\n"
-        "    WatchObj = object\n      x: int\n"
-    )
-    f, _, _, _ = diff_module("m.nim", watch, watch_retyped)
-    check(any("type changed Watch" in line for line in f),
-          "retyped ptr alias fails the gate")
-    top_alias = parse_module("type\n  Handle* = ptr HandleObj\n")
-    check(
-        "Handle" in top_alias.types and not top_alias.unknown,
-        "top-level ptr alias is classified",
-    )
-
-    # Macros and generic types are part of the surface.
-    shapes = parse_module(
-        "macro twice*(x: typed): untyped = x\n"
-        "type\n  Box*[T] = object\n    v*: T\n"
-    )
-    check("twice" in shapes.routines, "exported macro is parsed")
-    check(
-        "Box" in shapes.types and set(shapes.types["Box"].members) == {"v"},
-        "generic object type and its fields are parsed",
-    )
-
-    # Control: identical modules diff clean.
-    f, a, d, dep = diff_module("m.nim", old, parse_module("proc foo*(x: int): int = x\n"))
-    check(not f and not a and not d and not dep, "identical modules diff clean")
-
-    # Relocated type with `export` re-export passes as relocated, not breaking.
-    old_router = parse_module("type\n  Middleware* = proc(x: int) {.gcsafe.}\n")
-    new_types = parse_module("type\n  Middleware* = proc(x: int) {.gcsafe.}\n")
-    new_router_reexp = parse_module(
-        "import ./server_types\nexport server_types.Middleware\n"
-    )
-    rel: list[str] = []
-    f, _, _, _ = diff_module(
-        "src/qummy/routers.nim",
-        old_router,
-        new_router_reexp,
-        new_modules={
-            "src/qummy/routers.nim": new_router_reexp,
-            "src/qummy/server_types.nim": new_types,
-        },
-        relocated=rel,
-    )
-    check(not f and len(rel) == 1, "relocated type with re-export is non-breaking")
-
-    # Relocated type WITHOUT `export` re-export fails as removed.
-    new_router_no_exp = parse_module("import ./server_types\n")
-    rel = []
-    f, _, _, _ = diff_module(
-        "src/qummy/routers.nim",
-        old_router,
-        new_router_no_exp,
-        new_modules={
-            "src/qummy/routers.nim": new_router_no_exp,
-            "src/qummy/server_types.nim": new_types,
-        },
-        relocated=rel,
-    )
-    check(
-        any("removed type Middleware" in line for line in f) and not rel,
-        "relocated type without re-export fails the gate",
-    )
-
-    # Relocated type with re-export BUT incompatible retype still fails.
-    new_types_retyped = parse_module("type\n  Middleware* = proc(x: string) {.gcsafe.}\n")
-    rel = []
-    f, _, _, _ = diff_module(
-        "src/qummy/routers.nim",
-        old_router,
-        new_router_reexp,
-        new_modules={
-            "src/qummy/routers.nim": new_router_reexp,
-            "src/qummy/server_types.nim": new_types_retyped,
-        },
-        relocated=rel,
-    )
-    check(
-        any("type changed Middleware" in line for line in f) and not rel,
-        "retyped relocated symbol fails despite re-export",
-    )
-
-    # Relocated routine with unqualified re-export passes.
-    old_mod = parse_module("proc helper*(x: int): int = x\n")
-    new_leaf = parse_module("proc helper*(x: int): int = x\n")
-    new_mod_reexp = parse_module("import ./leaf\nexport helper\n")
-    rel = []
-    f, _, _, _ = diff_module(
-        "src/mod.nim",
-        old_mod,
-        new_mod_reexp,
-        new_modules={"src/mod.nim": new_mod_reexp, "src/leaf.nim": new_leaf},
-        relocated=rel,
-    )
-    check(not f and len(rel) == 1, "relocated routine with unqualified re-export passes")
-
-    # Exact waivers: waive only listed lines for the matching baseline ref;
-    # unwaived failures and wrong-baseline refs still fail closed.
-    waivers = {
-        "0.12.0": {"allow": ["m.nim: removed Obj.a"]}
-    }
-    rem, w = apply_waivers(["m.nim: removed Obj.a"], "0.12.0", waivers)
-    check(not rem and w == ["m.nim: removed Obj.a"], "exact waiver passes matching failure")
-    rem, w = apply_waivers(
-        ["m.nim: removed Obj.a", "m.nim: removed Obj.b"], "0.12.0", waivers
-    )
-    check(
-        rem == ["m.nim: removed Obj.b"] and w == ["m.nim: removed Obj.a"],
-        "unwaived failure still fails alongside a waiver",
-    )
-    rem, w = apply_waivers(["m.nim: removed Obj.a"], "0.13.0", waivers)
-    check(
-        rem == ["m.nim: removed Obj.a"] and not w,
-        "waivers do not leak across baseline refs",
-    )
-
-    if problems:
-        for label in problems:
-            print(f"self-test FAIL: {label}", file=sys.stderr)
+    if suite.countTestCases() == 0:
+        print(
+            "self-test FAIL: no tests found in test_api_surface_gate.py",
+            file=sys.stderr,
+        )
         return 1
-    print(f"self-test: OK ({checks} fixture checks)")
-    return 0
+    result = unittest.TextTestRunner(verbosity=1).run(suite)
+    return 0 if result.wasSuccessful() else 1
 
 
 DEFAULT_WAIVERS = pathlib.Path(__file__).resolve().parent / "api_surface_waivers.json"
