@@ -235,8 +235,6 @@ proc mount*(
   ## outer-to-inner: `router`'s global middlewares (which wrap dispatch as
   ## usual), then `subRouter`'s global middlewares, then each mounted route's
   ## own middlewares.
-  if prefix.len == 0 or prefix[0] != '/':
-    raise newException(QummyError, "Mount prefix must begin with /")
   router.mountRoutes(normalizePrefix(prefix), @[], subRouter)
 
 proc mount*(
@@ -250,8 +248,6 @@ proc mount*(
   ## sub-router's.
   if group.router == nil:
     raise newException(QummyError, "RouteGroup is not attached to a Router")
-  if prefix.len == 0 or prefix[0] != '/':
-    raise newException(QummyError, "Mount prefix must begin with /")
   group.router[].mountRoutes(
     joinRoutePath(group.prefix, normalizePrefix(prefix)),
     group.middlewares,
