@@ -596,10 +596,10 @@ proc parseRequests*(
   dataEntry: DataEntry,
   parsedRequest: var Request
 ): ParseResult {.raises: [], gcsafe.} =
-  ## Parses at most one request out of `recvBuf` and dispatches it when it is
-  ## complete. `afterRecvHttp` calls this again while it returns
-  ## `prDispatched`, so bytes that arrived in one Read and carry several
-  ## requests are answered in the same pass.
+  ## Parses at most one HTTP request from `recvBuf` into `parsedRequest`.
+  ## Returns `prWaitForData` while a request is in flight, after rejection, or
+  ## when `recvBuf` holds an incomplete request. Otherwise returns
+  ## `prDispatched`, `prRejected`, or `prClose`.
   if dataEntry.httpRejected:
     # The rejection response is queued; anything else this client sends is
     # dropped until the response is sent and the connection is closed.
