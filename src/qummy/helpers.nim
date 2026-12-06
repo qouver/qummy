@@ -3,9 +3,8 @@
 ## the EventSource algorithm in the HTML standard (one `data:` line per line of
 ## the payload).
 
-import ./common, ./server_types, ./response_io, std/strutils, webby/[
-  httpheaders, queryparams
-]
+import ./common, ./server_types, ./stream_registry, ./response_io,
+  std/strutils, webby/[httpheaders, queryparams]
 
 proc respondText*(
   request: Request,
@@ -103,7 +102,7 @@ proc isOpen*(stream: ResponseStream): bool {.raises: [], gcsafe.} =
   ## True until the stream is finished or the peer disconnects. A broadcaster
   ## should also cap its own lifetime (the SSE `retry` note, an idle deadline)
   ## so a silent client cannot pin a worker indefinitely.
-  stream.isStreamAlive()
+  stream.isStreamOpen()
 
 proc sendEvent*(
   stream: var ResponseStream,

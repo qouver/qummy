@@ -2,7 +2,7 @@
 ## and shutdown draining.
 
 import common, http_conn, ip_limits, listener, response_io, server_types,
-  workers, ws_conn,
+  stream_registry, workers, ws_conn,
   std/[atomics, deques, locks, monotimes, nativesockets, os, selectors, sets,
   tables]
 
@@ -150,6 +150,14 @@ proc forgetQueuedBytes*(reactor: Reactor, frame: OutgoingBuffer) {.inline, raise
   ## The frame left the queue unwritten: its bytes no longer count toward
   ## the connection's `maxQueuedBytes`.
   reactor.releaseQueuedBytes(frame.clientSocket, frame.clientId, frame.countedBytes)
+
+proc clearWebSocketState(reactor: Reactor, ws: WebSocket, clearQueuedBytes = true) {.raises: [], gcsafe.} =
+  withLock reactor.sendQueueLock:
+    if clearQueuedBytes:
+      reactor.queuedBytes.del(ws)
+    reactor.closingWebSockets.excl(ws)
+    reactor.activeWebSockets.excl(ws)
+    reactor.activeWebSocketsLen.store(reactor.activeWebSockets.len, moRelease)
 
 proc afterSend*(
   reactor: Reactor,
@@ -305,16 +313,23 @@ proc deliverResponse*(
   ## connection if it is a WebSocket upgrade, writes immediately via
   ## `writeQueuedNow`, and schedules any buffered pipelined request. Shared by
   ## the `responseQueue` drain loop and the opt-in inline fast path.
+  if encodedResponse.requestGeneration != 0 and
+    encodedResponse.requestGeneration != clientDataEntry.activeRequestGen:
+    closeOutgoingFile(addr encodedResponse)
+    reactor.forgetQueuedBytes(encodedResponse)
+    if encodedResponse.isStreamContinuation:
+      reactor.unregisterStream(clientSocket, clientDataEntry.clientId, encodedResponse.requestGeneration)
+    if encodedResponse.isWebSocketUpgrade and not clientDataEntry.upgradedToWebSocket:
+      reactor.clearWebSocketState(reactor.wsHandle(clientSocket, clientDataEntry.clientId), false)
+    return false
   let
     server = reactor.server
     isWebSocketUpgrade = encodedResponse.isWebSocketUpgrade
     isStreamContinuation = encodedResponse.isStreamContinuation
-    hasPayload =
-      encodedResponse.buffer1.len > 0 or encodedResponse.buffer2.len > 0
-
+    hasPayload = encodedResponse.buffer1.len > 0 or encodedResponse.buffer2.len > 0
   if not isStreamContinuation:
-    clientDataEntry.requestCounter =
-      max(clientDataEntry.requestCounter - 1, 0)
+    clientDataEntry.requestCounter = max(clientDataEntry.requestCounter - 1, 0)
+    clientDataEntry.activeRequestGen = 0
 
   if not hasPayload:
     closeOutgoingFile(addr encodedResponse)
@@ -466,13 +481,7 @@ proc sweepTimeouts*(
       for websocket in staleWebSockets:
         if reactor.liveWebSocket(websocket):
           continue
-        withLock reactor.sendQueueLock:
-          reactor.activeWebSockets.excl(websocket)
-          reactor.activeWebSocketsLen.store(
-            reactor.activeWebSockets.len, moRelease
-          )
-          reactor.queuedBytes.del(websocket)
-          reactor.closingWebSockets.excl(websocket)
+        reactor.clearWebSocketState(websocket)
 
 proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
   ## `close()` with a drain window: stop accepting and reading on this
@@ -819,7 +828,7 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
           reactor.forgetQueuedBytes(encodedResponse)
           closeOutgoingFile(addr encodedResponse)
           if encodedResponse.isStreamContinuation:
-            reactor.clearActiveStream(clientSocket, clientId)
+            reactor.unregisterStream(clientSocket, clientId)
 
     if sendQueuedTriggered or reactor.sendQueueNonEmpty.load(moAcquire):
       withLock reactor.sendQueueLock:
@@ -1061,15 +1070,9 @@ proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], g
         if dataEntry.countedInPeerTable:
           dataEntry.countedInPeerTable = false
           server.peerLimiter.release(dataEntry.remoteAddress)
-      reactor.clearActiveStream(clientSocket, dataEntry.clientId)
+      reactor.unregisterStream(clientSocket, dataEntry.clientId)
       let key = reactor.wsHandle(clientSocket, dataEntry.clientId)
-      withLock reactor.sendQueueLock:
-        reactor.queuedBytes.del(key)
-        reactor.closingWebSockets.excl(key)
-        reactor.activeWebSockets.excl(key)
-        reactor.activeWebSocketsLen.store(
-          reactor.activeWebSockets.len, moRelease
-        )
+      reactor.clearWebSocketState(key)
       if dataEntry.closeDanceCounted and reactor.closeDancesPending > 0:
         dec reactor.closeDancesPending
       if dataEntry.upgradedToWebSocket:
@@ -1126,8 +1129,7 @@ proc registerWakeEvent(
   selector.registerEvent(ev, entry)
 
 proc initReactor*(
-  server: Server,
-  id: uint16
+  server: Server, id: uint16
 ): Reactor {.raises: [OSError, IOSelectorsException].} =
   ## Allocates and initializes one IO reactor.
   result = cast[Reactor](allocShared0(sizeof(ReactorObj)))
@@ -1135,21 +1137,20 @@ proc initReactor*(
   result.id = id
   result.socket = osInvalidSocket
   result.deliverInline = deliverResponse
+  result.clearStreamHook = clearStreamLegacy
+  result.streamRegisteredHook = isStreamRegistered
+  result.enqueueStreamHook = dispatchStream
   server.reactors[id.int] = result
-
   result.responseQueued = newSelectEvent()
   result.sendQueued = newSelectEvent()
   result.shutdown = newSelectEvent()
-
   result.selector = newSelector[DataEntry]()
   result.selector.registerWakeEvent(result.responseQueued)
   result.selector.registerWakeEvent(result.sendQueued)
   result.selector.registerWakeEvent(result.shutdown)
-
   if id > 0:
     result.incomingEvent = newSelectEvent()
     result.selector.registerWakeEvent(result.incomingEvent)
-
   initLock(result.responseQueueLock)
   initLock(result.sendQueueLock)
   initLock(result.incomingLock)
@@ -1201,9 +1202,7 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
         for buf in r.responseQueue.mitems:
           closeOutgoingFile(addr buf)
         r.responseQueue.setLen(0)
-        r.activeStreams.clear()
-        r.activeStreamSerials.clear()
-        r.activeStreamsLen.store(0, moRelease)
+        r.clearAllStreamsLocked()
     for conn in r.incomingQueue:
       conn.clientSocket.close()
       discard server.activeConnections.fetchSub(1, moRelaxed)

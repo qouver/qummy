@@ -114,6 +114,7 @@ type
     inlineDataEntry*: DataEntry
     inlineNeedsClose*: ptr bool
     streamSerial*: uint64 ## Serial of the stream this request started (0 = none); copied by the termination fallback.
+    requestGeneration*: uint64 ## Per-request generation stamp (0 = inactive/pooled).
 
   Request* = ptr RequestObj
 
@@ -127,6 +128,7 @@ type
     clientId*: uint64
     reactorIdx*: uint16
     serial*: uint64 ## Distinguishes this stream from a later one on the same connection.
+    requestGeneration*: uint64 ## Generation of the Request that started this stream.
     request*: Request
     inlineDataEntry*: DataEntry
     inlineNeedsClose*: ptr bool
@@ -273,6 +275,23 @@ type
     encodedResponse: sink OutgoingBuffer
   ): bool {.raises: [IOSelectorsException], gcsafe.}
 
+  ClearStreamProc* = proc(
+    reactor: Reactor,
+    clientSocket: SocketHandle,
+    clientId: uint64
+  ) {.raises: [], gcsafe.}
+
+  StreamRegisteredProc* = proc(
+    stream: ResponseStream
+  ): bool {.raises: [], gcsafe.}
+
+  EnqueueStreamProc* = proc(
+    reactor: Reactor,
+    stream: ResponseStream,
+    encoded: sink OutgoingBuffer,
+    op: StreamOp
+  ): bool {.raises: [], gcsafe.}
+
   IncomingConnection* = tuple[clientSocket: SocketHandle, remoteAddress: string]
 
   ReactorObj* = object
@@ -327,12 +346,18 @@ type
     activeStreams*: HashSet[tuple[clientSocket: SocketHandle, clientId: uint64]]
     activeStreamsLen*: Atomic[int]
     activeStreamSerials*: Table[tuple[clientSocket: SocketHandle, clientId: uint64], uint64]
+    activeStreamGens*: Table[tuple[clientSocket: SocketHandle, clientId: uint64], uint64]
     streamSerial*: Atomic[uint64] # Bumped once per started stream
+    requestSerial*: uint64 # Reactor-local monotonic counter for Request generation stamps
+    activeInlineRequestGen*: Atomic[uint64] # Active inline Request generation (0 = idle)
     liveWebSocketCount*: int
     goneEventQueuesPending*: int
     closeDancesPending*: int
     rrNextReactor*: int # Reactor 0 only (non-Linux accept distribution)
     deliverInline*: DeliverInlineProc
+    clearStreamHook*: ClearStreamProc
+    streamRegisteredHook*: StreamRegisteredProc
+    enqueueStreamHook*: EnqueueStreamProc
 
   Reactor* = ptr ReactorObj
 
@@ -501,6 +526,7 @@ type
       pipelinedQueued*: bool
       sendsWaitingForUpgrade*: seq[OutgoingBuffer]
       requestCounter*: int # Incoming request incs, outgoing response decs
+      activeRequestGen*: uint64 # Generation stamp of the in-flight request (0 = none)
       armedEvents*: set[Event] # Current selector event mask registered for this socket
       lastActivityAt*: int64 # Monotonic ticks of the last recv or send
       lastWriteAt*: int64 # Monotonic ticks of last write progress or queue start
@@ -549,6 +575,7 @@ type
     closeConnection*, isWebSocketUpgrade*, isCloseFrame*: bool
     isStreamContinuation*: bool
     countedBytes*: int
+    requestGeneration*: uint64 # Non-zero for handler-originated responses; 0 for server-generated
     buffer1*, buffer2*: string
     bytesSent*: int
     hasFile*: bool ## True when the body streams from `fileFd`.
@@ -787,84 +814,29 @@ proc clearActiveStream*(
   reactor: Reactor,
   clientSocket: SocketHandle,
   clientId: uint64
-) {.inline, raises: [], gcsafe.} =
-  if reactor.activeStreamsLen.load(moAcquire) > 0:
-    withLock reactor.responseQueueLock:
-      reactor.activeStreams.excl((clientSocket, clientId))
-      reactor.activeStreamSerials.del((clientSocket, clientId))
-      reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
+) {.inline, raises: [], gcsafe, deprecated: "use stream_registry.unregisterStream".} =
+  if reactor.clearStreamHook != nil:
+    reactor.clearStreamHook(reactor, clientSocket, clientId)
 
-proc streamRegistered*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
-  ## Shared liveness oracle for one stream (key → serial): present from
-  ## `startStream` until finish/teardown; a mismatch means an inert copy.
-  let reactor = stream.server.owningReactor(stream.reactorIdx)
-  if stream.serial == 0 or reactor.activeStreamsLen.load(moAcquire) == 0:
+proc streamRegistered*(stream: ResponseStream): bool {.inline, raises: [], gcsafe, deprecated: "use stream_registry.isStreamRegistered".} =
+  if stream.server == nil:
     return false
-  withLock reactor.responseQueueLock:
-    result = reactor.activeStreamSerials.getOrDefault(
-      (stream.clientSocket, stream.clientId), 0) == stream.serial
+  let reactor = stream.server.owningReactor(stream.reactorIdx)
+  if reactor.streamRegisteredHook != nil:
+    return reactor.streamRegisteredHook(stream)
 
-proc isStreamAlive*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
-  not (stream.closed or stream.isHead or stream.server == nil) and
-    streamRegistered(stream)
+proc isStreamAlive*(stream: ResponseStream): bool {.inline, raises: [], gcsafe, deprecated: "use stream_registry.isStreamOpen".} =
+  if stream.closed or stream.isHead or stream.server == nil:
+    return false
+  let reactor = stream.server.owningReactor(stream.reactorIdx)
+  reactor.streamRegisteredHook != nil and reactor.streamRegisteredHook(stream)
 
 proc enqueueStreamBuffer*(
   reactor: Reactor, stream: ResponseStream,
   encoded: sink OutgoingBuffer, op: StreamOp
-): bool {.inline, raises: [], gcsafe.} =
-  let key = (stream.clientSocket, stream.clientId)
-  var refused, shouldTrigger = false
-  withLock reactor.responseQueueLock:
-    case op
-    of soStart:
-      reactor.activeStreams.incl(key)
-      reactor.activeStreamSerials[key] = stream.serial
-      reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
-      result = true
-    of soChunk:
-      # Serial check first: a refused chunk must never have counted bytes,
-      # or a finish/teardown race leaks them into the next stream's budget.
-      if reactor.activeStreamSerials.getOrDefault(key, 0) != stream.serial:
-        return false
-      if not stream.isHead and stream.server.maxQueuedBytes > 0:
-        # Chunk bytes count against `maxQueuedBytes` like WS frames (released
-        # in afterSend). Lock order: responseQueueLock then sendQueueLock.
-        let frameLen = encoded.buffer1.len + encoded.buffer2.len
-        withLock reactor.sendQueueLock:
-          let wsKey = reactor.wsHandle(stream.clientSocket, stream.clientId)
-          let queued = reactor.queuedBytes.getOrDefault(wsKey)
-          if queued + frameLen > stream.server.maxQueuedBytes:
-            refused = true
-          else:
-            encoded.countedBytes = frameLen
-            reactor.queuedBytes[wsKey] = queued + frameLen
-        if refused:
-          reactor.activeStreams.excl(key)
-          reactor.activeStreamSerials.del(key)
-          reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
-          encoded = OutgoingBuffer(
-            clientSocket: stream.clientSocket, clientId: stream.clientId,
-            isStreamContinuation: true, closeConnection: true)
-      result = not refused
-    of soFinish:
-      reactor.activeStreams.excl(key)
-      reactor.activeStreamSerials.del(key)
-      reactor.activeStreamsLen.store(reactor.activeStreams.len, moRelease)
-      result = true
-    reactor.responseQueue.add(move encoded)
-    reactor.responseQueueNonEmpty.store(true, moSequentiallyConsistent)
-    if reactor.ioInSelect.load(moSequentiallyConsistent) and
-      not reactor.responseEventArmed:
-      reactor.responseEventArmed = true
-      shouldTrigger = true
-  if refused:
-    let count = stream.server.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
-    if shouldLogRateLimited(stream.server.lastRejectedLogAt, getMonoTime().ticks):
-      stream.server.log(
-        DebugLevel, "Closed HTTP stream, queued bytes past maxQueuedBytes ",
-        $stream.server.maxQueuedBytes, " (", $count, " slow consumers closed)")
-  if shouldTrigger:
-    reactor.server.trigger(reactor.responseQueued)
+): bool {.inline, raises: [], gcsafe, deprecated: "use stream_registry.dispatchStream".} =
+  if reactor.enqueueStreamHook != nil:
+    return reactor.enqueueStreamHook(reactor, stream, move encoded, op)
 
 proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Lock order lint: responseQueueLock -> sendQueueLock, never the reverse.
 
-The one sanctioned nesting site is server_types.nim's enqueueStreamBuffer,
+The one sanctioned nesting site is stream_registry.nim's dispatchStream,
 which takes sendQueueLock INSIDE a responseQueueLock block. Everywhere else
 the two locks are taken separately, and a sendQueueLock block must never
 reach responseQueueLock (directly or by calling a proc that takes it).
 
-Recorded site counts (2026-12-05, 0.12.0 tree):
-  withLock ...sendQueueLock:        11
-  withLock ...responseQueueLock:     7
+Recorded site counts (Stage 0 StreamRegistry consolidation):
+  withLock ...sendQueueLock:        10
+  withLock ...responseQueueLock:     6
 Changing a count means a new acquisition site: re-audit the lock-order
 table in docs/internal/2026-12-04-design-audit/lens-e-concurrency.md and
 update the constants below in the same commit.
@@ -25,10 +25,10 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 
-EXPECTED_SEND_SITES = 11
-EXPECTED_RESPONSE_SITES = 7
-SANCTIONED_PROC = "enqueueStreamBuffer"
-SANCTIONED_FILE = "server_types.nim"
+EXPECTED_SEND_SITES = 10
+EXPECTED_RESPONSE_SITES = 6
+SANCTIONED_PROC = "dispatchStream"
+SANCTIONED_FILE = "stream_registry.nim"
 
 WITH_LOCK = re.compile(r"^\s*withLock\s+.*?\b(sendQueueLock|responseQueueLock)\b")
 PROC_START = re.compile(r"^proc\s+(\w+)")

@@ -1,6 +1,6 @@
 ## Internal worker pool, RequestObj pooling, task dispatch, and inline execution.
 
-import common, response_io, server_types, std/[
+import common, response_io, server_types, stream_registry, std/[
   atomics, deques, locks, monotimes, nativesockets, options, sets, tables
 ], webby/httpheaders
 
@@ -196,6 +196,7 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
       clientId: request.clientId,
       reactorIdx: request.reactorIdx,
       serial: request.streamSerial,
+      requestGeneration: request.requestGeneration,
       request: request,
       inlineDataEntry: request.inlineDataEntry,
       inlineNeedsClose: request.inlineNeedsClose,
@@ -231,6 +232,7 @@ proc workerProc*(server: Server) {.raises: [].} =
   proc runTask(task: WorkerTask): Request =
     if task.request != nil:
       server.executeHttpRequest(task.request)
+      task.request.invalidateRequest()
       {.gcsafe.}:
         `=destroy`(task.request[])
       return task.request
@@ -647,12 +649,10 @@ proc executeInlineRequest*(
   discard reactor.server.totalRequests.fetchAdd(1, moRelaxed)
   var needsClose = false
   dataEntry.inInlineHandler = true
-  request.inlineDataEntry = dataEntry
-  request.inlineNeedsClose = addr needsClose
+  reactor.beginInlineRequest(dataEntry, request, addr needsClose)
   reactor.server.executeHttpRequest(request)
+  reactor.endInlineRequest(request)
   dataEntry.inInlineHandler = false
-  request.inlineDataEntry = nil
-  request.inlineNeedsClose = nil
   reactor.releaseRequest(request)
   needsClose
 

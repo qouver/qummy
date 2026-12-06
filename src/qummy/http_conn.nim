@@ -1,8 +1,8 @@
 ## Internal HTTP/1.1 connection parser, request materialization, and receive
 ## dispatch.
 
-import common, http_parse, internal, response_io, server_types, workers,
-  std/nativesockets, webby/[httpheaders, urls]
+import common, http_parse, internal, response_io, server_types, stream_registry,
+  workers, std/nativesockets, webby/[httpheaders, urls]
 
 from std/strutils import find, cmpIgnoreCase
 
@@ -13,6 +13,7 @@ proc popRequest*(
 ): Request {.inline, raises: [], gcsafe.} =
   ## Materializes the completed request and resets the parse state.
   result = reactor.acquireRequest()
+  reactor.stampRequest(dataEntry, result)
   result.server = reactor.server
   result.clientSocket = clientSocket
   result.clientId = dataEntry.clientId
