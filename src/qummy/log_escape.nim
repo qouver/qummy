@@ -68,6 +68,47 @@ proc escapeControlChars*(text: string): string {.raises: [], gcsafe.} =
             result.add text[j]
         i += n
 
+proc appendJsonEscaped*(dst: var string, text: string) {.raises: [], gcsafe.} =
+  ## Appends `text` with RFC 8259 JSON escaping into `dst`. Encodes C0
+  ## controls, DEL, and C1 controls (U+0080..U+009F) as `\u00XX`, and
+  ## replaces invalid UTF-8 bytes with `\ufffd`.
+  const hex = "0123456789abcdef"
+  var i = 0
+  while i < text.len:
+    let b = text[i].uint8
+    if b == 0x22:
+      dst.add "\\\""
+      inc i
+    elif b == 0x5C:
+      dst.add "\\\\"
+      inc i
+    elif b < 0x20:
+      dst.add "\\u00"
+      dst.add hex[b shr 4]
+      dst.add hex[b and 0x0F]
+      inc i
+    elif b == 0x7F:
+      dst.add "\\u007f"
+      inc i
+    elif b < 0x80:
+      dst.add char(b)
+      inc i
+    else:
+      let n = utf8SeqLen(text, i)
+      if n == 0:
+        dst.add "\\ufffd"
+        inc i
+      else:
+        if n == 2 and b == 0xC2'u8 and text[i + 1].uint8 <= 0x9F'u8:
+          let b1 = text[i + 1].uint8
+          dst.add "\\u00"
+          dst.add hex[b1 shr 4]
+          dst.add hex[b1 and 0x0F]
+        else:
+          for j in i ..< i + n:
+            dst.add text[j]
+        i += n
+
 proc jsonEscape*(text: string): string {.raises: [], gcsafe.} =
   ## JSON-format escaper: escapes one string for an RFC 8259 object. Every
   ## C0 control becomes the canonical `\u00XX` form (no `\n`-style short
@@ -76,40 +117,5 @@ proc jsonEscape*(text: string): string {.raises: [], gcsafe.} =
   ## becomes U+FFFD, so one bad byte from a client cannot turn the log line
   ## into invalid JSON. DEL and C1 controls (U+0080..U+009F) also become
   ## `\u00XX`: a terminal tailing the log must never execute them.
-  const hex = "0123456789abcdef"
   result = newStringOfCap(text.len + 8)
-  var i = 0
-  while i < text.len:
-    let b = text[i].uint8
-    if b == 0x22:
-      result.add "\\\""
-      inc i
-    elif b == 0x5C:
-      result.add "\\\\"
-      inc i
-    elif b < 0x20:
-      result.add "\\u00"
-      result.add hex[b shr 4]
-      result.add hex[b and 0x0F]
-      inc i
-    elif b == 0x7F:
-      result.add "\\u007f"
-      inc i
-    elif b < 0x80:
-      result.add char(b)
-      inc i
-    else:
-      let n = utf8SeqLen(text, i)
-      if n == 0:
-        result.add "\\ufffd"
-        inc i
-      else:
-        if n == 2 and b == 0xC2'u8 and text[i + 1].uint8 <= 0x9F'u8:
-          let b1 = text[i + 1].uint8
-          result.add "\\u00"
-          result.add hex[b1 shr 4]
-          result.add hex[b1 and 0x0F]
-        else:
-          for j in i ..< i + n:
-            result.add text[j]
-        i += n
+  result.appendJsonEscaped(text)

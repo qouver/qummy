@@ -3,7 +3,7 @@
 ## the EventSource algorithm in the HTML standard (one `data:` line per line of
 ## the payload).
 
-import ./common, ./server_types, ./stream_registry, ./response_io,
+import ./common, ./log_escape, ./server_types, ./stream_registry, ./response_io,
   std/strutils, webby/[httpheaders, queryparams]
 
 proc respondText*(
@@ -287,64 +287,6 @@ proc respondNoContent*(
 ) {.raises: [], gcsafe.} =
   ## Responds `204 No Content`: success with deliberately no body.
   request.respond(204, headers)
-
-proc appendJsonEscaped(
-  result: var string,
-  text: string
-) {.raises: [], gcsafe.} =
-  ## RFC 8259 string escaping. A byte sequence that is not valid UTF-8
-  ## becomes U+FFFD, so a problem document built from client input is always
-  ## well-formed JSON.
-  const hex = "0123456789abcdef"
-  var i = 0
-  while i < text.len:
-    let b = text[i].uint8
-    if b == uint8('"'):
-      result.add "\\\""
-    elif b == uint8('\\'):
-      result.add "\\\\"
-    elif b == 0x08:
-      result.add "\\b"
-    elif b == 0x09:
-      result.add "\\t"
-    elif b == 0x0A:
-      result.add "\\n"
-    elif b == 0x0C:
-      result.add "\\f"
-    elif b == 0x0D:
-      result.add "\\r"
-    elif b < 0x20:
-      result.add "\\u00"
-      result.add hex[b shr 4]
-      result.add hex[b and 0x0F]
-    elif b < 0x80:
-      result.add text[i]
-    else:
-      let need =
-        if b >= 0xC2'u8 and b <= 0xDF'u8: 1
-        elif b >= 0xE0'u8 and b <= 0xEF'u8: 2
-        elif b >= 0xF0'u8 and b <= 0xF4'u8: 3
-        else: 0
-      var valid = need > 0 and i + need < text.len
-      if valid:
-        for k in 1 .. need:
-          if (text[i + k].uint8 and 0xC0'u8) != 0x80'u8:
-            valid = false
-            break
-      if valid:
-        # RFC 3629: reject overlong forms, surrogates, and > U+10FFFF.
-        let b1 = text[i + 1].uint8
-        if (b == 0xE0'u8 and b1 < 0xA0'u8) or
-          (b == 0xED'u8 and b1 > 0x9F'u8) or
-          (b == 0xF0'u8 and b1 < 0x90'u8) or
-          (b == 0xF4'u8 and b1 > 0x8F'u8):
-          valid = false
-      if valid:
-        result.add text[i .. i + need]
-        i += need
-      else:
-        result.add "\xEF\xBF\xBD"
-    inc i
 
 proc respondProblem*(
   request: Request,
