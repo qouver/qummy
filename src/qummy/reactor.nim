@@ -446,22 +446,18 @@ proc sweepTimeouts*(
       needClosing.incl(clientSocket)
       dataEntry.markClose(crHalfCloseSweep)
       continue
-    let (timeout, deadlineName, since) =
+    let (timeout, deadlineName, since, reason) =
       if dataEntry.requestState.headersParsed:
-        (server.config.bodyTimeout, "body", dataEntry.phaseStartedAt)
+        (server.config.bodyTimeout, "body", dataEntry.phaseStartedAt, crBodyTimeout)
       elif dataEntry.bytesReceived > 0:
-        (server.config.headerTimeout, "header", dataEntry.phaseStartedAt)
+        (server.config.headerTimeout, "header", dataEntry.phaseStartedAt, crHeaderTimeout)
       else:
-        (server.config.idleTimeout, "idle", dataEntry.lastActivityAt)
+        (server.config.idleTimeout, "idle", dataEntry.lastActivityAt, crIdleTimeout)
     let startAt = if since > 0: since else: dataEntry.lastActivityAt
     if timeout > 0 and
       float64(now - startAt) / 1e9 > timeout:
       server.log(DebugLevel, "Dropped connection, ", deadlineName, " deadline")
-      dataEntry.markClose(
-        if deadlineName == "body": crBodyTimeout
-        elif deadlineName == "header": crHeaderTimeout
-        else: crIdleTimeout
-      )
+      dataEntry.markClose(reason)
       needClosing.incl(clientSocket)
 
   # Heal stale `activeWebSockets` entries whose connection closed before
