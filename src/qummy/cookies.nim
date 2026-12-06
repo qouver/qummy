@@ -1,7 +1,6 @@
-## RFC 6265 cookies: parsing the `Cookie` request header and formatting
-## `Set-Cookie` response values. The validation is the point: a cookie value is
-## attacker-controlled text that ends up in a response header, so anything that
-## could break the header out of its line is rejected with `ValueError`.
+## RFC 6265 and RFC 6265bis cookie parsing and `Set-Cookie` formatting.
+## `formatSetCookie` validates names, values, attributes, and prefix rules,
+## raising `ValueError` on any input that would break or inject header lines.
 
 import ./http_parse, ./server_types, std/strutils, webby/httpheaders
 
@@ -24,9 +23,7 @@ type
     sameSite*: SameSite
 
 proc isCookieOctet(c: char): bool {.inline, raises: [].} =
-  ## RFC 6265 4.1.1 cookie-octet, minus `"` and `,`: those are legal in an
-  ## RFC 6265 value but quoted/comma-joined values are exactly what this module
-  ## exists to keep off the wire.
+  ## RFC 6265 4.1.1 `cookie-octet` (`%x21 / %x23-2B / %x2D-3A / %x3C-5B / %x5D-7E`).
   let o = ord(c)
   c == '!' or (o >= 0x23 and o <= 0x2B) or (o >= 0x2D and o <= 0x3A) or
     (o >= 0x3C and o <= 0x5B) or (o >= 0x5D and o <= 0x7E)
@@ -77,11 +74,9 @@ proc parseCookiesInto(
       dst.add((name, value))
 
 proc parseCookies*(cookieHeader: string): seq[(string, string)] {.raises: [], gcsafe.} =
-  ## Parses a `Cookie` header into name-value pairs. RFC 6265 5.2 is written to
-  ## find the cookies a user agent should send, not to judge the sender, so a
-  ## pair with no `=`, an empty name, or a bad octet is skipped rather than
-  ## failing the whole header. The first occurrence of a name wins, as the RFC
-  ## prescribes.
+  ## Parses an RFC 6265 4.2 `Cookie` request header into name-value pairs.
+  ## Skips pairs with no `=`, an invalid name, or a byte outside `cookie-octet`.
+  ## Keeps the first occurrence of each cookie name.
   parseCookiesInto(cookieHeader, result)
 
 proc cookies*(request: Request): seq[(string, string)] {.raises: [], gcsafe.} =
