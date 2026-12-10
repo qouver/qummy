@@ -443,26 +443,6 @@ proc postTask*(server: Server, task: WorkerTask): bool {.raises: [].} =
     signal(lane.cond)
   true
 
-proc rejectForCapacity*(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry,
-  counter: var Atomic[int],
-  reason: string
-) {.raises: [], gcsafe.} =
-  ## Answers 503 and counts the rejection. The log line is rate limited to one
-  ## per `rejectionLogInterval`, so a client that retries in a loop cannot fill
-  ## the log; the running total is in the line that does get written.
-  let server = reactor.server
-  let count = counter.fetchAdd(1, moRelaxed) + 1
-  let now = getMonoTime().ticks
-  if shouldLogRateLimited(server.impl.lastRejectedLogAt, now):
-    server.log(
-      DebugLevel,
-      "Answered 503, ", reason, " (", $count, " rejected so far)"
-    )
-  reactor.rejectHttp(clientSocket, dataEntry, 503)
-
 proc postWebSocketUpdate*(
   websocket: WebSocket,
   update: sink WebSocketUpdate
@@ -649,13 +629,18 @@ proc rejectTaskRequest*(
   dataEntry: DataEntry,
   request: Request
 ) {.raises: [], gcsafe.} =
+  ## Answers 503 and counts the rejection. The log line is rate limited to one
+  ## per `rejectionLogInterval`, so a client that retries in a loop cannot fill
+  ## the log; the running total is in the line that does get written.
   let server = reactor.server
-  reactor.rejectForCapacity(
-    clientSocket,
-    dataEntry,
-    server.impl.rejectedTasks,
-    "task queue full (maxQueuedTasks " & $server.config.maxQueuedTasks & ")"
-  )
+  let count = server.impl.rejectedTasks.fetchAdd(1, moRelaxed) + 1
+  if shouldLogRateLimited(server.impl.lastRejectedLogAt, getMonoTime().ticks):
+    server.log(
+      DebugLevel,
+      "Answered 503, task queue full (maxQueuedTasks ",
+      $server.config.maxQueuedTasks, ") (", $count, " rejected so far)"
+    )
+  reactor.rejectHttp(clientSocket, dataEntry, 503)
   {.gcsafe.}:
     # `=destroy` on a `ptr` object whose fields came from the select loop's own
     # buffers: every string in it was moved out of a DataEntry on this same
