@@ -1,9 +1,10 @@
 # Dependencies
 
-What a build of qummy resolves, what CI tested, and which licenses apply.
-Recorded 2026-12-02. Maintained by hand; the dep-drift workflow
+What a build of qummy resolves, what CI tests, and which licenses apply.
+Maintained by hand; the weekly dep-drift workflow
 (`.github/workflows/dep-drift.yml`) opens an issue when an upstream tag moves
-past a floor.
+past a floor. What a bump involves is in
+[RELEASING.md](RELEASING.md#dependencies-and-advisories).
 
 ## The five packages
 
@@ -15,40 +16,35 @@ past a floor.
 | whisky (test-only) | >= 0.1.3 | 0.1.3 | MIT | https://github.com/guzba/whisky |
 | jsony (test-only) | >= 1.1.6 | 1.1.6 | MIT | https://github.com/treeform/jsony |
 
-Licenses verified 2026-12-02 via the GitHub license API
+Licenses come from the GitHub license API
 (`gh api repos/<owner>/<repo>/license`). Upstream URLs match the Nimble
 registry (`nim-lang/packages` `packages.json`), which is what a consumer's
-`nimble install` resolves. Note webby: the registry points at
+`nimble install` resolves. For webby the registry points at
 `treeform/webby`; `guzba/webby` is a fork mirror with no tags.
 
 ## Floors versus pins
 
-The two columns answer different questions.
-
 - The floors in `qummy.nimble` are consumer minimums. `nimble install qummy`
   resolves the newest version satisfying each floor, so two consumers can
-  build qummy against different dependency code. That is the standard Nimble
-  convention.
-- The CI pins are the tested set. Every workflow installs exact versions
-  (for example `ci.yml`, the `test` job's install step), so a new upstream
-  release cannot change a CI build on its own, and a green run means the
-  pinned versions work together.
-- The pins equal the floors today. `docs/RELEASING.md` records that the
-  library floors equal the latest released tags as of 2026-11-30, so the
-  tested set and the minimum set currently coincide. They drift apart the
-  moment upstream tags a release; the weekly dep-drift workflow is the
-  control that notices.
+  build qummy against different dependency code.
+- The CI pins are the tested set. Workflows install exact versions through
+  `.github/actions/setup-nim-deps/action.yml` (the musl job in `ci.yml` pins
+  the same versions inline), so a new upstream release cannot change a CI
+  build on its own.
+- Today every floor equals the latest upstream tag (checked 2026-12-11), so
+  the tested set and the minimum set coincide. They drift apart when upstream
+  tags a release; dep-drift is the control that notices.
 
 ## Not applicable
 
-- **CodeQL: not applicable.** CodeQL does not support Nim; a scan of this
-  repository would analyze only the workflow YAML and produce no signal about
-  the server code. Checked against the supported-language list on 2026-12-02.
-- **OpenSSF Scorecard: deferred.** Scorecard would mostly restate gates the
+- **CodeQL: not applicable.** CodeQL does not support Nim; a scan would
+  analyze only the workflow YAML. Checked against the supported-language list
+  on 2026-12-02.
+- **OpenSSF Scorecard: deferred.** It would mostly restate gates the
   repository already has (full-SHA-pinned actions, least-privilege
-  `permissions:` blocks, pinned gitleaks). Revisit before 1.0; if adopted,
-  run it weekly and add the badge to the README.
-- **SBOM: satisfied in lightweight form by this table.** Five dependencies,
-  all MIT. A generated SPDX or CycloneDX pipeline is out of proportion at
-  this scale. If a release-time machine-readable inventory is ever needed,
-  render this table as a release asset rather than adding a generator.
+  `permissions:` blocks, a version-pinned, checksum-verified gitleaks). Revisit before 1.0;
+  if adopted, run it weekly and add the badge to the README.
+- **SBOM: this table is the lightweight form.** Five dependencies, all MIT. A
+  generated SPDX or CycloneDX pipeline is out of proportion at this scale; if
+  a machine-readable inventory is ever needed, render this table as a release
+  asset.
