@@ -18,17 +18,19 @@ const
   port = 8123
   heartbeatMessage = """{"type":"heartbeat"}"""
 
-# shortcut: sends and the receive thread share this one connection without a lock;
-# use one connection per direction before adding more senders.
+# shortcut: the receive thread reads this connection without a lock while senders
+# write under pubsubLock; use one connection per direction before adding more senders.
 let pubsubRedis = newRedisConn()
 
 var
   lock: Lock # Guards all globals below; one lock is enough here.
+  pubsubLock: Lock # Orders Redis writes: taken under `lock`, released after the send.
   clientToChannel: Table[WebSocket, string]
   channels: Table[string, HashSet[WebSocket]]
   heartbeatBuckets: array[30, HashSet[WebSocket]]
 
 initLock(lock)
+initLock(pubsubLock)
 
 # HTTP handler for /<channel>: upgrades the request to a websocket.
 proc upgradeHandler(request: Request) =
@@ -134,10 +136,17 @@ proc websocketHandler(
           heartbeatBuckets[heartbeatBucket(websocket)].incl(websocket)
         else:
           echo "No clientToChannel entry at websocket open"
+        # Take the Redis slot before `lock` is released, so SUBSCRIBE and
+        # UNSUBSCRIBE reach Redis in the order the channel set changed.
+        if needsSubscribe:
+          pubsubLock.acquire()
 
-    # Redis I/O can block, so SUBSCRIBE is sent after the lock is released.
+    # Release `lock` first, so the Redis write does not hold up other clients.
     if needsSubscribe:
-      pubsubRedis.send("SUBSCRIBE", channel)
+      try:
+        pubsubRedis.send("SUBSCRIBE", channel)
+      finally:
+        pubsubLock.release()
 
   of MessageEvent:
     if message.kind == Ping:
@@ -166,12 +175,18 @@ proc websocketHandler(
             echo "No channels entry for channel at websocket close"
         else:
           echo "No clientToChannel entry at websocket close"
+        # Same hand-over as OpenEvent: take the Redis slot before `lock` is released.
+        if needsUnsubscribe:
+          pubsubLock.acquire()
 
-    # No subscribers left: tell Redis, after the lock is released.
+    # No subscribers left: release `lock` first, then tell Redis and free the slot.
     if needsUnsubscribe:
-      pubsubRedis.send("UNSUBSCRIBE", channel)
+      try:
+        pubsubRedis.send("UNSUBSCRIBE", channel)
+      finally:
+        pubsubLock.release()
 
-# Every path goes to the upgrade handler.
+# Only /<channel> with one path segment upgrades; the router matches that segment.
 var router: Router
 router.get("/@channel", upgradeHandler)
 
