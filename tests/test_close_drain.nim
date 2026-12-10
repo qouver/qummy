@@ -19,6 +19,7 @@ const
 var
   server: Server
   serveFinished: Atomic[bool]
+  serveFailed: Atomic[bool]
   # Module scope, not a local in `startServing`: `createThread` hands the OS
   # thread `addr(t)` and the thread reads `dataFn` from it after it starts. A
   # stack local is gone by then, and under Linux the frame gets reused, so the
@@ -40,11 +41,12 @@ proc serveProc() {.thread.} =
   try:
     server.serve(port)
   except Exception:
-    discard
+    serveFailed.store(true, moRelaxed)
   serveFinished.store(true, moRelaxed)
 
 proc startServing(server: Server) =
   serveFinished.store(false, moRelaxed)
+  serveFailed.store(false, moRelaxed)
   createThread(serveThread, serveProc)
   server.waitUntilReady()
   # `serve` returning is observed through `serveFinished`; the caller joins
@@ -91,6 +93,7 @@ block:
   doAssert waitServeFinished(int(drainExitDeadlineS * 1000)),
     "serve did not return within " & $drainExitDeadlineS & "s of close()"
   joinThread(serveThread)
+  doAssert not serveFailed.load(moRelaxed), "serve raised during shutdown"
   let elapsed = float64(getMonoTime().ticks - closedAt) / 1e9
   doAssert elapsed <= drainExitDeadlineS,
     "serve returned after " & $elapsed & "s, want <= " & $drainExitDeadlineS
@@ -111,6 +114,7 @@ block:
   doAssert waitServeFinished(2000),
     "serve did not return within 2s of close() with a 0.5s drain"
   joinThread(serveThread)
+  doAssert not serveFailed.load(moRelaxed), "serve raised during shutdown"
   let elapsed = float64(getMonoTime().ticks - closedAt) / 1e9
   doAssert elapsed <= 2.0,
     "the drain deadline did not force the close: serve returned at +" & $elapsed

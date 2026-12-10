@@ -10,6 +10,7 @@ const port = Port(8143)
 var
   activeServer: Server
   serveFinished: Atomic[bool]
+  serveFailed: Atomic[bool]
   inStuckHandler: Atomic[bool]
   releaseStuck: Atomic[bool]
   loggedStuck: Atomic[bool]
@@ -35,7 +36,7 @@ proc serveProc() {.thread.} =
   try:
     activeServer.serve(port)
   except Exception:
-    discard
+    serveFailed.store(true, moRelease)
   serveFinished.store(true, moRelease)
 
 proc closerProc() {.thread.} =
@@ -59,6 +60,7 @@ block:
 # 2. Concurrent close() from multiple threads while serving is idempotent.
 block:
   serveFinished.store(false, moRelease)
+  serveFailed.store(false, moRelease)
   var cfg = defaultServerConfig()
   cfg.workerThreads = 2
   cfg.shutdownDrainTimeout = 0.2
@@ -78,11 +80,13 @@ block:
 
   doAssert waitFlag(serveFinished, 3000), "serve did not finish after concurrent close()"
   joinThread(serveThread)
+  doAssert not serveFailed.load(moAcquire), "serve raised during shutdown"
   echo "  concurrent close() from 4 threads: idempotent and clean"
 
 # 3. Stuck worker does not hang destroy(true) past drain + 1s grace window.
 block:
   serveFinished.store(false, moRelease)
+  serveFailed.store(false, moRelease)
   inStuckHandler.store(false, moRelease)
   releaseStuck.store(false, moRelease)
   loggedStuck.store(false, moRelease)
@@ -112,6 +116,7 @@ block:
   let elapsed = float64(getMonoTime().ticks - closedAt) / 1e9
   doAssert loggedStuck.load(moAcquire), "stuck worker was not logged"
   joinThread(serveThread)
+  doAssert not serveFailed.load(moAcquire), "serve raised during shutdown"
   client.close()
 
   # Release the stuck worker and join it cleanly so TSan reports 0 thread leaks.
