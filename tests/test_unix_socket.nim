@@ -8,7 +8,7 @@ when defined(posix):
   import std/posix
 
 when defined(posix):
-  const socketPath = "/tmp/qummy_test.sock"
+  proc socketPath(): string = "/tmp/qummy_test_" & $getCurrentProcessId() & ".sock"
 
   proc ask(path: string, requestLine: string): string =
     ## One request over a fresh Unix stream connection.
@@ -58,14 +58,14 @@ when defined(posix):
 
   proc cleanup() =
     var st: Stat
-    if lstat(socketPath.cstring, st) == 0:
-      discard unlink(socketPath.cstring)
+    if lstat(socketPath().cstring, st) == 0:
+      discard unlink(socketPath().cstring)
 
   proc bindStaleSocketFile() =
     ## A socket file with nothing listening behind it.
     let stale = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
     doAssert stale != osInvalidSocket
-    var address = makeUnixAddr(socketPath)
+    var address = makeUnixAddr(socketPath())
     doAssert bindAddr(
       stale, cast[ptr SockAddr](addr address), sizeof(Sockaddr_un).SockLen
     ) == 0
@@ -74,20 +74,20 @@ when defined(posix):
   cleanup()
 
   block regularFileIsNeverReplaced:
-    writeFile(socketPath, "not a socket")
+    writeFile(socketPath(), "not a socket")
     var raised = false
     try:
-      discard createUnixListenerSocket(socketPath, 0o660)
+      discard createUnixListenerSocket(socketPath(), 0o660)
     except QummyError:
       raised = true
     doAssert raised, "a regular file must not be replaced"
-    doAssert readFile(socketPath) == "not a socket"
-    removeFile(socketPath)
+    doAssert readFile(socketPath()) == "not a socket"
+    removeFile(socketPath())
 
   block staleSocketIsReplaced:
     bindStaleSocketFile()
-    doAssert socketFileExists(socketPath)
-    let socket = createUnixListenerSocket(socketPath, 0o600)
+    doAssert socketFileExists(socketPath())
+    let socket = createUnixListenerSocket(socketPath(), 0o600)
     doAssert socket != osInvalidSocket
     discard posix.close(socket)
     cleanup()
@@ -97,20 +97,20 @@ when defined(posix):
   var firstThread: Thread[void]
 
   proc serveFirst() {.thread.} =
-    first.serveUnix(socketPath)
+    first.serveUnix(socketPath())
 
   createThread(firstThread, serveFirst)
   first.waitUntilReady()
-  doAssert socketFileExists(socketPath)
+  doAssert socketFileExists(socketPath())
 
   block permissionBitsAreApplied:
     var st: Stat
-    doAssert lstat(socketPath.cstring, st) == 0
+    doAssert lstat(socketPath().cstring, st) == 0
     doAssert (st.st_mode and 0o777.Mode) == 0o660.Mode,
       "mode was 0o" & toOct(st.st_mode.int, 3)
 
   block httpOverUnixSocketReportsTheUnixPeer:
-    let response = ask(socketPath,
+    let response = ask(socketPath(),
       "GET /unix HTTP/1.1\r\nHost: unix\r\nConnection: close\r\n\r\n")
     doAssert response.contains("HTTP/1.1 200"), response
     doAssert response.contains("over unix: unix"), response
@@ -118,12 +118,12 @@ when defined(posix):
   block liveSocketIsNeverHijacked:
     var raised = false
     try:
-      second.serveUnix(socketPath)
+      second.serveUnix(socketPath())
     except QummyError:
       raised = true
     doAssert raised, "a live listening socket must not be hijacked"
     # The first server is still healthy after the refusal.
-    let stillUp = ask(socketPath,
+    let stillUp = ask(socketPath(),
       "GET /unix HTTP/1.1\r\nHost: unix\r\nConnection: close\r\n\r\n")
     doAssert stillUp.contains("HTTP/1.1 200"), stillUp
 
@@ -131,7 +131,7 @@ when defined(posix):
     let socket = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
     doAssert socket != osInvalidSocket
     try:
-      var address = makeUnixAddr(socketPath)
+      var address = makeUnixAddr(socketPath())
       doAssert posix.connect(
         socket, cast[ptr SockAddr](addr address), sizeof(Sockaddr_un).SockLen
       ) == 0
@@ -169,7 +169,7 @@ when defined(posix):
 
   first.close()
   joinThread(firstThread)
-  doAssert not socketFileExists(socketPath), "close() must unlink the owned socket"
+  doAssert not socketFileExists(socketPath()), "close() must unlink the owned socket"
 
   block replacedSocketFileIsNotUnlinkedByTheOldOwner:
     # Take the path with a new server, then ask the previous owner to clean up
@@ -177,10 +177,10 @@ when defined(posix):
     # Bind the replacement before unlinking the original so filesystems that
     # reuse freed inodes immediately (tmpfs/ext4) assign a distinct st_ino.
     var before: Stat
-    doAssert not socketFileExists(socketPath)
+    doAssert not socketFileExists(socketPath())
     bindStaleSocketFile()
-    doAssert lstat(socketPath.cstring, before) == 0
-    let replacementPath = socketPath & ".next"
+    doAssert lstat(socketPath().cstring, before) == 0
+    let replacementPath = socketPath() & ".next"
     discard unlink(replacementPath.cstring)
     let replacement = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
     doAssert replacement != osInvalidSocket
@@ -192,30 +192,30 @@ when defined(posix):
     ) == 0
     discard posix.close(replacement)
     proc cRename(oldpath, newpath: cstring): cint {.importc: "rename", header: "<stdio.h>".}
-    doAssert cRename(replacementPath.cstring, socketPath.cstring) == 0
+    doAssert cRename(replacementPath.cstring, socketPath().cstring) == 0
     var after: Stat
-    doAssert lstat(socketPath.cstring, after) == 0
+    doAssert lstat(socketPath().cstring, after) == 0
     doAssert before.st_dev != after.st_dev or before.st_ino != after.st_ino
-    unlinkUnixSocketIfOwned(socketPath, before.st_dev.uint64, before.st_ino.uint64)
-    doAssert socketFileExists(socketPath), "a stale (dev, ino) must not unlink"
-    unlinkUnixSocketIfOwned(socketPath, after.st_dev.uint64, after.st_ino.uint64)
-    doAssert not socketFileExists(socketPath), "the owning (dev, ino) must unlink"
+    unlinkUnixSocketIfOwned(socketPath(), before.st_dev.uint64, before.st_ino.uint64)
+    doAssert socketFileExists(socketPath()), "a stale (dev, ino) must not unlink"
+    unlinkUnixSocketIfOwned(socketPath(), after.st_dev.uint64, after.st_ino.uint64)
+    doAssert not socketFileExists(socketPath()), "the owning (dev, ino) must unlink"
 
   block multiReactorServeUnixHandlesRequests:
     let mrServer = newServer(handler, config = serverConfig(ioThreads = 2))
     var mrThread: Thread[void]
     proc serveMr() {.thread.} =
-      mrServer.serveUnix(socketPath)
+      mrServer.serveUnix(socketPath())
     createThread(mrThread, serveMr)
     mrServer.waitUntilReady()
     for i in 0 ..< 8:
-      let response = ask(socketPath,
+      let response = ask(socketPath(),
         "GET /unix HTTP/1.1\r\nHost: unix\r\nConnection: close\r\n\r\n")
       doAssert response.contains("HTTP/1.1 200"), "mr req " & $i & ": " & response
       doAssert response.contains("over unix: unix"), "mr req " & $i & ": " & response
     mrServer.close()
     joinThread(mrThread)
-    doAssert not socketFileExists(socketPath), "multi-reactor close() must unlink socket"
+    doAssert not socketFileExists(socketPath()), "multi-reactor close() must unlink socket"
 
   block invalidUnixPathsFailCleanly:
     for badPath in [

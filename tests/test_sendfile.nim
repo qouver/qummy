@@ -13,41 +13,40 @@ when defined(posix):
 when defined(posix):
   const port = Port(8310)
 
-  const
-    testDir = "/tmp/qummy_sendfile_test"
-    outsideDir = "/tmp/qummy_sendfile_outside"
+  proc testDir(): string = "/tmp/qummy_sendfile_test_" & $getCurrentProcessId()
+  proc outsideDir(): string = "/tmp/qummy_sendfile_outside_" & $getCurrentProcessId()
 
   proc makeFile(path, content: string) =
     writeFile(path, content)
 
   proc setupFiles() =
-    if dirExists(testDir):
-      removeDir(testDir)
-    if dirExists(outsideDir):
-      removeDir(outsideDir)
-    createDir(testDir)
-    createDir(outsideDir / "nested")
+    if dirExists(testDir()):
+      removeDir(testDir())
+    if dirExists(outsideDir()):
+      removeDir(outsideDir())
+    createDir(testDir())
+    createDir(outsideDir() / "nested")
     var big = newString(4 * 1024 * 1024)
     for i in 0 ..< big.len:
       big[i] = char((i * 31 + i div 251) and 0xFF)
-    makeFile(testDir / "big.bin", big)
-    makeFile(testDir / "empty.txt", "")
-    makeFile(testDir / "small.txt", "hello static")
-    makeFile(testDir / "foo.txt", "prefix sibling")
-    makeFile(testDir / "a+b.txt", "plus literal")
-    makeFile(testDir / "index.html", "<h1>index</h1>")
-    makeFile(testDir / "sub", "not a directory")
-    createDir(testDir / "dir")
-    makeFile(testDir / "trunc.bin", repeat('T', 512 * 1024))
-    makeFile(testDir / "dir" / "index.html", "<h1>dir index</h1>")
-    makeFile(testDir / ".env", "SECRET=1")
-    makeFile(outsideDir / "secret.txt", "outside")
+    makeFile(testDir() / "big.bin", big)
+    makeFile(testDir() / "empty.txt", "")
+    makeFile(testDir() / "small.txt", "hello static")
+    makeFile(testDir() / "foo.txt", "prefix sibling")
+    makeFile(testDir() / "a+b.txt", "plus literal")
+    makeFile(testDir() / "index.html", "<h1>index</h1>")
+    makeFile(testDir() / "sub", "not a directory")
+    createDir(testDir() / "dir")
+    makeFile(testDir() / "trunc.bin", repeat('T', 512 * 1024))
+    makeFile(testDir() / "dir" / "index.html", "<h1>dir index</h1>")
+    makeFile(testDir() / ".env", "SECRET=1")
+    makeFile(outsideDir() / "secret.txt", "outside")
     when defined(posix):
       discard symlink(
-        (outsideDir / "secret.txt").cstring, (testDir / "escape").cstring
+        (outsideDir() / "secret.txt").cstring, (testDir() / "escape").cstring
       )
-      discard symlink("small.txt".cstring, (testDir / "inside-link").cstring)
-      discard mkfifo((testDir / "pipe").cstring, 0.Mode)
+      discard symlink("small.txt".cstring, (testDir() / "inside-link").cstring)
+      discard mkfifo((testDir() / "pipe").cstring, 0.Mode)
 
   setupFiles()
 
@@ -59,7 +58,7 @@ when defined(posix):
     for _, _ in walkDir(dir):
       inc result
 
-  let server = newServer(staticDirHandler(testDir, "/static"))
+  let server = newServer(staticDirHandler(testDir(), "/static"))
 
   proc clientProc() {.thread.} =
     server.waitUntilReady()
@@ -73,7 +72,7 @@ when defined(posix):
       doAssert raw.contains("Content-Type: application/octet-stream")
       let body = raw[raw.find("\r\n\r\n") + 4 .. ^1]
       doAssert body.len == 4 * 1024 * 1024, $body.len
-      doAssert body == readFile(testDir / "big.bin")
+      doAssert body == readFile(testDir() / "big.bin")
       doAssert server.bytesWritten() >= 4 * 1024 * 1024,
         "sendfile bytes not counted in bytesWritten: " & $server.bytesWritten()
 
@@ -208,12 +207,12 @@ when defined(posix):
 
     block prefixTrickCannotEscape:
       # A sibling directory whose name starts with the root's name must not pass.
-      makeFile(testDir & "_other", "nope")
+      makeFile(testDir() & "_other", "nope")
       let raw = exchange(port,
-        "GET /static/../" & (testDir & "_other").lastPathPart &
+        "GET /static/../" & (testDir() & "_other").lastPathPart &
         " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
       doAssert raw.contains("HTTP/1.1 404"), raw
-      removeFile(testDir & "_other")
+      removeFile(testDir() & "_other")
 
     block fdCountReturnsToBaseline:
       let before = countOpenFds()
@@ -236,7 +235,7 @@ when defined(posix):
       var readable = @[socket]
       discard selectRead(readable, 2000)
       discard socket.recv(buffer[0].addr, buffer.len.cint, 0)
-      doAssert posix.truncate((testDir / "trunc.bin").cstring, 100.Off) == 0
+      doAssert posix.truncate((testDir() / "trunc.bin").cstring, 100.Off) == 0
       let (rest, closed) = readUntilEof(socket, 2000)
       socket.close()
       doAssert closed, "the server did not close the truncated transfer"
@@ -262,7 +261,7 @@ when defined(posix):
         sleep(1)
       socket.close()
       let body = received[received.find("\r\n\r\n") + 4 .. ^1]
-      doAssert body == readFile(testDir / "big.bin"),
+      doAssert body == readFile(testDir() / "big.bin"),
         "slow reader got " & $body.len & " bytes"
 
     echo "test_sendfile: PASS"
@@ -272,5 +271,7 @@ when defined(posix):
   createThread(clientThread, clientProc)
   server.serve(port)
   joinThread(clientThread)
+  removeDir(testDir())
+  removeDir(outsideDir())
 else:
   echo "test_sendfile: skipped, needs POSIX"

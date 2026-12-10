@@ -16,13 +16,13 @@
 ## 100ms, then re-register and probe — so the assertions here stick to what
 ## both kernels guarantee.
 
-import qummy
+import qummy, std/os
 
 when defined(posix):
   import ./raw_tcp
   import std/[nativesockets, os, posix]
 
-  const socketPath = "/tmp/qummy_test_accept_backoff.sock"
+  let socketPath = "/tmp/qummy_test_accept_backoff_" & $getCurrentProcessId() & ".sock"
 
   proc handler(request: Request) {.gcsafe.} =
     request.respond(200, body = "ok")

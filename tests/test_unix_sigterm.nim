@@ -3,13 +3,13 @@
 ## `docker stop` was the motivation for. One SIGTERM must run the drain and
 ## let `serveUnix` return; the owned socket file is removed on the way out.
 
-import qummy
+import qummy, std/os
 
 when defined(posix):
   import std/[posix, os]
   from std/posix import kill, getpid
 
-  const socketPath = "/tmp/qummy_test_unix_sigterm.sock"
+  let socketPath = "/tmp/qummy_test_unix_sigterm_" & $getCurrentProcessId() & ".sock"
 
   proc handler(request: Request) {.gcsafe.} =
     request.respond(200, body = "ok")

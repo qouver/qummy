@@ -13,7 +13,8 @@ const
   portDefault = Port(8171)
   portDotfiles = Port(8172)
   portPrecompressed = Port(8173)
-  testDir = "/tmp/qummy_static_files_test"
+
+let testDir = "/tmp/qummy_static_files_" & $getCurrentProcessId()
 
 proc setupFixture() =
   if dirExists(testDir):

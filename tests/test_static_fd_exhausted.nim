@@ -13,13 +13,14 @@ when defined(posix):
 
 const
   port = Port(8196)
-  servedFile = "/tmp/qummy_static_fd_exhausted_test.txt"
+
+proc servedFile(): string = "/tmp/qummy_static_fd_exhausted_" & $getCurrentProcessId() & ".txt"
 
 var activeServer: Server
 
 proc handler(request: Request) {.gcsafe.} =
   if request.path == "/file":
-    request.respondFile(servedFile)
+    request.respondFile(servedFile())
   else:
     request.respond(200, body = "ok")
 
@@ -67,12 +68,12 @@ when defined(posix):
     server.close()
 
   block:
-    writeFile(servedFile, "qummy-fd-exhausted-body")
+    writeFile(servedFile(), "qummy-fd-exhausted-body")
     activeServer = newServer(handler, config = serverConfig(workerThreads = 2))
     var requesterThread: Thread[void]
     createThread(requesterThread, requesterProc)
     activeServer.serve(port)
     joinThread(requesterThread)
-    removeFile(servedFile)
+    removeFile(servedFile())
 
 echo "test_static_fd_exhausted: OK"
