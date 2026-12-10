@@ -1,7 +1,6 @@
 import qummy, qummy/routers, qummy/helpers
 
 proc firstHandler(request: Request) =
-  # Responds with a 302 redirect
   request.redirect("/second")
 
 proc secondHandler(request: Request) =

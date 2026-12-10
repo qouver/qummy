@@ -55,7 +55,6 @@ proc websocketHandler(
   case event:
   of OpenEvent:
     echo "Client connected"
-    # When a new client connects, we add it to a set of connected clients.
     # Qummy uses threads so we need to lock the global memory
     # before we modify it.
     {.gcsafe.}:
@@ -63,8 +62,9 @@ proc websocketHandler(
         clients.incl(websocket)
   of MessageEvent:
     echo "Message received from client"
-    # Only data frames are chat messages; Ping and Pong belong to the protocol.
-    if message.kind in {TextMessage, BinaryMessage}:
+    if message.kind == Ping:
+      websocket.send("", Pong)
+    elif message.kind in {TextMessage, BinaryMessage}:
       # Copy the set under the lock and send after releasing it, so one slow
       # client cannot hold up every other open, close, or broadcast.
       var targets: seq[WebSocket]
@@ -78,7 +78,6 @@ proc websocketHandler(
     discard
   of CloseEvent:
     echo "Client disconnected"
-    # When a client disconnects, remove it from the set of connected clients.
     {.gcsafe.}:
       withLock lock:
         clients.excl(websocket)

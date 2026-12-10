@@ -14,26 +14,22 @@ import qummy, qummy/routers, qummy/helpers
 type AuthenticatedHandler = proc(request: Request, userId: string) {.gcsafe.}
 
 proc indexHandler(request: Request) =
-  request.respond(200, @[("Content-Type", "text/plain")], "Hello, World!")
+  request.respondText(200, "Hello, World!")
 
 proc profileHandler(request: Request, userId: string) =
-  # This is the authenticated endpoint for a user's profile.
-  request.respond(200, @[("Content-Type", "text/plain")], "Hello " & userId)
+  request.respondText(200, "Hello " & userId)
 
 proc settingsHandler(request: Request, userId: string) =
-  # This is the authenticated endpoint for a user's settings.
-  request.respond(200, @[("Content-Type", "text/plain")], "Settings for " & userId)
+  request.respondText(200, "Settings for " & userId)
 
 proc toHandler(wrapped: AuthenticatedHandler): RequestHandler =
-  # Calling `toHandler` returns a simple RequestHandler proc for an
-  # AuthenticatedHandler so it can be registered with a Router.
   return proc(request: Request) =
     # Runs before the AuthenticatedHandler: the authentication every one of them
     # expects. The token check is a stand-in; a real app would look the token up.
     if bearerToken(request) == "abc":
       wrapped(request, "User 123")
     else:
-      request.respond(401, @[("Content-Type", "text/plain")], "Invalid token")
+      request.respondText(401, "Invalid token")
 
 var router: Router
 router.get("/", indexHandler)
