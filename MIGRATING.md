@@ -19,7 +19,7 @@ mechanical rename plus a dependency swap.
 Qummy ships no `mummy` module. A leftover `import mummy` therefore either fails
 to compile (only Qummy installed) or silently resolves to upstream Mummy 0.4.8
 (both installed), receive-buffer bug included. That second case compiles and
-runs, which is why it is worth checking.
+runs, so check for it.
 
 Remove `mummy` from your dependencies in the same change, then before you ship:
 
@@ -30,7 +30,7 @@ grep -rn "import mummy\|requires \"mummy\"" .
 ## Upgrading from 0.7.x to 0.8.0
 
 Qummy `0.8.0` ships a modular internal core, composable `Router` middleware and
-route groups, `Request.locals`, and **three focused breaking API changes**:
+route groups, `Request.locals`, and three breaking API changes:
 
 ### 1. `newServer` tuning kwargs moved to `ServerConfig`
 
@@ -71,11 +71,11 @@ responses now include the RFC 9110 §15.5.6 `Allow` header, and custom
 ## Upgrading from 0.8.0 to 0.9.0
 
 **No breaking changes.** Every 0.9.0 addition is opt-in or additive; a server
-that compiles against 0.8.0 compiles unchanged. The things worth knowing about:
+that compiles against 0.8.0 compiles unchanged. Changes:
 
 - **New config fields.** `serverConfig(...)` gained `trustedProxies`,
   `maxConnectionsPerPeer`, `overloadRetryAfter`, and `fileTransferTimeout`.
-  Their defaults keep the 0.8.0 behaviour: no proxy is trusted, there is no
+  Their defaults keep the 0.8.0 behavior: no proxy is trusted, there is no
   per-peer cap, `fileTransferTimeout` defaults to `300.0` seconds for
   `sendfile` transfers, and `503`s do carry the new `Retry-After: 1`. Set
   `overloadRetryAfter = 0` to keep the old header-less `503`.
@@ -95,8 +95,7 @@ connection: 0.9.2 changed the parser to answer `413 Payload Too Large` where
 0.9.1 silently closed the socket.
 
 **No breaking changes.** Every 0.10.0 addition is opt-in or additive; a server
-that compiles against 0.9.1 compiles unchanged. The things worth knowing
-about:
+that compiles against 0.9.1 compiles unchanged. Changes:
 
 - **New middlewares.** `accessLogMiddleware` logs each request as text or
   JSON (query strings are off by default so tokens do not land in logs), and
@@ -316,8 +315,6 @@ remains as the atomic length mirror).
   - `qummy` re-exports `webby/httpheaders` and `webby/queryparams`;
     `qummy/middlewares` re-exports `qummy/ratelimit`.
 
----
-
 ## One release at a time
 
 Nothing in the public API broke between 0.4.8 and 0.7.x beyond the 0.5.0 rename
@@ -337,22 +334,21 @@ tree does not have.
 
 Since 0.6.0 Qummy requires Nim 2.2.6 or newer, `--threads:on` and `--mm:orc`
 (or `--mm:arc`). A project still on Nim 1.6.x cannot install it; raise the
-toolchain first. On the 2.4 line use 2.4.2: 2.4.0 has an ORC destructor
-segfault under `-d:release` (nim-lang/Nim#26707, fixed in 2.4.2) and no
-2.4.1 exists.
+toolchain first. On the 2.4 line use 2.4.2; see the
+[README](README.md#quick-start) for why not 2.4.0.
 
 ## Compatibility policy
 
 Qummy follows SemVer 2.0.0, read for a 0.x line as follows:
 
 - **Minor releases are additive by default.** New procs, new modules, new
-  config fields with behaviour-preserving defaults. A server that compiles
+  config fields with behavior-preserving defaults. A server that compiles
   against the previous minor compiles unchanged, unless that minor's
   migration note says otherwise.
 - **Breaking changes ship only in a minor release and only with a migration
   note in this file.** 0.8.0 is the model: three breaking changes, each with
   an exact upgrade recipe above.
-- **Patch releases are fixes only.** No API additions and no behaviour change
+- **Patch releases are fixes only.** No API additions and no behavior change
   beyond the defect being fixed.
 
 Deprecations use Nim's `deprecated` pragma on the symbol, so the compiler

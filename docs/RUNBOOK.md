@@ -6,7 +6,9 @@ by starting from `defaultServerConfig()` and setting fields.
 
 ## Sizing a deployment
 
-**Threads.** `ioThreads` defaults to one reactor per core; each reactor
+### Threads
+
+`ioThreads` defaults to one reactor per core; each reactor
 costs ~3 fds at startup (listener, shutdown pair). `workerThreads` defaults
 to `10 x cores`, sized for handlers that block: throughput is capped at
 `workers / handler-latency`. If no handler blocks, ~32 workers is enough
@@ -15,13 +17,17 @@ workers on an 8-core host; see docs/benchmarks.md). Worker
 stacks dominate idle RSS: budget roughly `workerThreads x ~160 KB` plus
 in-flight body buffers. Lanes = `min(ioThreads, workerThreads)`.
 
-**File descriptors.** `ulimit -n >= maxConnections + 3 x ioThreads + 10`.
+### File descriptors
+
+`ulimit -n >= maxConnections + 3 x ioThreads + 10`.
 Startup fails fast with "Too many open files" below that; sustained
 exhaustion at runtime shows up as rising `qummy_accept_failures_total`
 plus rate-limited error lines. After an accept failure the reactor
 backs off 100 ms rather than spinning on the readable listener.
 
-**Memory.** Worst case is approximately:
+### Memory
+
+Worst case is approximately:
 
 ```
 maxConnections x maxBodyLen        (in-flight request bodies, RAM)
@@ -33,16 +39,9 @@ At defaults, `4096 x 1 MiB` bodies (~4 GiB) is the number to check first:
 lower `maxBodyLen`, or put a reverse proxy in front of upload routes.
 `request.body` is always buffered in RAM before dispatch.
 
-**The two canonical configurations.**
-
-- Default (dispatched): handlers run on the worker pool and may block
-  (database calls, `sleep`, blocking I/O) without stalling other
-  connections. The shipped default and the safe choice.
-- Inline: `newInlineServer(handler)` (or `inlineHandler = true` in the config) runs handlers on the reactor
-  threads, removing the dispatch handoff: the highest-throughput setup for
-  strictly non-blocking handlers. Any blocking call inside an inline
-  handler stalls every connection on that reactor until it returns; if a
-  handler can block, keep the default.
+Handlers run on the blocking-safe worker pool by default; `inlineHandler = true`
+runs them on the reactor threads and must only be used for non-blocking handlers.
+See [Choosing a configuration](../README.md#choosing-a-configuration).
 
 ## Running behind a reverse proxy
 
@@ -76,7 +75,9 @@ must configure for:
   `securityHeadersMiddleware`; browsers ignore it over plaintext, so it
   only takes effect once the proxy serves HTTPS.
 
-**Error taxonomy.** What a client sees when something fails before or
+### Error taxonomy
+
+What a client sees when something fails before or
 inside the handler:
 
 | Failure | Client sees |
@@ -102,7 +103,7 @@ the full `close()` drain: in-flight handlers finish, readiness flips to
 grace are logged (count only) and left allocated to avoid use-after-free rather than hanging the process.
 The previously installed handlers are restored when `serve` returns.
 
-There is no config reload: restart is the reload story. SIGHUP therefore
+There is no config reload: restart is the reload. SIGHUP therefore
 means "shut down gracefully", not "reload". On Windows the library installs
 no console handler (`SetConsoleCtrlHandler` is out of scope); call
 `close()` from application code.

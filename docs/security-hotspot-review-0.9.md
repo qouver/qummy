@@ -1,4 +1,4 @@
-# Security Hotspot Review: `0.9.x`
+# Security hotspot review: `0.9.x`
 
 > Historical: frozen 0.9.x sign-off, not maintained; see SECURITY.md for current scope.
 
@@ -20,7 +20,7 @@ on top of `0.8.0`.
 
 ## 1. I/O and paths
 
-**Hotspot: a URL segment turned into a filesystem path.**
+### Hotspot: a URL segment turned into a filesystem path
 
 `staticDirHandler` uses the single-decoded `request.path` (without re-decoding
 `%xx` sequences a second time, preventing double-encoded ACL bypasses and
@@ -39,28 +39,28 @@ canonical root. This means:
   closing TOCTOU directory-swap races.
 - A path that cannot be validated answers 404, never a fallback file.
 
-**Hotspot: untrusted conditional-request dates (`If-Modified-Since`, `If-Range`).**
+### Hotspot: untrusted conditional-request dates (`If-Modified-Since`, `If-Range`)
 
 `parseHttpDate` parses the 29-byte IMF-fixdate format directly without calling
 `std/times.parse`, avoiding stdlib bounds/overflow defects on malformed inputs.
 `serveOpenedFile` guards the opened file descriptor with a `defer` cleanup until
 ownership transfers to `respondFileFd`, so no error path can leak an open FD.
 
-**Hotspot: a file changing size while it is being sent.**
+### Hotspot: a file changing size while it is being sent
 
 `respondFileFd` records the length at open and sends exactly that many bytes with
 `sendfile`. A file truncated mid-transfer makes `sendfile` return fewer bytes;
 that closes the connection rather than emitting a short body under a long
 `Content-Length`.
 
-**Hotspot: descriptor exhaustion as a denial of service.**
+### Hotspot: descriptor exhaustion as a denial of service
 
 `EMFILE` on open answers 503. `EMFILE` on `accept` is counted in
 `acceptFailures` and the listener keeps running.
 
 ## 2. Auth, CORS, cookies
 
-**Hotspot: a WebSocket `Origin` check that a prefix match or duplicate header would defeat.**
+### Hotspot: a WebSocket `Origin` check that a prefix match or duplicate header would defeat
 
 `validateOrigin` requires a single `Origin` header (failing closed if duplicate
 `Origin` headers are present) and compares the whole header value
@@ -70,7 +70,7 @@ opt-in: `upgradeToWebSocket` does not require `Origin`, because a non-browser
 client sends none and the server is not the place to decide whether a CLI is
 allowed.
 
-**Hotspot: a cookie attribute that silently means "not secure".**
+### Hotspot: a cookie attribute that silently means "not secure"
 
 `SameSite=None` without `Secure` is rejected at format time, not written out and
 left for the browser to ignore. `__Host-` and `__Secure-` prefixes are enforced
@@ -81,17 +81,17 @@ header line. Multi-line `Cookie` request headers are parsed across all `Cookie`
 header entries, and `Cookie.maxAge` defaults to `-1` (session cookie) rather
 than `0`.
 
-**Hotspot: CORS answering `*` next to credentials or poisoning caches.**
+### Hotspot: CORS answering `*` next to credentials or poisoning caches
 
 `corsMiddleware` refuses to emit `Access-Control-Allow-Origin: *` when
 credentials are enabled, and echoes the request origin only when it is in the
-allowlist. It ensures `Vary: Origin` is emitted whenever response headers vary
+allowlist. It emits `Vary: Origin` whenever response headers vary
 on `Origin` (and handles wildcard CORS without conditional headerless cache
 poisoning), so a cache cannot serve one origin's answer to another.
 
 ## 3. Untrusted headers and IPs
 
-**Hotspot: `X-Forwarded-For`, which the client writes.**
+### Hotspot: `X-Forwarded-For`, which the client writes
 
 `resolveClientIp` reads the header only when the transport peer is inside
 `trustedProxies`, and walks it **right to left**: each proxy appends, so the
@@ -107,7 +107,7 @@ leading-zero IPv4 octets eliminates octal-parsing differentials across proxies.
 `X-Forwarded-For` is read; `Forwarded` (RFC 7239) is not, and its absence is
 documented rather than half-supported.
 
-**Hotspot: the peer key used for a per-peer limit.**
+### Hotspot: the peer key used for a per-peer limit
 
 `normalizePeerKey` truncates IPv6 to its `/64` by the address's own bits, not its
 text, so `2001:0db8::1` and `2001:db8::1` are one key and one host cannot walk
@@ -116,7 +116,7 @@ address, so a dual-stack peer does not get two budgets.
 
 ## 4. Resource bounds
 
-**Hotspot: an unbounded key table or hash-collision attack in a rate limiter.**
+### Hotspot: an unbounded key table or hash-collision attack in a rate limiter
 
 `ratelimit` keeps at most `maxKeys` buckets, evicting the least recently used.
 Insert, promote, and evict are all O(1): there is no sweep on insert, so a flood
@@ -127,7 +127,7 @@ of unique keys costs one allocation and one eviction each, never a scan.
 contention. Token refill checks `now > lastRefill` under the shard lock so
 concurrent timestamps cannot rewind `lastRefill` and mint extra tokens.
 
-**Hotspot: per-connection memory during a burst.**
+### Hotspot: per-connection memory during a burst
 
 `maxConnectionsPerPeer` is sharded 64 ways with a per-instance random seed from
 `std/sysrand`, so the accept path takes a lock on one shard rather than a global
@@ -135,7 +135,7 @@ lock and resists targeted shard collisions. A rejected peer is answered 503 and
 closed; `countedInPeerTable` is false for that connection, so teardown cannot
 double-release a slot.
 
-**Hotspot: WebSocket send and receive queues.**
+### Hotspot: WebSocket send and receive queues
 
 `maxQueuedEventBytes` bounds retained bytes per connection, charging both
 payload length and per-event `sizeof(WebSocketUpdate)` overhead so 0-byte frame
@@ -145,12 +145,12 @@ from a metrics scrape would block the reactor).
 
 ## 5. Concurrency and locks
 
-**Hotspot: a lock held across a syscall.**
+### Hotspot: a lock held across a syscall
 
 No lock in `0.9.x` is held across a `read`, `write`, `sendfile`, or `accept`.
 `ratelimit` and `ip_limits` take a shard lock for a table update only.
 
-**Hotspot: the file logger's two locks and shutdown lifecycle.**
+### Hotspot: the file logger's two locks and shutdown lifecycle
 
 `queueLock` guards the deque, `writeLock` guards the `File`. They are never taken
 in the opposite order, so a queued error flush cannot deadlock against the writer
@@ -161,7 +161,7 @@ guarding against `nil` and double-close calls. `jsonEscape` runs on the caller's
 thread before the line is enqueued, so the writer thread does no work whose cost
 depends on the payload beyond the `write` itself.
 
-**Hotspot: atomics that a reader sees mid-update.**
+### Hotspot: atomics that a reader sees mid-update
 
 `ServerMetrics` takes one relaxed load per field, so two fields can disagree by
 one event. This is documented as weak consistency rather than fixed: a snapshot

@@ -9,7 +9,7 @@
   <a href="https://github.com/guzba/mummy">Mummy</a>.<br>
   Handlers are ordinary blocking code: no <code>{.async.}</code>, no
   <code>Future[]</code>, no
-  <a href="https://journal.stuffwithstuff.com/2015/02/01/what-color-is-your-function/">coloured functions</a>.
+  <a href="https://journal.stuffwithstuff.com/2015/02/01/what-color-is-your-function/">colored functions</a>.
 </p>
 
 <p align="center">
@@ -26,16 +26,12 @@
   handler may block (database calls, `sleep`, blocking I/O) without stalling
   other connections, and an uncaught exception in a handler does not take the
   server down.
-- **Benchmarks.** On the corrected Linux epoll API-mix table the inline
+- On the corrected Linux epoll API-mix table the inline
   configuration leads every scenario and the default dispatched configuration
   beats go in every keep-alive scenario; method and numbers are in
   [docs/benchmarks.md](docs/benchmarks.md).
-- **Memory.** Peak RSS on the hello workloads runs 8.4-18.8 MB across the
+- Peak RSS on the hello workloads runs 8.4-18.8 MB across the
   committed result files, depending on configuration and platform.
-- **Fork provenance.** The fork point is recorded in [NOTICE](NOTICE), every
-  upstream backlog item has a per-item decision in
-  [docs/UPSTREAM.md](docs/UPSTREAM.md), and the full change record since the
-  fork is [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
