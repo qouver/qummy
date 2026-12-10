@@ -1090,9 +1090,6 @@ proc initReactor*(
   result.id = id
   result.socket = osInvalidSocket
   result.deliverInline = deliverResponse
-  result.clearStreamHook = clearStreamLegacy
-  result.streamRegisteredHook = isStreamRegistered
-  result.enqueueStreamHook = dispatchStream
   server.impl.reactors[id.int] = result
   result.responseQueued = newSelectEvent()
   result.sendQueued = newSelectEvent()

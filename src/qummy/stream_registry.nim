@@ -52,14 +52,6 @@ proc unregisterStream*(
         reactor.activeStreamGens.getOrDefault(key, 0) == expectedGen:
         reactor.unregisterLocked(key)
 
-proc clearStreamLegacy*(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  clientId: uint64
-) {.raises: [], gcsafe.} =
-  ## 3-arg hook target for the deprecated `server_types.clearActiveStream` shim.
-  reactor.unregisterStream(clientSocket, clientId)
-
 proc isStreamRegistered*(
   stream: ResponseStream
 ): bool {.raises: [], gcsafe.} =

@@ -300,23 +300,6 @@ type
     encodedResponse: sink OutgoingBuffer
   ): bool {.raises: [IOSelectorsException], gcsafe.}
 
-  ClearStreamProc* = proc(
-    reactor: Reactor,
-    clientSocket: SocketHandle,
-    clientId: uint64
-  ) {.raises: [], gcsafe.}
-
-  StreamRegisteredProc* = proc(
-    stream: ResponseStream
-  ): bool {.raises: [], gcsafe.}
-
-  EnqueueStreamProc* = proc(
-    reactor: Reactor,
-    stream: ResponseStream,
-    encoded: sink OutgoingBuffer,
-    op: StreamOp
-  ): bool {.raises: [], gcsafe.}
-
   IncomingConnection* = tuple[clientSocket: SocketHandle, remoteAddress: string]
 
   ReactorObj* = object
@@ -379,9 +362,6 @@ type
     closeDancesPending*: int
     rrNextReactor*: int # Reactor 0 only (non-Linux accept distribution)
     deliverInline*: DeliverInlineProc
-    clearStreamHook*: ClearStreamProc
-    streamRegisteredHook*: StreamRegisteredProc
-    enqueueStreamHook*: EnqueueStreamProc
 
   Reactor* = ptr ReactorObj
 
@@ -833,34 +813,6 @@ proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
       ErrorLevel,
       "Error triggering event ", $err, " ", osErrorMsg(err)
     )
-
-proc clearActiveStream*(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  clientId: uint64
-) {.inline, raises: [], gcsafe, deprecated: "use stream_registry.unregisterStream".} =
-  if reactor.clearStreamHook != nil:
-    reactor.clearStreamHook(reactor, clientSocket, clientId)
-
-proc streamRegistered*(stream: ResponseStream): bool {.inline, raises: [], gcsafe, deprecated: "use stream_registry.isStreamRegistered".} =
-  if stream.priv.server == nil:
-    return false
-  let reactor = stream.priv.server.owningReactor(stream.priv.reactorIdx)
-  if reactor.streamRegisteredHook != nil:
-    return reactor.streamRegisteredHook(stream)
-
-proc isStreamAlive*(stream: ResponseStream): bool {.inline, raises: [], gcsafe, deprecated: "use stream_registry.isStreamOpen".} =
-  if stream.priv.closed or stream.priv.isHead or stream.priv.server == nil:
-    return false
-  let reactor = stream.priv.server.owningReactor(stream.priv.reactorIdx)
-  reactor.streamRegisteredHook != nil and reactor.streamRegisteredHook(stream)
-
-proc enqueueStreamBuffer*(
-  reactor: Reactor, stream: ResponseStream,
-  encoded: sink OutgoingBuffer, op: StreamOp
-): bool {.inline, raises: [], gcsafe, deprecated: "use stream_registry.dispatchStream".} =
-  if reactor.enqueueStreamHook != nil:
-    return reactor.enqueueStreamHook(reactor, stream, move encoded, op)
 
 proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.
