@@ -311,12 +311,8 @@ block:
 
 # 9. newFileLogger(File(nil)) raises IOError instead of crashing.
 block:
-  var raised = false
-  try:
+  doAssertRaises(IOError):
     discard newFileLogger(File(nil))
-  except IOError:
-    raised = true
-  doAssert raised, "newFileLogger(File(nil)) must raise IOError"
   echo "  newFileLogger(File(nil)) raises IOError"
 
 # 10. Concurrent error() + info() + close() shutdown stress under TSan.
