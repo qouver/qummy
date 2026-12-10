@@ -17,7 +17,7 @@ type
       ## `accessLogMiddleware(format = alfJson)` double-encodes: the access
       ## log's message is already a JSON object, and every downstream parser
       ## must decode it twice. The working pairing is `lfText` here with
-      ## `alfJson` there; use `lfJson` for plain-text log messages.
+      ## `alfJson` there; use `lfText` for plain-text log messages.
 
   FileLoggerObj = object
     format: LogFormat
@@ -237,8 +237,9 @@ proc newFileLogger*(
   maxQueuedLines = 65536,
   format = lfText
 ): FileLogger {.raises: [IOError, ResourceExhaustedError].} =
-  ## Creates a logger writing to an already open `file`. `format = lfJson`
-  ## emits one RFC 8259 object per line instead of the plain text.
+  ## Creates a logger writing to an already open `file`. `format = lfJson` is
+  ## deprecated (see `LogFormat`) and emits one RFC 8259 object per line instead
+  ## of plain text.
   if file == nil:
     raise newException(IOError, "FileLogger requires a non-nil File")
   result = cast[FileLogger](allocShared0(sizeof(FileLoggerObj)))
