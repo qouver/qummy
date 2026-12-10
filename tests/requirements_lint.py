@@ -8,7 +8,7 @@ number. Exit 1 lists each orphan as `file:line: ID`.
 
 One direction only, on purpose: the lint never requires an ID on a test.
 Tests for planned work carry an ID; opportunistic regression tests carry
-none (see docs/REQUIREMENTS.md, TRC-04), so a reverse check would flag
+none (see the policy section of docs/REQUIREMENTS.md), so a reverse check would flag
 intentional ID-less files.
 """
 
