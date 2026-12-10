@@ -47,7 +47,7 @@ proc websocketHandler(
   case event:
   of OpenEvent:
     latest = websocket
-    discard openEvents.fetchAdd(1, moRelaxed)
+    discard openEvents.fetchAdd(1, moRelease) # publishes `latest` to waitFor
   of MessageEvent:
     websocket.send("alive")
   of ErrorEvent:
@@ -60,7 +60,7 @@ let server = newServer(handler, websocketHandler, config = serverConfig(maxQueue
 proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
   while getMonoTime().ticks < deadline:
-    if counter.load(moRelaxed) >= value:
+    if counter.load(moAcquire) >= value:
       return true
     sleep(10)
 
@@ -96,6 +96,10 @@ proc requesterProc() =
   # state the old fd-keyed maps got wrong.
   let next = connectWs()
   let liveSocket = next.socket
+  # The server handle's fd is private since 0.13.0, so check the client-side
+  # number: the lowest-free rule hands out the same descriptor both times.
+  doAssert next.socket == first.socket,
+    "descriptor not reused; the stale-handle check would pass vacuously"
 
   # Bytes that would pass `maxQueuedBytes` many times over if they were still
   # charged to the descriptor the live connection now holds.
