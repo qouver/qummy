@@ -716,7 +716,7 @@ proc rejectHttp*(
   # answered by a cacheable-looking message rather than a bare line.
   headers["Date"] = httpDate()
   if statusCode == 503 and reactor.server.config.overloadRetryAfter > 0:
-    # OPS-2: every 503 in the overload table says how long to wait.
+    # Every 503 in the overload table says how long to wait.
     headers["Retry-After"] = $reactor.server.config.overloadRetryAfter
 
   var encodedResponse = OutgoingBuffer()

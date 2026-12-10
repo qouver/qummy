@@ -650,7 +650,7 @@ proc shouldLogRateLimited*(
       return true
 
 proc countStatusClass*(server: Server, statusCode: int) {.inline, raises: [].} =
-  ## OPS-1: one relaxed atomic add on response commit, so an operator can alert
+  ## One relaxed atomic add on response commit, so an operator can alert
   ## on 5xx rate without a latency histogram on the hot path.
   if server == nil: return
   case statusCode div 100

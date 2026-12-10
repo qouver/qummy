@@ -61,7 +61,7 @@ proc createUnixListenerSocket*(
 ): SocketHandle {.raises: [QummyError].} =
   ## Creates a listening `AF_UNIX` socket at `socketPath`.
   ##
-  ## PERF-7: an existing socket file is only removed after probing it with a
+  ## An existing socket file is only removed after probing it with a
   ## non-blocking `connect()`. `ECONNREFUSED` means nobody is listening, so the
   ## file is stale and safe to replace; a socket that accepts belongs to a live
   ## server and is never unlinked.

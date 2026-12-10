@@ -12,7 +12,7 @@ when defined(linux) and not defined(nimdoc):
 proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
   server.impl.lifecycleState.store(ssClosed.uint8, moRelease)
   if server.impl.unixSocketOwned:
-    # PERF-7: remove the socket file only while it is still the one this
+    # Remove the socket file only while it is still the one this
     # server bound; another server may have replaced it in the meantime.
     server.impl.unixSocketOwned = false
     unlinkUnixSocketIfOwned(
