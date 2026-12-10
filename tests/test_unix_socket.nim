@@ -202,7 +202,9 @@ when defined(posix):
     doAssert not socketFileExists(socketPath()), "the owning (dev, ino) must unlink"
 
   block multiReactorServeUnixHandlesRequests:
-    let mrServer = newServer(handler, config = serverConfig(ioThreads = 2))
+    var cfg = defaultServerConfig()
+    cfg.ioThreads = 2
+    let mrServer = newServer(handler, config = cfg)
     var mrThread: Thread[void]
     proc serveMr() {.thread.} =
       mrServer.serveUnix(socketPath())

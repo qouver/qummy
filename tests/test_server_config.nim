@@ -48,8 +48,10 @@ macro dotByName(obj: typed, name: static string): untyped =
   newDotExpr(obj, ident(name))
 
 block:
-  let fromDefault = defaultServerConfig()
+  {.push warning[Deprecated]: off.}
   let fromCtor = serverConfig()
+  {.pop.}
+  let fromDefault = defaultServerConfig()
   var mismatched: seq[string]
   for name, value in fieldPairs(fromDefault):
     if value != dotByName(fromCtor, name):
@@ -61,6 +63,7 @@ block:
 
 # 3. serverConfig(...) one-line override constructor.
 block:
+  {.push warning[Deprecated]: off.}
   let cfg = serverConfig(
     workerThreads = 2,
     ioThreads = 2,
@@ -81,6 +84,7 @@ block:
     websocketIdleTimeout = 0.0,
     shutdownDrainTimeout = 0.0
   )
+  {.pop.}
   doAssert cfg.workerThreads == 2
   doAssert cfg.ioThreads == 2
   doAssert cfg.inlineHandler
@@ -93,12 +97,11 @@ block:
 
 # 4. workerThreads = 0 is valid when inlineHandler = true, and ServerObj nests config.
 block:
-  let cfg = serverConfig(
-    workerThreads = 0,
-    inlineHandler = true,
-    maxHeadersLen = 16 * 1024,
-    overloadRetryAfter = 3
-  )
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 0
+  cfg.inlineHandler = true
+  cfg.maxHeadersLen = 16 * 1024
+  cfg.overloadRetryAfter = 3
   cfg.validate()
   let s = newServer(noopHandler, config = cfg)
   doAssert s.config == cfg
@@ -107,6 +110,10 @@ block:
 
 # 5. Non-ambiguous newServer call shapes.
 block:
+  var oneWorker = defaultServerConfig()
+  oneWorker.workerThreads = 1
+  var twoWorkers = defaultServerConfig()
+  twoWorkers.workerThreads = 2
   let s1 = newServer(noopHandler)
   s1.close()
   let s2 = newServer(noopHandler, noopWsHandler)
@@ -117,10 +124,10 @@ block:
     noopHandler,
     noopWsHandler,
     noopLogHandler,
-    serverConfig(workerThreads = 1)
+    oneWorker
   )
   s4.close()
-  let s5 = newServer(noopHandler, config = serverConfig(workerThreads = 1))
+  let s5 = newServer(noopHandler, config = oneWorker)
   s5.close()
   let s6 = newInlineServer(noopHandler)
   doAssert s6.config.inlineHandler
@@ -130,7 +137,7 @@ block:
   doAssert s7.config.inlineHandler
   doAssert s7.config.workerThreads >= 1
   s7.close()
-  let s8 = newInlineServer(noopHandler, config = serverConfig(workerThreads = 2))
+  let s8 = newInlineServer(noopHandler, config = twoWorkers)
   doAssert s8.config.inlineHandler
   doAssert s8.config.workerThreads == 2
   s8.close()
@@ -143,62 +150,66 @@ block:
   doAssertRaises QummyError:
     discard newServer(nil)
 
-  template expectInvalid(expr: untyped) =
+  template expectInvalidConfig(bad: ServerConfig) =
     doAssertRaises QummyError:
-      let cfg = expr
-      cfg.validate()
+      bad.validate()
     doAssertRaises QummyError:
-      let s = newServer(noopHandler, config = expr)
+      let s = newServer(noopHandler, config = bad)
       s.close()
 
-  expectInvalid serverConfig(maxHeadersLen = 0)
-  expectInvalid serverConfig(maxHeadersLen = -1)
-  expectInvalid serverConfig(maxBodyLen = -1)
-  expectInvalid serverConfig(maxMessageLen = 0)
-  expectInvalid serverConfig(maxMessageLen = -1)
-  expectInvalid serverConfig(ioThreads = 0)
-  expectInvalid serverConfig(ioThreads = -2)
-  expectInvalid serverConfig(ioThreads = int(high(uint16)) + 1)
-  expectInvalid serverConfig(workerThreads = -1)
+  template expectInvalid(field: untyped, value: untyped) =
+    block:
+      var bad = defaultServerConfig()
+      bad.field = value
+      expectInvalidConfig(bad)
+
+  expectInvalid(maxHeadersLen, 0)
+  expectInvalid(maxHeadersLen, -1)
+  expectInvalid(maxBodyLen, -1)
+  expectInvalid(maxMessageLen, 0)
+  expectInvalid(maxMessageLen, -1)
+  expectInvalid(ioThreads, 0)
+  expectInvalid(ioThreads, -2)
+  expectInvalid(ioThreads, int(high(uint16)) + 1)
+  expectInvalid(workerThreads, -1)
   when not defined(qummyNoWorkers):
-    expectInvalid serverConfig(workerThreads = 0, inlineHandler = false)
-  expectInvalid serverConfig(maxConnections = -1)
-  expectInvalid serverConfig(maxQueuedTasks = -1)
-  expectInvalid serverConfig(maxQueuedBytes = -1)
-  expectInvalid serverConfig(maxQueuedEventBytes = -1)
-  expectInvalid serverConfig(maxAwaitingDispatch = -1)
-  expectInvalid serverConfig(headerTimeout = -0.1)
-  expectInvalid serverConfig(bodyTimeout = -1.0)
-  expectInvalid serverConfig(idleTimeout = -0.001)
-  expectInvalid serverConfig(writeTimeout = -5.0)
-  expectInvalid serverConfig(websocketIdleTimeout = -0.1)
-  expectInvalid serverConfig(shutdownDrainTimeout = -1.0)
-  expectInvalid serverConfig(headerTimeout = NaN)
-  expectInvalid serverConfig(bodyTimeout = NaN)
-  expectInvalid serverConfig(idleTimeout = NaN)
-  expectInvalid serverConfig(writeTimeout = NaN)
-  expectInvalid serverConfig(websocketIdleTimeout = NaN)
-  expectInvalid serverConfig(shutdownDrainTimeout = NaN)
-  expectInvalid serverConfig(headerTimeout = Inf)
-  expectInvalid serverConfig(bodyTimeout = Inf)
-  expectInvalid serverConfig(idleTimeout = Inf)
-  expectInvalid serverConfig(writeTimeout = Inf)
-  expectInvalid serverConfig(websocketIdleTimeout = Inf)
-  expectInvalid serverConfig(shutdownDrainTimeout = Inf)
-  expectInvalid serverConfig(headerTimeout = NegInf)
+    expectInvalid(workerThreads, 0)
+  expectInvalid(maxConnections, -1)
+  expectInvalid(maxQueuedTasks, -1)
+  expectInvalid(maxQueuedBytes, -1)
+  expectInvalid(maxQueuedEventBytes, -1)
+  expectInvalid(maxAwaitingDispatch, -1)
+  expectInvalid(headerTimeout, -0.1)
+  expectInvalid(bodyTimeout, -1.0)
+  expectInvalid(idleTimeout, -0.001)
+  expectInvalid(writeTimeout, -5.0)
+  expectInvalid(websocketIdleTimeout, -0.1)
+  expectInvalid(shutdownDrainTimeout, -1.0)
+  expectInvalid(headerTimeout, NaN)
+  expectInvalid(bodyTimeout, NaN)
+  expectInvalid(idleTimeout, NaN)
+  expectInvalid(writeTimeout, NaN)
+  expectInvalid(websocketIdleTimeout, NaN)
+  expectInvalid(shutdownDrainTimeout, NaN)
+  expectInvalid(headerTimeout, Inf)
+  expectInvalid(bodyTimeout, Inf)
+  expectInvalid(idleTimeout, Inf)
+  expectInvalid(writeTimeout, Inf)
+  expectInvalid(websocketIdleTimeout, Inf)
+  expectInvalid(shutdownDrainTimeout, Inf)
+  expectInvalid(headerTimeout, NegInf)
   block:
     var cfg = defaultServerConfig()
     cfg.compressionThreshold = 0
     cfg.validate()
     cfg.compressionThreshold = -1
-    expectInvalid cfg
+    expectInvalidConfig(cfg)
   when not defined(qummyNoWorkers):
     doAssertRaises QummyError:
-      let s = newServer(
-        noopHandler,
-        noopWsHandler,
-        config = serverConfig(workerThreads = 0, inlineHandler = true)
-      )
+      var cfg = defaultServerConfig()
+      cfg.workerThreads = 0
+      cfg.inlineHandler = true
+      let s = newServer(noopHandler, noopWsHandler, config = cfg)
       s.close()
   echo "  fail-closed validate() & newServer() rejections: ok"
 

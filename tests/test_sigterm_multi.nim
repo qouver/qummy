@@ -23,9 +23,12 @@ when defined(posix):
     var servers: array[2, Server]
     var threads: array[2, Thread[tuple[server: Server, port: Port, idx: int]]]
     for i in 0 ..< 2:
+      var cfg = defaultServerConfig()
+      cfg.ioThreads = 1
+      cfg.workerThreads = 2
       servers[i] = newServer(
         handler, nil, nil,
-        serverConfig(ioThreads = 1, workerThreads = 2)
+        cfg
       )
       createThread(threads[i], serveOne, (servers[i], [Port(8283), Port(8284)][i], i))
     for server in servers:

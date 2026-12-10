@@ -46,12 +46,12 @@ proc closeCode(list: seq[ServerFrame]): int =
       return (frame.payload[0].uint8.int shl 8) or frame.payload[1].uint8.int
   -1
 
+var cfg = defaultServerConfig()
+cfg.websocketIdleTimeout = 1.0
 let server = newServer(
   handler,
   websocketHandler,
-  config = serverConfig(
-    websocketIdleTimeout = 1.0
-  )
+  config = cfg
 )
 
 var requesterThread: Thread[void]

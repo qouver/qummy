@@ -66,7 +66,9 @@ body = newStringOfCap(bodyBytes)
 for i in 0 ..< bodyBytes:
   body.add char(ord('a') + i mod 26)
 
-server = newServer(handler, config = serverConfig(workerThreads = 100))
+var cfg = defaultServerConfig()
+cfg.workerThreads = 100
+server = newServer(handler, config = cfg)
 var serveThread: Thread[void]
 createThread(serveThread, serveProc)
 server.waitUntilReady()

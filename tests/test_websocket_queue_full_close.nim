@@ -48,13 +48,13 @@ proc websocketHandler(
   of MessageEvent:
     discard
 
+var cfg = defaultServerConfig()
+cfg.workerThreads = 1
+cfg.maxQueuedTasks = maxQueuedTasks
 let server = newServer(
   handler,
   websocketHandler,
-  config = serverConfig(
-    workerThreads = 1,
-    maxQueuedTasks = maxQueuedTasks
-  )
+  config = cfg
 )
 
 proc closedWithin(socket: SocketHandle, ms: int): bool =

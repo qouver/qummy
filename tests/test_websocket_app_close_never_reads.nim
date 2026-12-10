@@ -55,16 +55,16 @@ proc websocketHandler(
   of MessageEvent:
     discard
 
+var cfg = defaultServerConfig()
+cfg.maxConnections = 1
+cfg.maxQueuedBytes = maxQueuedBytes
+cfg.headerTimeout = 0
+cfg.bodyTimeout = 0
+cfg.idleTimeout = 0
 server = newServer(
   handler,
   websocketHandler,
-  config = serverConfig(
-    maxConnections = 1,
-    maxQueuedBytes = maxQueuedBytes,
-    headerTimeout = 0,
-    bodyTimeout = 0,
-    idleTimeout = 0
-  )
+  config = cfg
 )
 
 proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =

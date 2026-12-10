@@ -41,14 +41,14 @@ proc wsHandler(
   else:
     discard
 
+var cfg = defaultServerConfig()
+cfg.workerThreads = 1
+cfg.maxQueuedTasks = 1
+cfg.maxQueuedEventBytes = maxQueuedEventBytes
 let server = newServer(
   handler,
   wsHandler,
-  config = serverConfig(
-    workerThreads = 1,
-    maxQueuedTasks = 1,
-    maxQueuedEventBytes = maxQueuedEventBytes
-  )
+  config = cfg
 )
 
 proc waitFor(counter: var Atomic[int], want: int, ms = 3000): bool =

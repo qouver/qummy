@@ -69,7 +69,9 @@ when defined(posix):
 
   block:
     writeFile(servedFile(), "qummy-fd-exhausted-body")
-    activeServer = newServer(handler, config = serverConfig(workerThreads = 2))
+    var cfg = defaultServerConfig()
+    cfg.workerThreads = 2
+    activeServer = newServer(handler, config = cfg)
     var requesterThread: Thread[void]
     createThread(requesterThread, requesterProc)
     activeServer.serve(port)

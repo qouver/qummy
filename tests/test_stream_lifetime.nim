@@ -107,12 +107,13 @@ proc exercise(port: Port, mode: string) =
       mode & ": retained finish() broke the next stream: " & repr(second)
     echo "  ", mode, ": a finished request's retained stream cannot touch the next stream"
 
-let dispatchedServer = newServer(handler, config = serverConfig(
-  ioThreads = 1, workerThreads = 1
-))
-let inlineServer = newServer(handler, config = serverConfig(
-  ioThreads = 1, inlineHandler = true, workerThreads = 0
-))
+var cfg = defaultServerConfig()
+cfg.ioThreads = 1
+cfg.workerThreads = 1
+let dispatchedServer = newServer(handler, config = cfg)
+cfg.inlineHandler = true
+cfg.workerThreads = 0
+let inlineServer = newServer(handler, config = cfg)
 
 var requesterThread: Thread[void]
 

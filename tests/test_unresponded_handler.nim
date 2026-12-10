@@ -41,14 +41,14 @@ proc serveProc() {.thread.} =
   except Exception as e:
     raise e
 
+var cfg = defaultServerConfig()
+cfg.idleTimeout = 1.0
+cfg.shutdownDrainTimeout = 5.0
 server = newServer(
   handler,
   websocketHandler = wsHandler,
   logHandler = logHandler,
-  config = serverConfig(
-    idleTimeout = 1.0,
-    shutdownDrainTimeout = 5.0
-  )
+  config = cfg
 )
 
 createThread(serveThread, serveProc)

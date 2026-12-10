@@ -14,14 +14,14 @@ const
 proc handler(request: Request) =
   request.respond(200, body = repeat('x', bigBody))
 
+var cfg = defaultServerConfig()
+cfg.headerTimeout = 10.0
+cfg.bodyTimeout = 10.0
+cfg.idleTimeout = 10.0
+cfg.writeTimeout = 0.8
 let server = newServer(
   handler,
-  config = serverConfig(
-    headerTimeout = 10.0,
-    bodyTimeout = 10.0,
-    idleTimeout = 10.0,
-    writeTimeout = 0.8
-  )
+  config = cfg
 )
 
 var requesterThread: Thread[void]

@@ -133,15 +133,19 @@ proc handler(request: Request) =
   else:
     request.respond(404)
 
+var cfg = defaultServerConfig()
+cfg.trustedProxies = @["10.0.0.0/8", "::1/128"]
 let server = newServer(
   handler,
-  config = serverConfig(trustedProxies = @["10.0.0.0/8", "::1/128"])
+  config = cfg
 )
 
 block invalidTrustedProxyIsRejectedAtStartup:
   var raised = false
   try:
-    discard newServer(handler, config = serverConfig(trustedProxies = @["nonsense"]))
+    var cfg = defaultServerConfig()
+    cfg.trustedProxies = @["nonsense"]
+    discard newServer(handler, config = cfg)
   except QummyError:
     raised = true
   doAssert raised, "an invalid CIDR must fail at newServer"

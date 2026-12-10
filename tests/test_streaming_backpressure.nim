@@ -29,12 +29,12 @@ proc handler(request: Request) =
       doAssert stream.writeChunk("chunk" & $i)
     stream.finish()
 
-let server = newServer(handler, config = serverConfig(
-  ioThreads = 1,
-  workerThreads = 2,
-  maxQueuedBytes = 64 * 1024,
-  writeTimeout = 2.0 # closes the stalled connection once the cap has fired
-))
+var cfg = defaultServerConfig()
+cfg.ioThreads = 1
+cfg.workerThreads = 2
+cfg.maxQueuedBytes = 64 * 1024
+cfg.writeTimeout = 2.0 # closes the stalled connection once the cap has fired
+let server = newServer(handler, config = cfg)
 
 var requesterThread: Thread[void]
 

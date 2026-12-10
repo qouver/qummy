@@ -56,13 +56,13 @@ when defined(posix):
 
   proc round(sig: cint, label: string) =
     slowStarted.store(false, moRelease)
+    var cfg = defaultServerConfig()
+    cfg.ioThreads = 1
+    cfg.workerThreads = 2
+    cfg.shutdownDrainTimeout = drainTimeoutSec
     server = newServer(
       handler,
-      config = serverConfig(
-        ioThreads = 1,
-        workerThreads = 2,
-        shutdownDrainTimeout = drainTimeoutSec
-      )
+      config = cfg
     )
     var client: Thread[cint]
     createThread(client, clientProc, sig)

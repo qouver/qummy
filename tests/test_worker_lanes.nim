@@ -63,13 +63,13 @@ proc drainDeadlineHandler(request: Request) {.gcsafe.} =
 
 # Part 1: sequential connections land on more than one lane's worker.
 block:
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.ioThreads = 2
+  cfg.shutdownDrainTimeout = 3.0
   activeServer = newServer(
     recordingHandler,
-    config = serverConfig(
-      workerThreads = 2,
-      ioThreads = 2,
-      shutdownDrainTimeout = 3.0
-    )
+    config = cfg
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
@@ -93,14 +93,14 @@ block:
   const
     maxQueuedTasks = 3
     requests = 8
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.ioThreads = 2
+  cfg.maxQueuedTasks = maxQueuedTasks
+  cfg.shutdownDrainTimeout = 3.0
   activeServer = newServer(
     slowHandler,
-    config = serverConfig(
-      workerThreads = 2,
-      ioThreads = 2,
-      maxQueuedTasks = maxQueuedTasks,
-      shutdownDrainTimeout = 3.0
-    )
+    config = cfg
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
@@ -156,13 +156,13 @@ block:
   holdEntered.store(false)
   holdRelease.store(false)
   queuedRan.store(false)
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 1
+  cfg.ioThreads = 1
+  cfg.shutdownDrainTimeout = 0.3
   activeServer = newServer(
     drainDeadlineHandler,
-    config = serverConfig(
-      workerThreads = 1,
-      ioThreads = 1,
-      shutdownDrainTimeout = 0.3
-    )
+    config = cfg
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()

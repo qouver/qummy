@@ -15,9 +15,12 @@ when defined(posix):
     request.respond(200, body = "ok")
 
   proc main() =
+    var cfg = defaultServerConfig()
+    cfg.ioThreads = 1
+    cfg.workerThreads = 2
     let server = newServer(
       handler, nil, nil,
-      serverConfig(ioThreads = 1, workerThreads = 2)
+      cfg
     )
     var serverThread: Thread[tuple[server: Server, path: string]]
     proc serveThread(arg: tuple[server: Server, path: string]) {.thread.} =

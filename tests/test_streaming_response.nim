@@ -53,7 +53,7 @@ proc handler(request: Request) {.gcsafe.} =
     h["Content-Type"] = "text/plain"
     h["Content-Length"] = "999" # Must be stripped by startStream
     var s = request.startStream(200, h)
-    doAssert request.responded
+    doAssert request.isResponded
     s.writeChunk("") # No-op
     s.writeChunk("hello ")
     s.writeChunk("stream-")
@@ -124,12 +124,12 @@ proc mrClientProc(id: int) {.thread.} =
 
 # Part 1: single-reactor streaming tests.
 block:
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.shutdownDrainTimeout = 1.5
   activeServer = newServer(
     handler,
-    config = serverConfig(
-      workerThreads = 2,
-      shutdownDrainTimeout = 1.5
-    )
+    config = cfg
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
@@ -220,13 +220,13 @@ block:
 # Part 2: multi-reactor (ioThreads = 2) concurrent SSE + keep-alive follow-up.
 block:
   mrFailed.store(false, moRelease)
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.ioThreads = 2
+  cfg.shutdownDrainTimeout = 1.5
   activeServer = newServer(
     handler,
-    config = serverConfig(
-      workerThreads = 2,
-      ioThreads = 2,
-      shutdownDrainTimeout = 1.5
-    )
+    config = cfg
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()

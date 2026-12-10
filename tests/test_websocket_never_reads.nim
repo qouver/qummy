@@ -60,19 +60,15 @@ proc websocketHandler(
   of MessageEvent:
     discard
 
-server = newServer(
-  handler,
-  websocketHandler,
-  config = serverConfig(
-    maxConnections = 1,
-    maxQueuedBytes = maxQueuedBytes,
-    # No inactivity deadline at all: the sweep must keep running because a close
-    # dance is pending, not because a timeout happens to be on.
-    headerTimeout = 0,
-    bodyTimeout = 0,
-    idleTimeout = 0
-  )
-)
+var cfg = defaultServerConfig()
+cfg.maxConnections = 1
+cfg.maxQueuedBytes = maxQueuedBytes
+# No inactivity deadline at all: the sweep must keep running because a close
+# dance is pending, not because a timeout happens to be on.
+cfg.headerTimeout = 0
+cfg.bodyTimeout = 0
+cfg.idleTimeout = 0
+server = newServer(handler, websocketHandler, config = cfg)
 
 proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
