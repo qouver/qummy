@@ -27,7 +27,7 @@ proc pattern(length: int): string =
   result.setLen(length)
 
 proc noLeadingZerosHex(length: int): string =
-  ## strictParseHex rejects chunk lengths with leading zeros.
+  ## Shortest hex form; leading zeros are legal (RFC 9112 7.1) and accepted.
   result = toHex(length).strip(leading = true, chars = {'0'})
   if result.len == 0:
     result = "0"
