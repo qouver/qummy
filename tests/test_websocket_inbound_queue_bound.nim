@@ -1,18 +1,13 @@
-## Stability row 3 / row 8 follow-up: the incoming WebSocket event queue is
-## bounded per connection, and its bytes go back to 0 when the connection does.
+## The incoming WebSocket event queue is bounded per connection, and its bytes
+## go back to 0 when the connection does.
 ##
-## The outbound bound (`maxQueuedBytes`) counts what the server sends. Events a
-## peer sends while no worker can take them are queued too, and that queue had
-## no byte bound: with every worker blocked and fifty open WebSockets sending,
-## the server climbed to 160 MB and still held it 120 s after every socket was
-## closed. The bytes were state, not allocator high-water.
-##
-## This test is that shape in miniature. Fifty WebSockets upgrade while the one
-## worker is free, then the worker is held inside a slow request and the task
-## queue filled. Forty of them push past `maxQueuedEventBytes`; those are closed
-## with 1013 and their queued events dropped. Ten send one small frame each and
-## stay below the bound, so their bytes are retained until the select loop
-## notices the connection is gone and releases them.
+## Events a peer sends while no worker can take them are queued, counted against
+## `maxQueuedEventBytes`. Fifty WebSockets upgrade while the one worker is free,
+## then the worker is held inside a slow request and the task queue filled.
+## Forty push past the bound and are closed with 1013 with their queued events
+## dropped. Ten send one small frame each and stay below the bound, so their
+## bytes are retained until the select loop notices the connection is gone and
+## releases them.
 
 import qummy, ./raw_ws
 import std/atomics, std/monotimes, std/nativesockets, std/os
@@ -69,13 +64,6 @@ let server = newServer(
   config = cfg
 )
 
-proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  while getMonoTime().ticks < deadline:
-    if counter.load(moRelaxed) >= value:
-      return true
-    sleep(10)
-
 proc waitForRetainedBytes(value: int, ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
   while getMonoTime().ticks < deadline:
@@ -91,9 +79,7 @@ proc requesterProc() =
   # All fifty upgrade while the worker is still free.
   var sockets: seq[SocketHandle]
   for i in 0 ..< websockets:
-    let socket = openTcpSocket(port)
-    let head = socket.handshake()
-    doAssert head.startsWith("HTTP/1.1 101"), repr(head)
+    let socket = openWebSocket(port)
     doAssert waitFor(openEvents, i + 1, 3000), "onOpen " & $(i + 1) & " did not fire"
     sockets.add socket
 

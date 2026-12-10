@@ -1,27 +1,19 @@
-## Stability rows 3 and 8: a `WebSocket` handle the application kept past its
-## connection must be inert.
+## A `WebSocket` handle the application kept past its connection is inert.
 ##
 ## `WebSocket` is a copyable value of `(server, clientSocket, clientId)`, and a
-## handler may hold one after the connection it names is gone. The per-connection
-## queue state used to be keyed by the descriptor alone, so once that descriptor
-## was accepted for a new connection, a `send()` on the stale handle charged the
-## new connection's `maxQueuedBytes`, marked it closing, and muted every later
-## `send()` on it: the close frame carried the old `clientId` and was dropped at
-## the drain, but the mark stayed and nothing ever cleared it. The new connection
-## went silent with no log line, no counter, and no timer.
-##
-## The state is now keyed by the connection identity, so this test does that:
-## take a handle, let its connection die, wait for the server to reuse the
-## descriptor for a new connection, then send on the stale handle and assert the
-## live connection still receives its own messages, was never counted as a slow
-## consumer, and never received the stale bytes.
+## handler may hold one after the connection it names is gone. Per-connection
+## queue state is keyed by connection identity, not by descriptor: take a
+## handle, let its connection die, wait for the server to reuse the descriptor
+## for a new connection, then send on the stale handle. The live connection must
+## still receive its own messages, must not be counted as a slow consumer, and
+## must never receive the stale bytes.
 ##
 ## The test needs the descriptor actually reused; on this platform the lowest
 ## free descriptor is what `accept` returns, so it holds on the first attempt.
 ## It fails loudly instead of passing vacuously if it does not.
 
 import qummy {.all.}, ./raw_ws
-import std/atomics, std/monotimes, std/nativesockets, std/os, std/strutils
+import std/atomics, std/nativesockets
 
 const
   port = Port(8113)
@@ -59,13 +51,6 @@ var cfg = defaultServerConfig()
 cfg.maxQueuedBytes = maxQueuedBytes
 let server = newServer(handler, websocketHandler, config = cfg)
 
-proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  while getMonoTime().ticks < deadline:
-    if counter.load(moAcquire) >= value:
-      return true
-    sleep(10)
-
 var
   requesterThread: Thread[void]
   opened, closed: int
@@ -73,9 +58,7 @@ var
 proc connectWs(): tuple[socket: SocketHandle, websocket: qummy.WebSocket] =
   ## One raw WebSocket connection, waited until the server has run its OpenEvent
   ## so `latest` names this connection.
-  result.socket = openTcpSocket(port)
-  let head = result.socket.handshake()
-  doAssert head.startsWith("HTTP/1.1 101"), repr(head)
+  result.socket = openWebSocket(port)
   inc opened
   doAssert waitFor(openEvents, opened, 3000), "onOpen did not fire"
   result.websocket = latest

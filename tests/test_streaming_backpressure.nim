@@ -1,17 +1,15 @@
 ## A chunked stream whose reader trickles must not pin unbounded memory:
 ## chunk bytes count against the connection's `maxQueuedBytes` (the bound
 ## WebSocket sends already had), and past the cap `writeChunk` returns false
-## and the connection closes once the queued bytes flush. Before this, the
-## HTTP streaming path had no queued-byte bound at all: one SSE handler and
-## one byte-at-a-time reader grew server RSS until OOM with no metric moving.
-## A reader that keeps up is unaffected.
+## and the connection closes once the queued bytes flush. A reader that keeps
+## up is unaffected.
 
 import qummy, ./raw_tcp
-import std/[atomics, nativesockets, os]
+import std/[atomics, nativesockets]
 
 const port = Port(8192)
 
-var streamRefused: Atomic[bool]
+var streamRefused: Atomic[int]
 
 proc handler(request: Request) =
   if request.path == "/flood":
@@ -20,7 +18,7 @@ proc handler(request: Request) =
     # 32 MB if the reader kept up; the 64 KB cap must refuse long before.
     for i in 0 ..< 4096:
       if not stream.writeChunk(chunk):
-        streamRefused.store(true)
+        streamRefused.store(1)
         break
     stream.finish()
   else:
@@ -48,11 +46,10 @@ proc requesterProc() =
     let socket = openTcpSocket(port, receiveBufferBytes = 4096)
     sendAll(socket,
       "GET /flood HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    sleep(4000)
+    doAssert waitFor(streamRefused, 1, 10_000),
+      "writeChunk never reported the queued-byte cap"
     let capture = recvUntilClose(socket)
     socket.close()
-    doAssert streamRefused.load(),
-      "writeChunk never reported the queued-byte cap"
     doAssert capture.len < 8 * 1024 * 1024,
       "server flushed far more than the cap allows: " & $capture.len
     doAssert server.metrics().slowConsumersClosedTotal >= 1

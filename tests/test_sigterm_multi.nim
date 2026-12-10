@@ -1,14 +1,13 @@
-## Signals are process-wide and the shutdown flag stays set, so one
-## SIGTERM closes *every* watching server in the process — the documented
-## contract for a supervisor stopping the whole process. Two servers serve
-## concurrently here; a single SIGTERM must run both drains and return both
-## `serve` calls. POSIX only.
+## Signals are process-wide, so one SIGTERM closes every watching server in the
+## process. Two servers serve concurrently here; a single SIGTERM must run both
+## drains and return both `serve` calls. POSIX only.
 
 import qummy
 
 when defined(posix):
   import std/[atomics, os, posix]
-  from std/posix import kill, getpid
+
+  const ports = [Port(8283), Port(8284)]
 
   var returned: array[2, Atomic[bool]]
 
@@ -26,11 +25,8 @@ when defined(posix):
       var cfg = defaultServerConfig()
       cfg.ioThreads = 1
       cfg.workerThreads = 2
-      servers[i] = newServer(
-        handler, nil, nil,
-        cfg
-      )
-      createThread(threads[i], serveOne, (servers[i], [Port(8283), Port(8284)][i], i))
+      servers[i] = newServer(handler, nil, nil, cfg)
+      createThread(threads[i], serveOne, (servers[i], ports[i], i))
     for server in servers:
       server.waitUntilReady()
 

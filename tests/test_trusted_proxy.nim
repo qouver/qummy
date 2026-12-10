@@ -2,8 +2,8 @@
 ## The fail-closed rules carry the weight: a malformed entry in
 ## `X-Forwarded-For` must not fall back to trusting an attacker-authored value.
 
-import qummy, qummy/trusted_proxy, ./raw_tcp
-import std/[strutils]
+import qummy, qummy/trusted_proxy, ./raw_ws
+import std/nativesockets
 
 block parseAndMatchIpv4:
   let cidrs = @[parseCidr("10.0.0.0/8"), parseCidr("192.168.1.0/24")]
@@ -31,12 +31,8 @@ block parseAndMatchIpv6:
 
 block malformedCidrRaises:
   for bad in ["", "10.0.0.0/33", "::1/129", "abc", "10.0.0.1/abc", "1.2.3"]:
-    var raised = false
-    try:
+    doAssertRaises ValueError:
       discard parseCidr(bad)
-    except ValueError:
-      raised = true
-    doAssert raised, "expected ValueError for " & repr(bad)
 
 block untrustedPeerCannotSpoof:
   var headers: HttpHeaders
@@ -100,12 +96,8 @@ block mappedPrefix104StyleStillWorks:
 
 block mappedPrefixDeadZoneRaises:
   for bad in ["::ffff:10.0.0.0/33", "::ffff:10.0.0.0/64", "::ffff:10.0.0.0/95"]:
-    var raised = false
-    try:
+    doAssertRaises ValueError:
       discard parseCidr(bad)
-    except ValueError:
-      raised = true
-    doAssert raised, bad & " must raise ValueError"
 
 block mappedTrustedProxyHonorsXff:
   # The end-to-end shape from the finding: trustedProxies written in the
@@ -141,14 +133,18 @@ let server = newServer(
 )
 
 block invalidTrustedProxyIsRejectedAtStartup:
-  var raised = false
+  var bad = defaultServerConfig()
+  bad.trustedProxies = @["nonsense"]
+  doAssertRaises QummyError:
+    discard newServer(handler, config = bad)
+
+proc upgradeHead(extraHeaders: string): string =
+  ## The response head to a WebSocket handshake carrying `extraHeaders`.
+  let socket = openTcpSocket(port)
   try:
-    var cfg = defaultServerConfig()
-    cfg.trustedProxies = @["nonsense"]
-    discard newServer(handler, config = cfg)
-  except QummyError:
-    raised = true
-  doAssert raised, "an invalid CIDR must fail at newServer"
+    result = socket.handshake(extraHeaders = extraHeaders)
+  finally:
+    socket.close()
 
 proc clientProc() {.thread.} =
   server.waitUntilReady()
@@ -161,12 +157,7 @@ proc clientProc() {.thread.} =
     doAssert bodyOf(untrusted) == "127.0.0.1|127.0.0.1", untrusted
 
   block validateOriginExactMatchOnly:
-    let exact = exchange(port,
-      "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
-      "Origin: https://app.test\r\n" &
-      "Connection: Upgrade\r\nUpgrade: websocket\r\n" &
-      "Sec-WebSocket-Version: 13\r\n" &
-      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    let exact = upgradeHead("Origin: https://app.test\r\n")
     doAssert exact.contains("HTTP/1.1 101"), exact
     let prefixSpoof = exchange(port,
       "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
@@ -176,21 +167,11 @@ proc clientProc() {.thread.} =
       "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     doAssert missing.contains("HTTP/1.1 403"), missing
     # Duplicate Origin headers must fail closed even when the first matches.
-    let dupEvil = exchange(port,
-      "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
-      "Origin: https://app.test\r\n" &
-      "Origin: https://evil.example\r\n" &
-      "Connection: Upgrade\r\nUpgrade: websocket\r\n" &
-      "Sec-WebSocket-Version: 13\r\n" &
-      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    let dupEvil = upgradeHead(
+      "Origin: https://app.test\r\nOrigin: https://evil.example\r\n")
     doAssert dupEvil.contains("HTTP/1.1 403"), dupEvil
-    let dupSame = exchange(port,
-      "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
-      "Origin: https://app.test\r\n" &
-      "origin: https://app.test\r\n" &
-      "Connection: Upgrade\r\nUpgrade: websocket\r\n" &
-      "Sec-WebSocket-Version: 13\r\n" &
-      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    let dupSame = upgradeHead(
+      "Origin: https://app.test\r\norigin: https://app.test\r\n")
     doAssert dupSame.contains("HTTP/1.1 403"), dupSame
 
   echo "test_trusted_proxy: PASS"
@@ -203,12 +184,8 @@ joinThread(clientThread)
 
 block negativeCidrPrefixRaises:
   for bad in ["10.0.0.0/-1", "::1/-5", "10.0.0.0/"]:
-    var raised = false
-    try:
+    doAssertRaises ValueError:
       discard parseCidr(bad)
-    except ValueError:
-      raised = true
-    doAssert raised, "expected ValueError for " & repr(bad)
 
 block multipleXffHeadersAreJoinedInWireOrder:
   let trusted = @[parseCidr("10.0.0.0/8")]
@@ -264,20 +241,12 @@ block ipv4MappedIpv6CidrHandling:
   doAssert matchesCidr("10.0.0.1", mappedSlash0)
   doAssert not matchesCidr("2001:db8::1", mappedSlash0)
 
-  var raised = false
-  try:
+  doAssertRaises ValueError:
     discard parseCidr("::ffff:10.0.0.1/129")
-  except ValueError:
-    raised = true
-  doAssert raised, "::ffff:10.0.0.1/129 must raise ValueError"
 
 block ipv6DottedQuadBeforeCompressionRejected:
   let allV6 = @[parseCidr("::/0")]
   for bad in ["1.2.3.4::1", "1.2.3.4::", "2001:db8:1.2.3.4::1"]:
     doAssert not matchesCidr(bad, allV6), "invalid IPv6 accepted: " & bad
-    var raised = false
-    try:
+    doAssertRaises ValueError:
       discard parseCidr(bad)
-    except ValueError:
-      raised = true
-    doAssert raised, "expected ValueError for " & bad

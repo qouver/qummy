@@ -1,10 +1,9 @@
 ## Out of file descriptors is the server's condition, not the client's: a
 ## static file whose open() fails EMFILE must answer 503 with Retry-After,
 ## never 404 (which claims the file is missing) and never 500. The rlimit is
-## lowered in-process after the keep-alive connection is established - a
-## fresh connect would die in accept() first, a different failure branch -
-## and restored before the same route re-proves the file serves. The test
-## binary is its own process, so nothing outside it ever sees the low limit.
+## lowered in-process after the keep-alive connection is established (a fresh
+## connect would die in accept() first, a different failure branch) and
+## restored before the same route re-proves the file serves.
 
 import qummy, qummy/static_files, ./raw_tcp
 import std/[nativesockets, os]

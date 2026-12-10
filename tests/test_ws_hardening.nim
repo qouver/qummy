@@ -51,23 +51,6 @@ let server = newServer(
   config = cfg
 )
 
-proc waitFor(counter: var Atomic[int], want: int, ms = 3000): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  while getMonoTime().ticks < deadline:
-    if counter.load(moAcquire) >= want:
-      return true
-    sleep(10)
-
-proc closedWithin(sock: SocketHandle, ms = 2000): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  var buf = newString(64)
-  while getMonoTime().ticks < deadline:
-    var r = @[sock]
-    if selectRead(r, 50) > 0:
-      let n = sock.recv(buf[0].addr, buf.len.cint, 0)
-      if n <= 0:
-        return true
-
 proc nonMinimal16Frame(opcode: uint8, payload: string): string =
   ## Encodes a masked client frame using the 126 (16-bit) length form even when
   ## `payload.len < 126`.
@@ -100,9 +83,8 @@ try:
       ("64-bit len=5", clientFrameDeclaring(0x1, 5'u64, "hello")),
       ("64-bit len=65535", clientFrameDeclaring(0x2, 65535'u64, repeat('b', 65535))),
     ]:
-      let sock = openTcpSocket(port)
+      let sock = openWebSocket(port)
       try:
-        doAssert sock.handshake().startsWith("HTTP/1.1 101")
         sock.sendAll(frame)
         doAssert sock.closedWithin(2000), label & " was not closed"
       finally:
@@ -116,9 +98,8 @@ try:
   block:
     let before = msgCount.load(moAcquire)
     # (a) Close followed immediately by Text frames (coalesced + second segment).
-    let s1 = openTcpSocket(port)
+    let s1 = openWebSocket(port)
     try:
-      doAssert s1.handshake().startsWith("HTTP/1.1 101")
       let closePayload = "\x03\xe8" # 1000
       s1.sendAll(clientFrame(0x8, closePayload) & clientFrame(0x1, "after-close-1"))
       sleep(15)
@@ -133,9 +114,8 @@ try:
       s1.close()
 
     # (b) Invalid UTF-8 Text frame followed immediately by valid Text frame.
-    let s2 = openTcpSocket(port)
+    let s2 = openWebSocket(port)
     try:
-      doAssert s2.handshake().startsWith("HTTP/1.1 101")
       s2.sendAll(clientFrame(0x1, "\xFF\xFE") & clientFrame(0x1, "after-bad-utf8"))
       let raw = s2.readFor(500)
       let parsed = frames(raw)

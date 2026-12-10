@@ -1,11 +1,9 @@
-## FIX 4: an application `close()` on a peer that stopped reading is timed out.
+## An application `close()` on a peer that stopped reading is timed out.
 ##
-## `close()` waited for the queue to drain and was timed from `closeFrameSentAt`.
-## A peer that never reads keeps the Close frame queued behind its own unread
-## bytes forever, so that stamp is never set and nothing else watched the
-## connection: the sweep branch required a protective close and skipped any
-## socket with bytes still queued. The slot was pinned for the life of the
-## process.
+## `close()` waits for the queue to drain, and a peer that never reads keeps the
+## Close frame queued behind its own unread bytes, so the deadline must not
+## depend on the frame having been written. Otherwise the connection slot is
+## pinned for the life of the process.
 ##
 ## The Close frame here is an application one (code 0, not counted by
 ## `slowConsumersClosed`), queued behind 2 MB the peer will not take. The test
@@ -15,7 +13,7 @@
 ## only runs because the close dance counts as pending.
 
 import qummy, ./raw_ws
-import std/atomics, std/monotimes, std/nativesockets, std/os
+import std/atomics, std/nativesockets, std/os
 
 const
   port = Port(8118)
@@ -67,22 +65,13 @@ server = newServer(
   config = cfg
 )
 
-proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  while getMonoTime().ticks < deadline:
-    if counter.load(moRelaxed) >= value:
-      return true
-    sleep(10)
-
 var requesterThread: Thread[void]
 
 proc requesterProc() =
   server.waitUntilReady()
 
-  let stuck = openTcpSocket(port, receiveBufferBytes = 1024)
+  let stuck = openWebSocket(port, receiveBufferBytes = 1024)
   try:
-    let head = stuck.handshake()
-    doAssert head.startsWith("HTTP/1.1 101"), repr(head)
     doAssert waitFor(openEvents, 1, 2000), "onOpen did not fire"
 
     # From here the peer reads nothing. The application's Close frame is queued
@@ -97,7 +86,8 @@ proc requesterProc() =
       "onError was " & $errorEvents.load(moRelaxed) &
       ", want 1: the connection was torn down with the Close frame still queued"
     doAssert server.slowConsumersClosed() == 0,
-      "this was not an application close: " & $server.slowConsumersClosed()
+      "a slow-consumer close was counted for an application close: " &
+      $server.slowConsumersClosed()
     echo "  onClose once after " & $closeDeadlineMs &
       "ms for an application close the peer never read"
 

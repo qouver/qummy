@@ -1,4 +1,4 @@
-## Performance row 3: a queued response is written in the same select pass.
+## A queued response is written in the same select pass.
 ##
 ## A status line and a small body go out inside the pass that queued them; when
 ## the socket would block, the rest is written from the Write event as before.
@@ -67,7 +67,7 @@ for i in 0 ..< bodyBytes:
   body.add char(ord('a') + i mod 26)
 
 var cfg = defaultServerConfig()
-cfg.workerThreads = 100
+cfg.workerThreads = 2 # the loop below is sequential
 server = newServer(handler, config = cfg)
 var serveThread: Thread[void]
 createThread(serveThread, serveProc)

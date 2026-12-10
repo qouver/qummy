@@ -1,15 +1,12 @@
-## FIX 1: a peer that upgrades and leaves cannot leak an `activeWebSockets` key.
+## A peer that upgrades and leaves cannot leak an `activeWebSockets` key.
 ##
 ## `upgradeToWebSocket` adds the connection to `activeWebSockets` on the handler
 ## thread; the select loop removes it at teardown. A client that sends a valid
-## upgrade request and closes immediately is torn down in the pass after its
-## request, while the handler is still busy. The handler then reaches the `incl`
-## with the socket already gone, and nothing else ever removes that key.
+## upgrade request and closes immediately is torn down while the handler is
+## still busy, so the handler reaches the `incl` with the socket already gone.
 ##
-## The test makes that ordering deterministic: the handler sleeps before it
-## upgrades, so teardown happens first, and the leftover entry is observed
-## (count 1) before the sweep heals it (count 0). At `f0835cb` the count stays
-## 1 forever: there is no sweep for this set.
+## The handler sleeps before it upgrades, so teardown happens first, and the
+## leftover entry is observed (count 1) before the sweep heals it (count 0).
 
 import qummy, ./raw_ws
 import std/monotimes, std/nativesockets, std/os

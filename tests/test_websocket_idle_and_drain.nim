@@ -3,7 +3,7 @@
 ## Away) Close frame to live WebSockets before closing them.
 
 import qummy, ./raw_ws
-import std/atomics, std/monotimes, std/nativesockets, std/os
+import std/atomics, std/nativesockets, std/os
 
 const port = Port(8142)
 
@@ -29,23 +29,6 @@ proc websocketHandler(
   else:
     discard
 
-proc closedWithin(socket: SocketHandle, ms: int): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  var buffer = newString(64)
-  while getMonoTime().ticks < deadline:
-    var readable = @[socket]
-    if selectRead(readable, 50) > 0:
-      if socket.recv(buffer[0].addr, buffer.len.cint, 0) <= 0:
-        return true
-
-proc closeCode(list: seq[ServerFrame]): int =
-  for frame in list:
-    if frame.opcode == 0x8:
-      if frame.payload.len < 2:
-        return 0
-      return (frame.payload[0].uint8.int shl 8) or frame.payload[1].uint8.int
-  -1
-
 var cfg = defaultServerConfig()
 cfg.websocketIdleTimeout = 1.0
 let server = newServer(
@@ -62,9 +45,8 @@ proc requesterProc() =
   block:
     # Silent WebSocket is closed past websocketIdleTimeout (1.0 s) + sweep.
     let before = closeEvents.load(moRelaxed)
-    let socket = openTcpSocket(port)
+    let socket = openWebSocket(port)
     try:
-      doAssert socket.handshake().startsWith("HTTP/1.1 101")
       doAssert closedWithin(socket, 3000),
         "silent WebSocket not closed by websocketIdleTimeout"
       sleep(50)
@@ -76,9 +58,8 @@ proc requesterProc() =
 
   block:
     # Active WebSocket sending messages every 300 ms survives past 1.0 s.
-    let socket = openTcpSocket(port)
+    let socket = openWebSocket(port)
     try:
-      doAssert socket.handshake().startsWith("HTTP/1.1 101")
       for i in 0 ..< 5:
         sleep(300)
         socket.sendAll(clientFrame(0x1, "ping" & $i))
@@ -92,9 +73,8 @@ proc requesterProc() =
 
   block:
     # Live WebSocket receives RFC 6455 1001 Going Away during shutdown drain.
-    let socket = openTcpSocket(port)
+    let socket = openWebSocket(port)
     try:
-      doAssert socket.handshake().startsWith("HTTP/1.1 101")
       sleep(50)
       server.close()
       let bytes = socket.readFor(3000)

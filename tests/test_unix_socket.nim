@@ -2,7 +2,7 @@
 ## is replaced, a live one is never hijacked, a regular file is never deleted,
 ## and the file is only unlinked by the server that bound it.
 
-import qummy, qummy/listener, ./raw_tcp
+import qummy, qummy/listener, ./raw_ws
 import std/[nativesockets, os, strutils]
 when defined(posix):
   import std/posix
@@ -10,26 +10,20 @@ when defined(posix):
 when defined(posix):
   proc socketPath(): string = "/tmp/qummy_test_" & $getCurrentProcessId() & ".sock"
 
+  proc connectUnix(path: string): SocketHandle =
+    result = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
+    doAssert result != osInvalidSocket
+    var address = makeUnixAddr(path)
+    doAssert posix.connect(
+      result, cast[ptr SockAddr](addr address), sizeof(Sockaddr_un).SockLen
+    ) == 0, "connect failed: " & osErrorMsg(osLastError())
+
   proc ask(path: string, requestLine: string): string =
     ## One request over a fresh Unix stream connection.
-    let socket = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
-    doAssert socket != osInvalidSocket
+    let socket = connectUnix(path)
     try:
-      var address = makeUnixAddr(path)
-      doAssert posix.connect(
-        socket, cast[ptr SockAddr](addr address), sizeof(Sockaddr_un).SockLen
-      ) == 0, "connect failed: " & osErrorMsg(osLastError())
-      doAssert socket.send(requestLine.cstring, requestLine.len.cint, 0) ==
-        requestLine.len.cint
-      var buffer = newString(4096)
-      while true:
-        var readable = @[socket]
-        if selectRead(readable, 3000) == 0:
-          break
-        let n = socket.recv(buffer[0].addr, buffer.len.cint, 0)
-        if n <= 0:
-          break
-        result.add buffer[0 ..< n]
+      socket.sendAll(requestLine)
+      result = socket.recvUntilClose()
     finally:
       discard posix.close(socket)
 
@@ -75,12 +69,8 @@ when defined(posix):
 
   block regularFileIsNeverReplaced:
     writeFile(socketPath(), "not a socket")
-    var raised = false
-    try:
+    doAssertRaises QummyError:
       discard createUnixListenerSocket(socketPath(), 0o660)
-    except QummyError:
-      raised = true
-    doAssert raised, "a regular file must not be replaced"
     doAssert readFile(socketPath()) == "not a socket"
     removeFile(socketPath())
 
@@ -116,53 +106,22 @@ when defined(posix):
     doAssert response.contains("over unix: unix"), response
 
   block liveSocketIsNeverHijacked:
-    var raised = false
-    try:
+    doAssertRaises QummyError:
       second.serveUnix(socketPath())
-    except QummyError:
-      raised = true
-    doAssert raised, "a live listening socket must not be hijacked"
     # The first server is still healthy after the refusal.
     let stillUp = ask(socketPath(),
       "GET /unix HTTP/1.1\r\nHost: unix\r\nConnection: close\r\n\r\n")
     doAssert stillUp.contains("HTTP/1.1 200"), stillUp
 
   block websocketUpgradeWorksOverUnixSocket:
-    let socket = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
-    doAssert socket != osInvalidSocket
+    let socket = connectUnix(socketPath())
     try:
-      var address = makeUnixAddr(socketPath())
-      doAssert posix.connect(
-        socket, cast[ptr SockAddr](addr address), sizeof(Sockaddr_un).SockLen
-      ) == 0
-      let handshake = "GET /ws HTTP/1.1\r\nHost: unix\r\nConnection: Upgrade\r\n" &
-        "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n" &
-        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
-      doAssert socket.send(handshake.cstring, handshake.len.cint, 0) ==
-        handshake.len.cint
-      var buffer = newString(4096)
-      var readable = @[socket]
-      doAssert selectRead(readable, 3000) > 0
-      let got = socket.recv(buffer[0].addr, buffer.len.cint, 0)
-      doAssert got > 0 and buffer[0 ..< got].startsWith("HTTP/1.1 101"),
-        repr(buffer[0 ..< max(got, 0)])
-      # A masked text frame "hi" from the client, RFC 6455 5.3.
-      let frame = "\x81\x82\x01\x02\x03\x04" & char(ord('h') xor 1) &
-        char(ord('i') xor 2)
-      doAssert socket.send(frame.cstring, frame.len.cint, 0) == frame.len.cint
+      socket.sendAll(handshakeRequest())
+      let head = socket.readUntil("\r\n\r\n")
+      doAssert head.startsWith("HTTP/1.1 101"), repr(head)
+      socket.sendAll(clientFrame(0x1, "hi"))
       # The upgrade handler sends "hello ws" first, then echoes the text frame.
-      var reply = ""
-      var more = newString(4096)
-      for _ in 0 ..< 4:
-        var again = @[socket]
-        if selectRead(again, 3000) == 0:
-          break
-        let n = socket.recv(more[0].addr, more.len.cint, 0)
-        if n <= 0:
-          break
-        reply.add more[0 ..< n]
-        if reply.contains("\x81\x02hi"):
-          break
+      let reply = socket.readUntil("\x81\x02hi")
       doAssert reply.contains("\x81\x02hi"), "reply was " & repr(reply)
     finally:
       discard posix.close(socket)
@@ -226,12 +185,8 @@ when defined(posix):
       "/nonexistent_qummy_dir_xyz/test.sock"
     ]:
       let badServer = newServer(handler)
-      var failed = false
-      try:
+      doAssertRaises QummyError:
         badServer.serveUnix(badPath)
-      except QummyError:
-        failed = true
-      doAssert failed, "expected QummyError for path: " & badPath
 
   # `second` was already destroyed by the failed `serveUnix` call above.
   cleanup()

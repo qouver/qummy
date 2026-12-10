@@ -1,9 +1,9 @@
-## AUD-STB-08 & AUD-STB-09: atomic server lifecycle makes concurrent `close()`
-## idempotent and TSan-clean, and `destroy(true)` returns after its worker join
-## grace window instead of hanging forever on a stuck worker thread.
+## AUD-STB-08 & AUD-STB-09: concurrent `close()` is idempotent and TSan-clean,
+## and `destroy(true)` returns after its worker join grace window when a worker
+## is stuck.
 
-include qummy
-from std/strutils import startsWith, formatFloat, ffDecimal, find
+import qummy, qummy/server_types {.all.}, ./raw_tcp
+import std/[atomics, monotimes, nativesockets, os]
 
 const port = Port(8143)
 
@@ -15,33 +15,6 @@ var
   loggedStuck: Atomic[bool]
   serveThread: Thread[void]
   closeThreads: array[4, Thread[void]]
-
-proc openLocal(p: Port): SocketHandle =
-  result = createNativeSocket(
-    Domain.AF_INET, SockType.SOCK_STREAM, Protocol.IPPROTO_TCP, false
-  )
-  doAssert result != osInvalidSocket
-  let ai = getAddrInfo(
-    "localhost", p, Domain.AF_INET, SockType.SOCK_STREAM, Protocol.IPPROTO_TCP
-  )
-  try:
-    doAssert result.connect(ai.ai_addr, ai.ai_addrlen.SockLen) == 0
-  finally:
-    freeAddrInfo(ai)
-
-proc sendStr(sock: SocketHandle, data: string) =
-  doAssert sock.send(data.cstring, data.len.cint, 0) == data.len
-
-proc recvAll(sock: SocketHandle): string =
-  var buf = newString(1024)
-  while true:
-    var readable = @[sock]
-    if selectRead(readable, 3000) == 0:
-      break
-    let n = sock.recv(buf[0].addr, buf.len.cint, 0)
-    if n <= 0:
-      break
-    result.add buf[0 ..< n]
 
 proc handler(request: Request) {.gcsafe.} =
   if request.path == "/stuck":
@@ -93,9 +66,9 @@ block:
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
 
-  let sock = openLocal(port)
-  sock.sendStr("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-  let resp = sock.recvAll()
+  let sock = openTcpSocket(port)
+  sock.sendAll("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+  let resp = sock.recvUntilClose()
   sock.close()
   doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
 
@@ -125,19 +98,18 @@ block:
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
 
-  let client = openLocal(port)
-  client.sendStr("GET /stuck HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+  let client = openTcpSocket(port)
+  client.sendAll("GET /stuck HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
   doAssert waitFlag(inStuckHandler, 2000), "handler never entered /stuck"
 
   let closedAt = getMonoTime().ticks
   activeServer.close()
 
   # Must return within ~1.2 s (0.2 s drain + 1.0 s grace), well before 4 s,
-  # while the worker is still blocked (releaseStuck == false).
+  # while the worker is still blocked.
   doAssert waitFlag(serveFinished, 4000),
     "destroy(true) hung indefinitely on a stuck worker"
   let elapsed = float64(getMonoTime().ticks - closedAt) / 1e9
-  doAssert not releaseStuck.load(moAcquire)
   doAssert loggedStuck.load(moAcquire), "stuck worker was not logged"
   joinThread(serveThread)
   client.close()

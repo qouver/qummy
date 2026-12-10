@@ -1,26 +1,20 @@
-## Stability rows 3 and 8: the task-queue-full close also gets a deadline.
+## The task-queue-full close gets a deadline, like the send-queue close.
 ##
-## `send()` has always closed a peer that stopped reading with a deadline from
-## when the Close frame was queued, because the frame can sit behind megabytes
-## that peer never reads and never go out at all. The other protective close,
-## the one `postWebSocketUpdate` queues when `maxQueuedTasks` is reached, only
-## got its frame queued: nothing marked the connection, so the sweep skipped it,
-## `closeFrameSentAt` stayed 0 for a peer that reads nothing, and that peer held
-## its `maxConnections` slot forever.
+## The protective close `postWebSocketUpdate` queues when `maxQueuedTasks` is
+## reached must be timed from when its Close frame was queued, because the frame
+## can sit behind megabytes the peer never reads and never go out at all.
 ##
-## This test is that peer. One worker, `maxQueuedTasks = 1`, a slow request
-## holding the worker, and a WebSocket with a 1 KB receive buffer that reads
-## exactly the handshake and then stops. Its OpenEvent queues 3.2 MB of frames,
-## below `maxQueuedBytes`, so the send-queue protective close does not fire and
-## the bytes stay in the outgoing buffers because the peer never reads. Then its
-## own frame cannot get a worker task, and the Close frame is queued behind those
-## 3.2 MB: it is never written, so only a deadline measured from when it was
-## queued can close the connection. The close frame carries 1013, which
-## `test_websocket_queue_full_close.nim` asserts on the wire with a peer that
-## does read; here the observable is `onClose`.
+## Setup: one worker, `maxQueuedTasks = 1`, a slow request holding the worker,
+## and a WebSocket with a 1 KB receive buffer that reads exactly the handshake
+## and then stops. Its OpenEvent queues 3.2 MB of frames, below
+## `maxQueuedBytes`, so the send-queue protective close does not fire. Then its
+## own frame cannot get a worker task and the Close frame (1013, asserted on the
+## wire by `test_websocket_queue_full_close.nim`) is queued behind those 3.2 MB.
+## Only a deadline measured from when it was queued can close the connection;
+## the observable here is `onClose`.
 
 import qummy, ./raw_ws
-import std/atomics, std/monotimes, std/nativesockets, std/os
+import std/atomics, std/nativesockets, std/os
 
 const
   port = Port(8115)
@@ -75,23 +69,14 @@ let server = newServer(
   config = cfg
 )
 
-proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  while getMonoTime().ticks < deadline:
-    if counter.load(moRelaxed) >= value:
-      return true
-    sleep(10)
-
 var requesterThread: Thread[void]
 
 proc requesterProc() =
   server.waitUntilReady()
 
   # Small receive buffer: the frames the server queues stay here, unread.
-  let stuck = openTcpSocket(port, receiveBufferBytes = 1024)
+  let stuck = openWebSocket(port, receiveBufferBytes = 1024)
   try:
-    let head = stuck.handshake()
-    doAssert head.startsWith("HTTP/1.1 101"), repr(head)
     doAssert waitFor(openEvents, 1, 3000), "onOpen did not fire"
 
     # Hold the only worker, then fill the queue behind it. From here no

@@ -54,15 +54,6 @@ proc setupFixture() =
     discard symlink("/etc/hosts".cstring, (testDir / "escape.txt.br").cstring)
     discard symlink(".env".cstring, (testDir / "dotlink.txt.br").cstring)
 
-proc headerValue(resp, name: string): string =
-  let headEnd = resp.find("\r\n\r\n")
-  let head = if headEnd >= 0: resp[0 ..< headEnd] else: resp
-  let prefix = name.toLowerAscii() & ":"
-  for line in head.split("\r\n"):
-    if line.toLowerAscii().startsWith(prefix):
-      return line[prefix.len .. ^1].strip()
-  ""
-
 proc countOpenFds(): int =
   let dir = if dirExists("/proc/self/fd"): "/proc/self/fd" else: "/dev/fd"
   for _, _ in walkDir(dir):
@@ -237,7 +228,8 @@ proc clientPrecompressedProc() {.thread.} =
       doAssert raw.startsWith("HTTP/1.1 200"), path & " -> " & raw
       doAssert headerValue(raw, "Content-Encoding") == "", path & " -> " & raw
       doAssert not raw.contains("DOTFILE-SECRET"), path
-      doAssert not raw.contains("root:"), path # /etc/hosts has no root: but be safe
+      # The `.br` sidecar is a symlink to /etc/hosts, which always names localhost.
+      doAssert not bodyOf(raw).contains("localhost"), path
       doAssert bodyOf(raw).endsWith("identity"), path & " -> " & raw
 
   block headOnSidecar:

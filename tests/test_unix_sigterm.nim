@@ -7,7 +7,6 @@ import qummy, std/os
 
 when defined(posix):
   import std/[posix, os]
-  from std/posix import kill, getpid
 
   let socketPath = "/tmp/qummy_test_unix_sigterm_" & $getCurrentProcessId() & ".sock"
 
@@ -18,10 +17,7 @@ when defined(posix):
     var cfg = defaultServerConfig()
     cfg.ioThreads = 1
     cfg.workerThreads = 2
-    let server = newServer(
-      handler, nil, nil,
-      cfg
-    )
+    let server = newServer(handler, nil, nil, cfg)
     var serverThread: Thread[tuple[server: Server, path: string]]
     proc serveThread(arg: tuple[server: Server, path: string]) {.thread.} =
       arg.server.serveUnix(arg.path)

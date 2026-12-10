@@ -1,22 +1,17 @@
-## Stability row 8: the set of WebSockets whose events are waiting for a worker
-## task is bounded.
+## The set of WebSockets whose events wait for a worker task is bounded by
+## `maxAwaitingDispatch`.
 ##
-## `postWebSocketUpdate` keeps the connection's queue entry when the task queue
-## is full, so a worker can still deliver the terminal Error/Close (that is what
-## makes `onClose` fire for a queue-full close). The retained set had no bound:
-## every churned connection added one entry that only a worker or a successful
-## retry removed, and the select loop scans the whole set every pass. Under
-## connection churn against a task queue that stays full, it grew without limit.
+## `postWebSocketUpdate` keeps a connection's queue entry when the task queue is
+## full so a worker can still deliver the terminal Error/Close, and the select
+## loop scans that set every pass, so it must not grow with connection churn.
 ##
-## This test pins the bound: `maxAwaitingDispatch = 4`, eight live WebSockets,
-## the one worker held inside a slow request and the task queue filled. Closing
-## all eight makes each teardown post its terminal events with no worker slot
-## available, so four connections are retained and four are dropped. The drop is
-## the observable: with the old unbounded set, all eight eventually get their
-## `onClose` once the worker frees; with the bound, at most four can.
+## Setup: `maxAwaitingDispatch = 4`, eight live WebSockets, the one worker held
+## inside a slow request and the task queue full. Closing all eight posts each
+## teardown with no worker slot free: four connections are retained and four are
+## dropped, so at most four `onClose` events fire once the worker frees.
 
 import qummy, ./raw_ws
-import std/atomics, std/monotimes, std/nativesockets, std/os
+import std/atomics, std/nativesockets, std/os
 
 const
   port = Port(8114)
@@ -25,7 +20,7 @@ const
   maxQueuedTasks = 1
 
 var
-  openEvents, closeEvents, slowStarted: Atomic[int]
+  openEvents, closeEvents, slowStarted, releaseWorker: Atomic[int]
 
 proc handler(request: Request) =
   if request.path == "/ws":
@@ -35,7 +30,8 @@ proc handler(request: Request) =
     request.respond(200, body = "ok")
     return
   discard slowStarted.fetchAdd(1, moRelaxed)
-  sleep(5000)
+  while releaseWorker.load(moAcquire) == 0:
+    sleep(10)
   request.respond(200, body = "slow")
 
 proc websocketHandler(
@@ -61,13 +57,6 @@ let server = newServer(
   config = cfg
 )
 
-proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  while getMonoTime().ticks < deadline:
-    if counter.load(moRelaxed) >= value:
-      return true
-    sleep(10)
-
 var requesterThread: Thread[void]
 
 proc requesterProc() =
@@ -76,9 +65,7 @@ proc requesterProc() =
   # All eight upgrade while a worker is still free.
   var sockets: seq[SocketHandle]
   for i in 0 ..< websockets:
-    let socket = openTcpSocket(port)
-    let head = socket.handshake()
-    doAssert head.startsWith("HTTP/1.1 101"), repr(head)
+    let socket = openWebSocket(port)
     doAssert waitFor(openEvents, i + 1, 3000), "onOpen " & $(i + 1) & " did not fire"
     sockets.add socket
 
@@ -102,6 +89,7 @@ proc requesterProc() =
     # Teardown runs in the select loop; give it a moment to hit the queue.
     sleep(300)
   finally:
+    discard releaseWorker.fetchAdd(1, moRelease)
     busy.close()
     waiting.close()
     for socket in sockets:
