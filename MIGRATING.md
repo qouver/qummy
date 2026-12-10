@@ -49,6 +49,10 @@ let server = newServer(
 )
 ```
 
+`serverConfig` was removed in 0.14.0. On 0.14.0, build the config from
+`defaultServerConfig()` as shown in
+[Upgrading from 0.13.x to 0.14.0](#upgrading-from-013x-to-0140).
+
 `validate(config)` now fails closed with `QummyError` on any negative, `NaN`,
 or `+Inf` timeout (`0.0` explicitly disables a timeout), invalid bounds, or
 `workerThreads = 0` when `inlineHandler = false` or `websocketHandler != nil`.
@@ -73,7 +77,7 @@ responses now include the RFC 9110 §15.5.6 `Allow` header, and custom
 **No breaking changes.** Every 0.9.0 addition is opt-in or additive; a server
 that compiles against 0.8.0 compiles unchanged. Changes:
 
-- **New config fields.** `serverConfig(...)` gained `trustedProxies`,
+- **New config fields.** `ServerConfig` gained `trustedProxies`,
   `maxConnectionsPerPeer`, `overloadRetryAfter`, and `fileTransferTimeout`.
   Their defaults keep the 0.8.0 behavior: no proxy is trusted, there is no
   per-peer cap, `fileTransferTimeout` defaults to `300.0` seconds for
@@ -138,11 +142,10 @@ nimble install qummy@0.10.0
 No API changes; one default changes behavior.
 
 - **`ioThreads` now defaults to one reactor per core** (previously `1`).
-  Measured effect on the default dispatched mode: +17-33% throughput on
-  epoll, +4-15% on kqueue (`docs/benchmarks.md`). Those figures were
-  cross-sitting; a committed same-sitting kqueue A/B now exists at
-  `bench/results/paired-iothreads-hello.md` and reads higher (+36%
-  median). Two things to check when upgrading:
+  The committed measurement is a kqueue A/B in
+  `bench/results/paired-iothreads-hello.md`, discussed in
+  [docs/benchmarks.md](docs/benchmarks.md); there is no committed epoll
+  measurement. Two things to check when upgrading:
   - **File descriptors:** each reactor costs about three fds at startup
     (selector plus wakeup pipe). Under a tight `ulimit -n` (roughly below
     `10 + 3 x cores`), either raise the limit or set `ioThreads`
@@ -152,11 +155,10 @@ No API changes; one default changes behavior.
     different threads. Anything keyed to a single reactor (in-process
     connection registries without a lock, for example) needs the same
     synchronization it would need for any multi-threaded server.
-  - To keep the previous behavior exactly: `serverConfig(ioThreads = 1)`.
-- **`inlineHandler` stays opt-in.** If your handlers never block, see
-  "Choosing a configuration" in the README: `inlineHandler = true` removes
-  the dispatch handoff and is the highest-throughput setup on both
-  selector backends.
+  - To keep the previous behavior exactly, set `ioThreads = 1` on the config.
+- **`inlineHandler` stays opt-in.** If your handlers never block,
+  `inlineHandler = true` removes the dispatch handoff; see
+  [Choosing a configuration](README.md#choosing-a-configuration).
 
 ## Upgrading from 0.11.x to 0.12.0
 
@@ -165,7 +167,7 @@ No API changes; one default changes behavior.
 - **`serve` and `serveUnix` handle SIGTERM and SIGHUP (POSIX).** They now run
   the full `close()` drain instead of letting the process terminate hard.
   In-flight requests complete within `shutdownDrainTimeout`. See
-  `docs/RUNBOOK.md`.
+  [docs/RUNBOOK.md](docs/RUNBOOK.md).
 - **Malformed multipart bodies answer `400`, not `500`.** Structural errors
   now raise `BadRequestError`, which is still a `QummyError`, so existing
   `except QummyError` blocks keep working.
@@ -179,8 +181,9 @@ No API changes; one default changes behavior.
 ### `ServerObj` nests `config: ServerConfig` and drops dead fields
 
 `newServer(...)` and `defaultServerConfig()` call sites are unchanged
-(`serverConfig(...)` still works but is deprecated, see below). Code that read configuration fields directly off a `Server`
-handle now reads them through `server.config`:
+(`serverConfig(...)` still works but is deprecated, see below). Code that read
+configuration fields directly off a `Server` handle now reads them through
+`server.config`:
 
 ```nim
 # Before (0.12.x):
@@ -317,6 +320,25 @@ remains as the atomic length mirror).
 
 ## Upgrading from 0.13.x to 0.14.0
 
+### Deprecated APIs from 0.13.0 removed
+
+- `serverConfig(...)` is removed. Start from `defaultServerConfig()` and set the
+  fields you need:
+
+  ```nim
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 4
+  cfg.maxQueuedBytes = 1024 * 1024
+  let server = newServer(handler, config = cfg)
+  ```
+
+  Before 0.14.0 the two constructors gave the same defaults, so this changes no
+  behavior.
+- `request.responded` is removed. Use `request.isResponded`.
+- `RateLimiter.destroy()` is removed. Use `limiter.close()`.
+- The `PathParams` `toBase` converter is removed. Use the accessors:
+  `request.pathParams["id"]`, `len`, `items`, and `clear`.
+
 ### Deprecated stream procs removed
 
 The `ResponseStream` procs deprecated in 0.13.0 are gone. Use the
@@ -338,20 +360,19 @@ The reactor hook fields and the `ClearStreamProc`, `EnqueueStreamProc` and
 `httpDateOf(epochSeconds)` is removed. `formatHttpDate(sec)` takes the same
 `int64` Unix seconds and returns the same IMF-fixdate string.
 
-### Nine internal helpers are no longer exported
+### Internal helpers are no longer exported
 
 `waitCloseSignaling`, `stopStartedReactors`, `acceptClientWindows`,
 `printCloseReasons`, `afterRecv`, `headIsSent`, `sendCloseFrame`,
-`updateHandle2` and `noteClose` were exported by accident. Code outside the
-library should call `close()` and `serve` instead. `unquoteEtag` is no longer
-exported either.
+`updateHandle2`, `noteClose` and `unquoteEtag` were exported by accident. Code
+outside the library should call `close()` and `serve` instead.
 
 ### Other internal changes that show in the API gate
 
 - `headerContainsToken` takes `HttpHeaders` by value instead of `var`. Existing
   call sites still compile.
-- `rejectHttp` returns nothing, and the `afterRecvHttp(Reactor, ...)` overload
-  and `rejectForCapacity` are removed.
+- `rejectHttp` returns nothing, and the 3-argument `afterRecvHttp(Reactor, ...)`
+  overload and `rejectForCapacity` are removed.
 - `DataEntry.closeFrameSent` is removed; `closeFrameSentAt > 0` says the same.
 - `httpDayNames` and `httpMonthNames` are new exports of `qummy/http_parse`.
 
@@ -360,25 +381,6 @@ exported either.
 `lfJson` still works in 0.14.0 and is marked `{.deprecated.}`. For plain log
 lines use `lfText`. For access logs use `accessLogMiddleware(format = alfJson)`.
 Pairing `lfJson` with `alfJson` double-encodes the message.
-
-### Deprecated APIs from 0.13.0 removed
-
-- `serverConfig(...)` is removed. Start from `defaultServerConfig()` and set the
-  fields you need:
-
-  ```nim
-  var cfg = defaultServerConfig()
-  cfg.workerThreads = 4
-  cfg.maxQueuedBytes = 1024 * 1024
-  let server = newServer(handler, config = cfg)
-  ```
-
-  Before 0.14.0 the two constructors gave the same defaults, so this changes no
-  behavior.
-- `request.responded` is removed. Use `request.isResponded`.
-- `RateLimiter.destroy()` is removed. Use `limiter.close()`.
-- The `PathParams` `toBase` converter is removed. Use the accessors:
-  `request.pathParams["id"]`, `len`, `items`, and `clear`.
 
 ## One release at a time
 
@@ -428,5 +430,4 @@ breaking change that ships in a minor release with a migration note.
 This policy governs API shape. The support window is the adjacent promise in
 [SECURITY.md](SECURITY.md): only the latest minor release gets security fixes.
 
-Fork point, upstream commits and attribution: [NOTICE](NOTICE). Release notes:
-[CHANGELOG.md](CHANGELOG.md).
+Fork point, upstream commits and attribution: [NOTICE](NOTICE).
