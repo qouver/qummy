@@ -64,7 +64,7 @@ jobs:
         # Runs compiler style and unused-import checks, Windows cross-target
         # typecheck, and quality_gate.py on the Nim 2.4.2 leg (2.4.2 rejects
         # `openarray`, while 2.2.6 accepts it). Kept in this job to preserve
-        # the five required check contexts.
+        # the six required check contexts.
         # Do NOT pass `--warnings:off`: it silences
         # `--warningAsError:UnusedImport` (guarded by the QG-3 canary test).
         if: matrix.nim-version == '2.4.2'
@@ -126,7 +126,7 @@ jobs:
             --passC:-fsanitize=address --passL:-fsanitize=address \
             -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
       - name: Multithreaded tests under ThreadSanitizer
-        # Runs in the `asan` job to keep the five required check contexts
+        # Runs in the `asan` job to keep the six required check contexts
         # unchanged. Add concurrency tests in tests/tsan_suite.sh.
         run: bash tests/tsan_suite.sh
 

@@ -146,10 +146,11 @@ No API changes; one default changes behavior.
   `bench/results/paired-iothreads-hello.md`, discussed in
   [docs/benchmarks.md](docs/benchmarks.md); there is no committed epoll
   measurement. Two things to check when upgrading:
-  - **File descriptors:** each reactor costs about three fds at startup
-    (selector plus wakeup pipe). Under a tight `ulimit -n` (roughly below
-    `10 + 3 x cores`), either raise the limit or set `ioThreads`
-    explicitly; startup fails fast with `Too many open files` otherwise.
+  - **File descriptors:** each reactor holds about 6 fds on Linux (derived
+    from the code) and 10 on macOS (measured). Size
+    `ulimit -n >= maxConnections + 10 x ioThreads + 10`, or set `ioThreads`
+    explicitly; startup fails fast with `Too many open files` otherwise. See
+    [docs/RUNBOOK.md](docs/RUNBOOK.md).
   - **Per-connection ordering assumptions:** connections are now spread
     across reactors, so two connections from one client may be served by
     different threads. Anything keyed to a single reactor (in-process
