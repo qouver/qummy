@@ -30,14 +30,14 @@ proc main() =
 
   let startedAt = getMonoTime()
   let first = exchange(port, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-  doAssert first.contains("200") and first.contains("ok"), first
+  doAssert first.contains("HTTP/1.1 200") and first.contains("ok"), first
   let firstMs = (getMonoTime() - startedAt).inMilliseconds
   doAssert firstMs < 1000, "first request after idle took " & $firstMs & "ms"
 
   for i in 0 ..< 8:
     let response =
       exchange(port, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-    doAssert response.contains("200"), response
+    doAssert response.contains("HTTP/1.1 200"), response
 
   server.close()
   joinThread(serverThread)

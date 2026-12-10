@@ -314,22 +314,22 @@ proc clientProc() {.thread.} =
       "GET " & path & " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
 
   let first = ask("/limited/hit")
-  doAssert first.contains("200"), first
+  doAssert first.contains("HTTP/1.1 200"), first
   doAssert first.contains("X-RateLimit-Limit: 2"), first
   doAssert first.contains("X-RateLimit-Remaining: 1"), first
   let second = ask("/limited/hit")
-  doAssert second.contains("200"), second
+  doAssert second.contains("HTTP/1.1 200"), second
   doAssert second.contains("X-RateLimit-Remaining: 0"), second
   let third = ask("/limited/hit")
-  doAssert third.contains("429"), third
+  doAssert third.contains("HTTP/1.1 429"), third
   doAssert third.contains("Retry-After: 1"), third
   doAssert third.contains("X-RateLimit-Remaining: 0"), third
 
   # Retry-After rounds up via ceil: 1667 ms becomes 2 seconds, never 1.
   let slowFirst = ask("/slow/hit")
-  doAssert slowFirst.contains("200"), slowFirst
+  doAssert slowFirst.contains("HTTP/1.1 200"), slowFirst
   let slowSecond = ask("/slow/hit")
-  doAssert slowSecond.contains("429"), slowSecond
+  doAssert slowSecond.contains("HTTP/1.1 429"), slowSecond
   doAssert slowSecond.contains("Retry-After: 2"), slowSecond
 
   echo "test_rate_limit: PASS"

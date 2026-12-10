@@ -212,7 +212,7 @@ block:
         )
         let resp = sock.recvUntilClose()
         doAssert resp.count("HTTP/1.1 200") == 2, repr(resp)
-        doAssert "500" notin resp, repr(resp)
+        doAssert "HTTP/1.1 500" notin resp, repr(resp)
         doAssert "second" notin resp, repr(resp)
         doAssert resp.count("first") == 2, repr(resp)
       finally:
@@ -229,7 +229,7 @@ block:
       doAssert resp.startsWith("HTTP/1.1 100"), repr(resp)
       doAssert "HTTP/1.1 200" in resp, repr(resp)
       doAssert "after-100" in resp, repr(resp)
-      doAssert "400" notin resp and "ignored-third" notin resp, repr(resp)
+      doAssert "HTTP/1.1 400" notin resp and "ignored-third" notin resp, repr(resp)
       echo "  1xx then non-1xx then duplicate respond(): ok"
 
     # respond() then startStream() -> only 200 plain.
@@ -252,7 +252,7 @@ block:
       doAssert resp.count("HTTP/1.1 ") == 1, repr(resp)
       doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
       doAssert "stream-ok" in resp, repr(resp)
-      doAssert "500" notin resp and "502" notin resp and "ignored" notin resp, repr(resp)
+      doAssert "HTTP/1.1 500" notin resp and "HTTP/1.1 502" notin resp and "ignored" notin resp, repr(resp)
       echo "  startStream() then respond()/startStream(): ok"
 
     # respond() then upgradeToWebSocket() -> only 200, no 101/500.
@@ -268,7 +268,7 @@ block:
       )
       doAssert resp.count("HTTP/1.1 ") == 1, repr(resp)
       doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
-      doAssert "101" notin resp and "500" notin resp, repr(resp)
+      doAssert "HTTP/1.1 101" notin resp and "HTTP/1.1 500" notin resp, repr(resp)
       echo "  respond() then upgradeToWebSocket(): ok"
 
     # startStream() then upgradeToWebSocket() -> only 200 stream, no 101/500.
@@ -284,7 +284,7 @@ block:
       )
       doAssert resp.count("HTTP/1.1 ") == 1, repr(resp)
       doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
-      doAssert "chunk" in resp and "101" notin resp and "500" notin resp, repr(resp)
+      doAssert "chunk" in resp and "HTTP/1.1 101" notin resp and "HTTP/1.1 500" notin resp, repr(resp)
       echo "  startStream() then upgradeToWebSocket(): ok"
 
     # upgradeToWebSocket() then respond() / startStream() / upgradeToWebSocket().
@@ -302,7 +302,7 @@ block:
         let resp = readExactlyNResponses(sock, 1)
         doAssert resp.count("HTTP/1.1 ") == 1, repr(resp)
         doAssert resp.startsWith("HTTP/1.1 101"), repr(resp)
-        doAssert "200" notin resp and "500" notin resp, repr(resp)
+        doAssert "HTTP/1.1 200" notin resp and "HTTP/1.1 500" notin resp, repr(resp)
       finally:
         sock.close()
       echo "  upgradeToWebSocket() then respond()/startStream()/upgrade: ok"
@@ -315,7 +315,7 @@ block:
       )
       doAssert resp.count("HTTP/1.1 ") == 1, repr(resp)
       doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
-      doAssert "sent-before-raise" in resp and "500" notin resp, repr(resp)
+      doAssert "sent-before-raise" in resp and "HTTP/1.1 500" notin resp, repr(resp)
       echo "  respond() then raise exception: ok"
 
     # Raise before respond -> 500, and pooled RequestObj resets cleanly.
@@ -403,7 +403,7 @@ block:
       )
       let resp = sock.recvUntilClose()
       doAssert resp.count("HTTP/1.1 200") == 3, repr(resp)
-      doAssert "500" notin resp and "second" notin resp, repr(resp)
+      doAssert "HTTP/1.1 500" notin resp and "second" notin resp, repr(resp)
     finally:
       sock.close()
 

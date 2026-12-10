@@ -94,7 +94,7 @@ proc clientProc() {.thread.} =
     let raw = exchange(port,
       "GET /static/dir/ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     # A path that is a directory serves its index file.
-    doAssert raw.contains("200"), raw
+    doAssert raw.contains("HTTP/1.1 200"), raw
     doAssert raw.contains("text/html"), raw
 
   block etagProduces304AndRangeProduces206:
@@ -110,13 +110,13 @@ proc clientProc() {.thread.} =
     let notModified = exchange(port,
       "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "If-None-Match: " & etag & "\r\n\r\n")
-    doAssert notModified.contains("304"), notModified
+    doAssert notModified.contains("HTTP/1.1 304"), notModified
     doAssert bodyOf(notModified) == ""
 
     let notModifiedSince = exchange(port,
       "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "If-Modified-Since: " & lastMod & "\r\n\r\n")
-    doAssert notModifiedSince.contains("304"), notModifiedSince
+    doAssert notModifiedSince.contains("HTTP/1.1 304"), notModifiedSince
     doAssert bodyOf(notModifiedSince) == ""
 
     let weakIfRange = exchange(port,
@@ -155,38 +155,38 @@ proc clientProc() {.thread.} =
     let partial = exchange(port,
       "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "Range: bytes=0-4\r\n\r\n")
-    doAssert partial.contains("206"), partial
+    doAssert partial.contains("HTTP/1.1 206"), partial
     doAssert partial.contains("Content-Range: bytes 0-4/12"), partial
     doAssert bodyOf(partial) == "hello"
 
     let openEnded = exchange(port,
       "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "Range: bytes=6-\r\n\r\n")
-    doAssert openEnded.contains("206"), openEnded
+    doAssert openEnded.contains("HTTP/1.1 206"), openEnded
     doAssert bodyOf(openEnded) == "static"
 
     let suffix = exchange(port,
       "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "Range: bytes=-6\r\n\r\n")
-    doAssert suffix.contains("206"), suffix
+    doAssert suffix.contains("HTTP/1.1 206"), suffix
     doAssert bodyOf(suffix) == "static"
 
     let multi = exchange(port,
       "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "Range: bytes=0-2,4-5\r\n\r\n")
-    doAssert multi.contains("200"), multi
+    doAssert multi.contains("HTTP/1.1 200"), multi
     doAssert bodyOf(multi) == "hello static"
 
     let unsatisfiable = exchange(port,
       "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "Range: bytes=99-200\r\n\r\n")
-    doAssert unsatisfiable.contains("416"), repr(unsatisfiable)
+    doAssert unsatisfiable.contains("HTTP/1.1 416"), repr(unsatisfiable)
     doAssert unsatisfiable.contains("Content-Range: bytes */12"), unsatisfiable
 
     let overflow = exchange(port,
       "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "Range: bytes=0-99999999999999999999999\r\n\r\n")
-    doAssert overflow.contains("200") or overflow.contains("416"), overflow
+    doAssert overflow.contains("HTTP/1.1 200") or overflow.contains("HTTP/1.1 416"), overflow
 
   block pathContainmentRejectsEscapes:
     for attack in ["/static/../static/small.txt", "/static/%2e%2e/static/small.txt",
@@ -194,14 +194,14 @@ proc clientProc() {.thread.} =
                    "/static/.env", "/static/%00", "/static/pipe"]:
       let raw = exchange(port,
         "GET " & attack & " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-      doAssert raw.contains("404") or raw.contains("400"), attack & " -> " & raw
+      doAssert raw.contains("HTTP/1.1 404") or raw.contains("HTTP/1.1 400"), attack & " -> " & raw
       doAssert not raw.contains("outside"), attack & " leaked outside content"
       doAssert not raw.contains("SECRET=1"), attack & " served a dotfile"
 
   block symlinkInsideRootIsAllowed:
     let raw = exchange(port,
       "GET /static/inside-link HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    doAssert raw.contains("200"), raw
+    doAssert raw.contains("HTTP/1.1 200"), raw
     doAssert bodyOf(raw) == "hello static"
 
   block prefixTrickCannotEscape:
@@ -210,7 +210,7 @@ proc clientProc() {.thread.} =
     let raw = exchange(port,
       "GET /static/../" & (testDir & "_other").lastPathPart &
       " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    doAssert raw.contains("404"), raw
+    doAssert raw.contains("HTTP/1.1 404"), raw
     removeFile(testDir & "_other")
 
   block fdCountReturnsToBaseline:
@@ -218,7 +218,7 @@ proc clientProc() {.thread.} =
     for _ in 0 ..< 50:
       let raw = exchange(port,
         "GET /static/big.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-      doAssert raw.contains("200")
+      doAssert raw.contains("HTTP/1.1 200")
     sleep(200)
     let after = countOpenFds()
     doAssert after <= before + 4, $before & " -> " & $after

@@ -75,9 +75,9 @@ when defined(posix):
     doAssert server.activeConnections() == 2,
       "the two pre-limit connections were not accepted"
     sendAll(clients[0], "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-    doAssert recvFor(clients[0], 3000).contains("200")
+    doAssert recvFor(clients[0], 3000).contains("HTTP/1.1 200")
     sendAll(clients[1], "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-    doAssert recvFor(clients[1], 3000).contains("200")
+    doAssert recvFor(clients[1], 3000).contains("HTTP/1.1 200")
 
     # Every accept while the descriptor table is full fails EMFILE.
     for i in 2 ..< 8:
@@ -108,7 +108,7 @@ when defined(posix):
       clients[7], "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
     )
     let recovered = recvUntilClose(clients[7])
-    doAssert recovered.contains("200") and recovered.contains("ok"), recovered
+    doAssert recovered.contains("HTTP/1.1 200") and recovered.contains("ok"), recovered
 
     lim.rlim_cur = originalSoft
     doAssert setrlimit(RLIMIT_NOFILE, lim) == 0

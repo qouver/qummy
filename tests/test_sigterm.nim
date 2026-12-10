@@ -35,7 +35,7 @@ when defined(posix):
     server.waitUntilReady()
 
     let fast = exchange(port, "GET /fast HTTP/1.1\r\nHost: x\r\n\r\n")
-    doAssert fast.contains("200") and fast.contains("fast"), fast
+    doAssert fast.contains("HTTP/1.1 200") and fast.contains("fast"), fast
 
     # Get /slow in flight, then signal the process: the default disposition
     # would kill this test binary outright, so reaching the asserts below is
@@ -51,7 +51,7 @@ when defined(posix):
     doAssert posix.kill(getpid(), sig) == 0
     let response = recvUntilClose(socket)
     socket.close()
-    doAssert response.contains("200"), response
+    doAssert response.contains("HTTP/1.1 200"), response
     doAssert response.contains("slow-done"), response
 
   proc round(sig: cint, label: string) =

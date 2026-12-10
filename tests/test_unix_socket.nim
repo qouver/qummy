@@ -111,7 +111,7 @@ block permissionBitsAreApplied:
 block httpOverUnixSocketReportsTheUnixPeer:
   let response = ask(socketPath,
     "GET /unix HTTP/1.1\r\nHost: unix\r\nConnection: close\r\n\r\n")
-  doAssert response.contains("200"), response
+  doAssert response.contains("HTTP/1.1 200"), response
   doAssert response.contains("over unix: unix"), response
 
 block liveSocketIsNeverHijacked:
@@ -124,7 +124,7 @@ block liveSocketIsNeverHijacked:
   # The first server is still healthy after the refusal.
   let stillUp = ask(socketPath,
     "GET /unix HTTP/1.1\r\nHost: unix\r\nConnection: close\r\n\r\n")
-  doAssert stillUp.contains("200"), stillUp
+  doAssert stillUp.contains("HTTP/1.1 200"), stillUp
 
 block websocketUpgradeWorksOverUnixSocket:
   let socket = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
@@ -208,7 +208,7 @@ block multiReactorServeUnixHandlesRequests:
   for i in 0 ..< 8:
     let response = ask(socketPath,
       "GET /unix HTTP/1.1\r\nHost: unix\r\nConnection: close\r\n\r\n")
-    doAssert response.contains("200"), "mr req " & $i & ": " & response
+    doAssert response.contains("HTTP/1.1 200"), "mr req " & $i & ": " & response
     doAssert response.contains("over unix: unix"), "mr req " & $i & ": " & response
   mrServer.close()
   joinThread(mrThread)

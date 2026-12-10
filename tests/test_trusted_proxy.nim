@@ -163,14 +163,14 @@ proc clientProc() {.thread.} =
       "Connection: Upgrade\r\nUpgrade: websocket\r\n" &
       "Sec-WebSocket-Version: 13\r\n" &
       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
-    doAssert exact.contains("101"), exact
+    doAssert exact.contains("HTTP/1.1 101"), exact
     let prefixSpoof = exchange(port,
       "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "Origin: https://app.test.evil.example\r\n\r\n")
-    doAssert prefixSpoof.contains("403"), prefixSpoof
+    doAssert prefixSpoof.contains("HTTP/1.1 403"), prefixSpoof
     let missing = exchange(port,
       "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    doAssert missing.contains("403"), missing
+    doAssert missing.contains("HTTP/1.1 403"), missing
     # Duplicate Origin headers must fail closed even when the first matches.
     let dupEvil = exchange(port,
       "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
@@ -179,7 +179,7 @@ proc clientProc() {.thread.} =
       "Connection: Upgrade\r\nUpgrade: websocket\r\n" &
       "Sec-WebSocket-Version: 13\r\n" &
       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
-    doAssert dupEvil.contains("403"), dupEvil
+    doAssert dupEvil.contains("HTTP/1.1 403"), dupEvil
     let dupSame = exchange(port,
       "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "Origin: https://app.test\r\n" &
@@ -187,7 +187,7 @@ proc clientProc() {.thread.} =
       "Connection: Upgrade\r\nUpgrade: websocket\r\n" &
       "Sec-WebSocket-Version: 13\r\n" &
       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
-    doAssert dupSame.contains("403"), dupSame
+    doAssert dupSame.contains("HTTP/1.1 403"), dupSame
 
   echo "test_trusted_proxy: PASS"
   server.close()

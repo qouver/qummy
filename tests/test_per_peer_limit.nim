@@ -117,9 +117,9 @@ proc assertRejected(r: string, label: string) =
     # Closing a socket with unread request bytes sends RST on Windows, which
     # can discard the queued 503; the perPeerConnectionsRejected counter
     # assertions below remain the strict proof of rejection there.
-    doAssert r.contains("503") or r.len == 0, label & ": " & r
+    doAssert r.contains("HTTP/1.1 503") or r.len == 0, label & ": " & r
   else:
-    doAssert r.contains("503"), label & ": " & r
+    doAssert r.contains("HTTP/1.1 503"), label & ": " & r
 
 proc clientProc() {.thread.} =
   server.waitUntilReady()
@@ -155,7 +155,7 @@ proc clientProc() {.thread.} =
   sendAll(fourth, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   let allowed = recvUntilClose(fourth)
   fourth.close()
-  doAssert allowed.contains("200"), "after release: " & allowed
+  doAssert allowed.contains("HTTP/1.1 200"), "after release: " & allowed
   second.close()
 
   for _ in 0 ..< 40:
@@ -191,7 +191,7 @@ block slotSurvivesMultiReactorHandoff:
       sendAll(sock, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
       let response = recvUntilClose(sock)
       sock.close()
-      doAssert response.contains("200"),
+      doAssert response.contains("HTTP/1.1 200"),
         "connection " & $i & " after handoff: " & response
     handoffServer.close()
   createThread(clientThread, handoffClient)

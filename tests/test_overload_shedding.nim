@@ -36,7 +36,7 @@ block retryAfterAppearsOnEveryOverloadRejection:
     discard recvFor(held, 300)
     let refused = exchange(port,
       "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    doAssert refused.contains("503"), refused
+    doAssert refused.contains("HTTP/1.1 503"), refused
     doAssert refused.contains("Retry-After: 5"), refused
     doAssert refused.contains("Connection: close"), refused
     doAssert server.metrics().connectionsRejectedTotal >= 1
@@ -60,7 +60,7 @@ block retryAfterCanBeDisabled:
     discard recvFor(held, 300)
     let refused = exchange(port,
       "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    doAssert refused.contains("503"), refused
+    doAssert refused.contains("HTTP/1.1 503"), refused
     doAssert not refused.contains("Retry-After"), refused
     held.close()
     server.close()
