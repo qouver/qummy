@@ -124,25 +124,11 @@ block keyBoundEvictsInConstantTime:
     "an evicted key is treated as new"
 
 block maxKeys32StrictlyHonorsBound:
-  # Pick 33 keys that would land in 33 distinct buckets mod 64. With 32 shards
-  # and maxKeys = 32 (maxPerShard = 1), at least one must be evicted.
-  proc hashMod64(s: string): int =
-    var h = 0'u32
-    for c in s:
-      h = h * 31'u32 + uint32(ord(c))
-    int(h mod 64'u32)
-
-  var
-    seen: array[64, bool]
-    keys: seq[string]
-    n = 0
-  while keys.len < 33:
-    let k = "k" & $n
-    inc n
-    let b = hashMod64(k)
-    if not seen[b]:
-      seen[b] = true
-      keys.add k
+  # 33 keys over 32 shards with maxKeys = 32 (maxPerShard = 1): pigeonhole
+  # forces one shard to hold two keys, so at least one must be evicted.
+  var keys: seq[string]
+  for i in 0 ..< 33:
+    keys.add "k" & $i
 
   var config = defaultRateLimitConfig()
   config.requestsPerSecond = 1.0
