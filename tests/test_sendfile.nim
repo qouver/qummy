@@ -186,7 +186,8 @@ proc clientProc() {.thread.} =
     let overflow = exchange(port,
       "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
       "Range: bytes=0-99999999999999999999999\r\n\r\n")
-    doAssert overflow.contains("HTTP/1.1 200") or overflow.contains("HTTP/1.1 416"), overflow
+    # An overflowing bound is ignored like a malformed one: the whole file, 200.
+    doAssert overflow.contains("HTTP/1.1 200"), overflow
 
   block pathContainmentRejectsEscapes:
     for attack in ["/static/../static/small.txt", "/static/%2e%2e/static/small.txt",

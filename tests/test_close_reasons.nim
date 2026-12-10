@@ -36,7 +36,7 @@ proc requesterProc() {.thread.} =
   # A GET that names no version at all is prClose, a connection closed by the
   # parser with nothing written.
   let garbage = exchange(port, "GET /\r\n\r\n")
-  doAssert garbage.len == 0 or "HTTP/1.1" notin garbage, repr(garbage)
+  doAssert garbage.len == 0, repr(garbage)
 
   server.close()
 

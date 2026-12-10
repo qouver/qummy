@@ -1,4 +1,4 @@
-import qummy, std/asyncdispatch, whisky
+import qummy, std/[asyncdispatch, strutils], whisky
 
 proc handler(request: Request) =
   case request.uri:
@@ -66,7 +66,7 @@ proc requesterProc() =
   ws.send("", whisky.Ping)
   let fifth = ws.receiveMessage()
   doAssert fifth.get.kind == whisky.BinaryMessage
-  doAssert fifth.get.data.len == 0xffff + 1
+  doAssert fifth.get.data == 'a'.repeat(0xffff + 1)
   ws.close()
 
   echo "Done, shut down the server"

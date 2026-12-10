@@ -1,5 +1,10 @@
 import httpclient, qummy, zippy, std/strutils
 
+proc compressedPayload(): string =
+  ## The body `/compressed` serves before any encoding.
+  for i in 0 ..< 100:
+    result &= "abcdefghijklmnopqrstuvwxyz"
+
 proc handler(request: Request) =
   echo request
   doAssert request.uri == request.path
@@ -50,14 +55,14 @@ proc requesterProc() =
     client.headers = newHttpHeaders({"Accept-Encoding": "gzip"})
     let response = client.request("http://localhost:8081/compressed")
     doAssert response.headers["Content-Encoding"] == "gzip"
-    discard uncompress(response.body, dfGzip)
+    doAssert uncompress(response.body, dfGzip) == compressedPayload()
 
   block:
     let client = newHttpClient()
     client.headers = newHttpHeaders({"Accept-Encoding": "deflate"})
     let response = client.request("http://localhost:8081/compressed")
     doAssert response.headers["Content-Encoding"] == "deflate"
-    discard uncompress(response.body, dfZlib)
+    doAssert uncompress(response.body, dfZlib) == compressedPayload()
 
   block:
     let client = newHttpClient()

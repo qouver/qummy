@@ -142,7 +142,9 @@ block websocketUpgradeWorksOverUnixSocket:
     var buffer = newString(4096)
     var readable = @[socket]
     doAssert selectRead(readable, 3000) > 0
-    discard socket.recv(buffer[0].addr, buffer.len.cint, 0)
+    let got = socket.recv(buffer[0].addr, buffer.len.cint, 0)
+    doAssert got > 0 and buffer[0 ..< got].startsWith("HTTP/1.1 101"),
+      repr(buffer[0 ..< max(got, 0)])
     # A masked text frame "hi" from the client, RFC 6455 5.3.
     let frame = "\x81\x82\x01\x02\x03\x04" & char(ord('h') xor 1) &
       char(ord('i') xor 2)
