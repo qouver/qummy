@@ -704,11 +704,11 @@ proc rejectHttp*(
   clientSocket: SocketHandle,
   dataEntry: DataEntry,
   statusCode: int
-): bool {.raises: [], gcsafe.} =
+) {.raises: [], gcsafe.} =
   ## Answers with statusCode and a `Connection: close`, for a request
   ## rejected before or instead of reaching a handler (400/413/503). Further
-  ## bytes on the connection are discarded. Returns false: the select loop
-  ## closes the connection once the response has been sent.
+  ## bytes on the connection are discarded; the select loop closes the
+  ## connection once the response has been sent.
   var headers: HttpHeaders
   headers["Content-Length"] = "0"
   headers["Connection"] = "close"

@@ -461,7 +461,7 @@ proc rejectForCapacity*(
       DebugLevel,
       "Answered 503, ", reason, " (", $count, " rejected so far)"
     )
-  discard reactor.rejectHttp(clientSocket, dataEntry, 503)
+  reactor.rejectHttp(clientSocket, dataEntry, 503)
 
 proc postWebSocketUpdate*(
   websocket: WebSocket,

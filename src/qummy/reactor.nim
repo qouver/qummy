@@ -579,7 +579,7 @@ proc rejectAccepted503(
     reactor.tryRegisterAccepted(clientSocket, "", countedInActive = false)
   if dataEntry != nil:
     dataEntry.markClose(reason)
-    discard reactor.rejectHttp(clientSocket, dataEntry, 503)
+    reactor.rejectHttp(clientSocket, dataEntry, 503)
 
 proc acceptPending(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
   ## One bounded pass over the listener backlog, run on listener readability

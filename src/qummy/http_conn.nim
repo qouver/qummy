@@ -62,7 +62,7 @@ proc parseRequestLine(
   if lineLen == 0 or dataEntry.recvBuf[lineStart] in whitespace or
     dataEntry.recvBuf[lineStart + lineLen - 1] in whitespace:
     server.log(DebugLevel, "Dropped connection, invalid request line whitespace")
-    discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+    reactor.rejectHttp(clientSocket, dataEntry, 400)
     status = prRejected
     return false
   let space1 = dataEntry.recvBuf.find(' ', lineStart, lineStart + lineLen - 1)
@@ -73,7 +73,7 @@ proc parseRequestLine(
   for i in lineStart ..< space1:
     if dataEntry.recvBuf[i] notin tchar:
       server.log(DebugLevel, "Dropped connection, invalid request method")
-      discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+      reactor.rejectHttp(clientSocket, dataEntry, 400)
       status = prRejected
       return false
   dataEntry.requestState.httpMethod = dataEntry.recvBuf[lineStart ..< space1]
@@ -89,7 +89,7 @@ proc parseRequestLine(
     return false
   if space2 <= space1 + 1:
     server.log(DebugLevel, "Dropped connection, empty request target")
-    discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+    reactor.rejectHttp(clientSocket, dataEntry, 400)
     status = prRejected
     return false
   let uriLen = space2 - (space1 + 1)
@@ -100,7 +100,7 @@ proc parseRequestLine(
     let c = dataEntry.recvBuf[i]
     if c < ' ' or c == '\x7F':
       server.log(DebugLevel, "Dropped connection, control character in request URI")
-      discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+      reactor.rejectHttp(clientSocket, dataEntry, 400)
       status = prRejected
       return false
     if c in {'?', '%', '#'}:
@@ -158,7 +158,7 @@ proc parseHeaderField(
     # the message or replace the fold with SP. A parser that trims instead
     # invents a field of its own, which is neither.
     server.log(DebugLevel, "Dropped connection, obs-fold in headers")
-    discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+    reactor.rejectHttp(clientSocket, dataEntry, 400)
     status = prRejected
     return false
   while lineLen > 0 and dataEntry.recvBuf[lineStart + lineLen - 1] in whitespace:
@@ -170,7 +170,7 @@ proc parseHeaderField(
     # field-name and field-value. Accepting colon-less lines bypassed
     # both field-name and CTL/bare-LF validation.
     server.log(DebugLevel, "Dropped connection, header line missing colon")
-    discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+    reactor.rejectHttp(clientSocket, dataEntry, 400)
     status = prRejected
     return false
 
@@ -186,7 +186,7 @@ proc parseHeaderField(
         break
   if not nameOk:
     server.log(DebugLevel, "Dropped connection, invalid field name")
-    discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+    reactor.rejectHttp(clientSocket, dataEntry, 400)
     status = prRejected
     return false
 
@@ -209,7 +209,7 @@ proc parseHeaderField(
         DebugLevel,
         "Dropped connection, control character in header value"
       )
-      discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+      reactor.rejectHttp(clientSocket, dataEntry, 400)
       status = prRejected
       return false
 
@@ -301,7 +301,7 @@ proc parseHeaders(
           DebugLevel,
           "Dropped connection, Transfer-Encoding on HTTP/1.0"
         )
-        discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+        reactor.rejectHttp(clientSocket, dataEntry, 400)
         status = prRejected
         return false
       if foundTransferEncoding:
@@ -315,7 +315,7 @@ proc parseHeaders(
           DebugLevel,
           "Dropped connection, unsupported Transfer-Encoding: ", v
         )
-        discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+        reactor.rejectHttp(clientSocket, dataEntry, 400)
         status = prRejected
         return false
       dataEntry.requestState.chunked = true
@@ -338,7 +338,7 @@ proc parseHeaders(
     # RFC 9112 3.2: HTTP/1.1 requires exactly one Host; duplicate Host is
     # rejected on HTTP/1.0 as well.
     server.log(DebugLevel, "Dropped connection, Host count is ", $hostCount)
-    discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+    reactor.rejectHttp(clientSocket, dataEntry, 400)
     status = prRejected
     return false
 
@@ -347,19 +347,19 @@ proc parseHeaders(
     # is a legal empty reg-name to RFC 9110 4.2.3, but there is nothing to
     # route on, so it is refused here on purpose.
     server.log(DebugLevel, "Dropped connection, malformed Host: ", hostValue)
-    discard reactor.rejectHttp(clientSocket, dataEntry, 400)
+    reactor.rejectHttp(clientSocket, dataEntry, 400)
     status = prRejected
     return false
 
   if unknownExpect:
     server.log(DebugLevel, "Rejected connection, unsupported Expect header")
-    discard reactor.rejectHttp(clientSocket, dataEntry, 417)
+    reactor.rejectHttp(clientSocket, dataEntry, 417)
     status = prRejected
     return false
 
   if dataEntry.requestState.contentLength > server.config.maxBodyLen:
     server.log(DebugLevel, "Rejected connection, body too long")
-    discard reactor.rejectHttp(clientSocket, dataEntry, 413)
+    reactor.rejectHttp(clientSocket, dataEntry, 413)
     status = prRejected
     return false
 
@@ -495,7 +495,7 @@ proc parseChunkedBody(
     if dataEntry.requestState.contentLength > server.config.maxBodyLen or
       chunkLen > server.config.maxBodyLen - dataEntry.requestState.contentLength:
       server.log(DebugLevel, "Rejected connection, body too long")
-      discard reactor.rejectHttp(clientSocket, dataEntry, 413)
+      reactor.rejectHttp(clientSocket, dataEntry, 413)
       return prRejected
 
     let chunkStart = chunkLenEnd + 2
