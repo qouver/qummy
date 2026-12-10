@@ -1,11 +1,8 @@
-## Pipelined requests: bytes that arrive in one Read can carry more than one
-## request, and every one of them gets an answer. Before this the parse stopped
-## after the first dispatch, so the rest of the buffer waited for a byte the
-## client had already sent: two coalesced GETs got one response, and a GET
-## behind a POST body sat until the next Read event.
+## Pipelined requests: every request in one Read is answered, including a GET
+## behind a POST body and a pipeline longer than the per-event cap.
 
 import qummy, ./raw_tcp
-import std/nativesockets, std/os
+import std/nativesockets
 
 const port = Port(8125)
 

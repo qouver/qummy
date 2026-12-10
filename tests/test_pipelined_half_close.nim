@@ -1,16 +1,9 @@
-## Pipelined requests on a connection that half-closes. Rows 4+5 make a
-## half-close (shutdown(SHUT_WR)) the end of the peer's requests, not an abort,
-## so a request the peer sent before the EOF is still owed an answer even when
-## the first response empties the outgoing queue. Before this the connection
-## closed as soon as the last response was written and the buffered request was
-## dropped: two coalesced GETs followed by a half-close got one 200.
-##
-## The other half of the rule is unchanged: bytes left in the buffer that cannot
-## complete a request close the connection right away instead of pinning it to
-## the idle deadline.
+## Pipelined requests on a connection that half-closes: shutdown(SHUT_WR) ends
+## the peer's requests, so every request sent before it is still answered.
+## Leftover bytes that cannot complete a request close the connection at once.
 
 import qummy, ./raw_tcp
-import std/monotimes, std/nativesockets
+import std/nativesockets
 when defined(posix):
   import std/posix
 
@@ -26,24 +19,6 @@ when defined(posix):
 
   proc serveProc() {.thread.} =
     server.serve(port)
-
-  proc readUntilEof(socket: SocketHandle, ms: int): (string, bool) =
-    ## Everything the server sends until it closes, with whether that close was
-    ## seen inside the window. A timeout returns false instead of hanging.
-    var buffer = newString(4096)
-    var received = ""
-    let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-    while true:
-      let remaining = int((deadline - getMonoTime().ticks) div 1_000_000)
-      if remaining <= 0:
-        return (received, false)
-      var readable = @[socket]
-      if selectRead(readable, remaining) == 0:
-        return (received, false)
-      let bytesReceived = socket.recv(buffer[0].addr, buffer.len.cint, 0)
-      if bytesReceived <= 0:
-        return (received, true)
-      received.add buffer[0 ..< bytesReceived]
 
   server = newServer(handler)
   var serveThread: Thread[void]
