@@ -3,7 +3,8 @@
 package main
 
 import (
-	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -16,15 +17,19 @@ func main() {
 	sleepMs, _ := strconv.Atoi(os.Getenv("BENCH_SLEEP_MS"))
 
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
 		if sleepMs > 0 {
 			time.Sleep(time.Duration(sleepMs) * time.Millisecond)
 		}
-		fmt.Fprint(w, body)
+		io.WriteString(w, body)
 	})
 
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
-	http.ListenAndServe(":"+port, nil)
+	log.Fatal(http.ListenAndServe("127.0.0.1:"+port, nil))
 }

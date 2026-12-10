@@ -5,6 +5,7 @@ package main
 
 import (
 	"io"
+	"log"
 	"net/http"
 	"os"
 )
@@ -56,5 +57,5 @@ func main() {
 	if port == "" {
 		port = "8090"
 	}
-	http.ListenAndServe(":"+port, mux)
+	log.Fatal(http.ListenAndServe("127.0.0.1:"+port, mux))
 }

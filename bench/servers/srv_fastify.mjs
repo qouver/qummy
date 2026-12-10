@@ -16,4 +16,4 @@ app.get('/', async () => {
   return body
 })
 
-app.listen({ port: parseInt(process.env.PORT || "8080", 10), host: '0.0.0.0' })
+app.listen({ port: parseInt(process.env.PORT || "8080", 10), host: '127.0.0.1' })
