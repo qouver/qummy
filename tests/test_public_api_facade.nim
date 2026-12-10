@@ -86,7 +86,9 @@ block: # Public types, constructors, config validation, and server metrics
 
   var cfg: ServerConfig = defaultServerConfig()
   cfg.validate()
+  {.push warning[Deprecated]: off.}
   cfg = serverConfig(workerThreads = 1, ioThreads = 1)
+  {.pop.}
   cfg.validate()
 
   let
@@ -107,7 +109,7 @@ block: # Public types, constructors, config validation, and server metrics
 
   doAssert server.config.workerThreads == 1
   doAssert server.config.ioThreads == 1
-  # Item 12: every metric getter declares {.raises: [], gcsafe.}.
+  # Every metric getter declares {.raises: [], gcsafe.}.
   type MetricGetter = proc(s: Server): int {.raises: [], gcsafe.}
   for getter in [
     MetricGetter(connectionsRejected),
@@ -127,7 +129,7 @@ block: # Public types, constructors, config validation, and server metrics
     MetricGetter(bytesWritten)
   ]:
     doAssert getter(server) == 0
-  # Item 12: RequestLocals and PathParams support items/len/clear without toBase.
+  # RequestLocals and PathParams support items/len/clear without toBase.
   block:
     var loc: RequestLocals
     loc["a"] = "1"
