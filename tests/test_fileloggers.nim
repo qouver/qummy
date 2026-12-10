@@ -4,6 +4,9 @@
 
 import qummy/common, qummy/fileloggers, qummy/log_escape, ./raw_tcp
 import std/[json, os, sequtils, strutils, unicode]
+
+# lfJson is deprecated in 0.14.0 but still supported; these tests pin its output.
+{.push warning[Deprecated]: off.}
 when defined(posix):
   import std/posix
 
@@ -414,3 +417,5 @@ block:
   echo "  FileLogger.logHandler() + level filter"
 
 echo "Done"
+
+{.pop.}

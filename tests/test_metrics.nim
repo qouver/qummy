@@ -9,6 +9,9 @@
 import qummy, qummy/metrics, qummy/fileloggers, ./raw_tcp
 import std/[json, os, sequtils, strutils]
 
+# lfJson is deprecated in 0.14.0 but still supported; these tests pin its output.
+{.push warning[Deprecated]: off.}
+
 block formatIsPrometheusText004:
   let metrics = ServerMetrics(
     activeConnections: 3,
@@ -167,3 +170,5 @@ var clientThread: Thread[void]
 createThread(clientThread, clientProc)
 server.serve(port)
 joinThread(clientThread)
+
+{.pop.}
