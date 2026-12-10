@@ -77,7 +77,7 @@ responses now include the RFC 9110 §15.5.6 `Allow` header, and custom
 **No breaking changes.** Every 0.9.0 addition is opt-in or additive; a server
 that compiles against 0.8.0 compiles unchanged. Changes:
 
-- **New config fields.** `ServerConfig` gained `trustedProxies`,
+- **New config fields.** `serverConfig(...)` gained `trustedProxies`,
   `maxConnectionsPerPeer`, `overloadRetryAfter`, and `fileTransferTimeout`.
   Their defaults keep the 0.8.0 behavior: no proxy is trusted, there is no
   per-peer cap, `fileTransferTimeout` defaults to `300.0` seconds for
