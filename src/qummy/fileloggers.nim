@@ -10,8 +10,9 @@ type
   LogFormat* = enum
     lfText
       ## The line the caller wrote, with a newline appended.
-    lfJson
-      ## One RFC 8259 object per line: `{"ts":...,"level":...,"msg":...}`.
+    lfJson {.deprecated.}
+      ## Deprecated since 0.14.0, still supported. One RFC 8259 object per
+      ## line: `{"ts":...,"level":...,"msg":...}`.
       ## `msg` is always a JSON *string*, so pairing `lfJson` with
       ## `accessLogMiddleware(format = alfJson)` double-encodes: the access
       ## log's message is already a JSON object, and every downstream parser
@@ -51,18 +52,32 @@ proc reportWriteError(
       "); further write errors are not reported"
     )
 
-proc formatLine(logger: FileLogger, level: LogLevel, message: string): string =
-  case logger.format
-  of lfText:
-    result = message & "\n"
-  of lfJson:
-    let levelName =
-      case level
-      of DebugLevel: "debug"
-      of InfoLevel: "info"
-      of ErrorLevel: "error"
-    result = "{\"ts\":\"" & $getTime().toUnix & "\",\"level\":\"" &
-      levelName & "\",\"msg\":\"" & jsonEscape(message) & "\"}\n"
+proc formatLine(
+  logger: FileLogger,
+  level: LogLevel,
+  message: sink string
+): string =
+  {.push warning[Deprecated]: off.}
+  let isJson = logger.format == lfJson
+  {.pop.}
+  if not isJson:
+    result = message
+    result.add('\n')
+    return
+  let levelName =
+    case level
+    of DebugLevel: "debug"
+    of InfoLevel: "info"
+    of ErrorLevel: "error"
+  let ts = $getTime().toUnix
+  result = newStringOfCap(message.len + ts.len + levelName.len + 48)
+  result.add("{\"ts\":\"")
+  result.add(ts)
+  result.add("\",\"level\":\"")
+  result.add(levelName)
+  result.add("\",\"msg\":\"")
+  result.appendJsonEscaped(message)
+  result.add("\"}\n")
 
 proc droppedLines*(logger: FileLogger): int {.raises: [], gcsafe.} =
   ## Number of non-error log lines dropped because the queue reached
@@ -87,7 +102,7 @@ proc log*(
   var message = newStringOfCap(lineLen)
   for arg in args:
     message.add(arg)
-  var line = logger.formatLine(level, message)
+  var line = logger.formatLine(level, move message)
   if level == ErrorLevel:
     var writeErr: ref Exception = nil
     withLock logger.writeLock:
