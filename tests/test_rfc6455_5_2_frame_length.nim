@@ -9,7 +9,7 @@
 ## lengths are rejected before any buffer growth.
 
 import qummy, ./raw_ws
-import std/atomics, std/monotimes, std/nativesockets, std/os
+import std/atomics, std/nativesockets
 
 const
   port = Port(8107)
@@ -34,13 +34,11 @@ proc websocketHandler(
     # decoded instead of only that the connection is still open.
     websocket.send($message.data.len)
 
-let server = newServer(handler, websocketHandler, config = serverConfig(maxMessageLen = maxMessageLen))
+var cfg = defaultServerConfig()
+cfg.maxMessageLen = maxMessageLen
+let server = newServer(handler, websocketHandler, config = cfg)
 
 var requesterThread: Thread[void]
-
-proc openWebSocket(): SocketHandle =
-  result = openTcpSocket(port)
-  discard result.handshake()
 
 proc decodedLength(socket: SocketHandle): string =
   ## The payload of the first server frame after the handshake.
@@ -50,23 +48,12 @@ proc decodedLength(socket: SocketHandle): string =
     return ""
   parsed[0].payload
 
-proc closedWithin(socket: SocketHandle, ms: int): bool =
-  ## True when the server closes the connection within `ms`.
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  var buffer = newString(64)
-  while getMonoTime().ticks < deadline:
-    var readable = @[socket]
-    if selectRead(readable, 50) > 0:
-      let bytesReceived = socket.recv(buffer[0].addr, buffer.len.cint, 0)
-      if bytesReceived <= 0:
-        return true
-
 proc requesterProc() =
   server.waitUntilReady()
 
   block:
     # Guard: the 7-bit length.
-    let socket = openWebSocket()
+    let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrame(0x1, "hello"))
       let got = socket.decodedLength()
@@ -77,7 +64,7 @@ proc requesterProc() =
 
   block:
     # Guard: the 16-bit length.
-    let socket = openWebSocket()
+    let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrame(0x1, newString(300)))
       let got = socket.decodedLength()
@@ -88,7 +75,7 @@ proc requesterProc() =
 
   block:
     # Guard: the 64-bit field with a legal value, the normal large frame.
-    let socket = openWebSocket()
+    let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrame(0x2, newString(maxMessageLen)))
       let got = socket.decodedLength()
@@ -99,7 +86,7 @@ proc requesterProc() =
 
   block:
     # Guard: past the cap the connection closes before the payload is read.
-    let socket = openWebSocket()
+    let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrameDeclaring(0x2,
         0x0000_0000_0001_0001'u64, newString(maxMessageLen + 1)))
@@ -114,13 +101,12 @@ proc requesterProc() =
     # Bit 63 set is illegal whatever the low bits say: a length is a 63-bit
     # unsigned, and reading it as one is what stops the low bits from deciding.
     let before = messageEvents.load(moRelaxed)
-    let socket = openWebSocket()
+    let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrameDeclaring(0x1,
         0x8000_0000_0000_0005'u64, "hello"))
       doAssert socket.decodedLength() == "", "bit 63 was decoded as a length"
       doAssert socket.closedWithin(3000), "connection stayed open after bit 63"
-      sleep(50)
       doAssert messageEvents.load(moRelaxed) == before,
         "a message with bit 63 set reached the handler"
       echo "  length with bit 63 set: connection closed, no handler event"
@@ -132,14 +118,13 @@ proc requesterProc() =
     # the declared payload as frames of its own. The whole 64 bits is the
     # length, and it is past the cap.
     let before = messageEvents.load(moRelaxed)
-    let socket = openWebSocket()
+    let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrameDeclaring(0x1,
         0x0000_0001_0000_0005'u64, "hello"))
       doAssert socket.decodedLength() == "", "a 64-bit length was read as 5"
       doAssert socket.closedWithin(3000),
         "connection stayed open after a 64-bit length"
-      sleep(50)
       doAssert messageEvents.load(moRelaxed) == before,
         "a message declaring 2^32+5 reached the handler"
       echo "  length 2^32+5: connection closed, no handler event"

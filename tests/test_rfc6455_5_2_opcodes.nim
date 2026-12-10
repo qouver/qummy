@@ -3,7 +3,7 @@
 ## Ping/Pong control frames larger than 125 bytes are dropped with ErrorLevel.
 
 import qummy, ./raw_ws
-import std/atomics, std/monotimes, std/nativesockets, std/os
+import std/[atomics, nativesockets]
 
 const port = Port(8309)
 
@@ -43,15 +43,6 @@ let server = newServer(handler, websocketHandler, logHandler = logHandler)
 
 var requesterThread: Thread[void]
 
-proc closedWithin(socket: SocketHandle, ms: int): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  var buffer = newString(64)
-  while getMonoTime().ticks < deadline:
-    var readable = @[socket]
-    if selectRead(readable, 50) > 0:
-      if socket.recv(buffer[0].addr, buffer.len.cint, 0) <= 0:
-        return true
-
 proc requesterProc() =
   server.waitUntilReady()
 
@@ -64,7 +55,6 @@ proc requesterProc() =
       socket.sendAll(clientFrame(opcode, "abc", fin = false))
       doAssert socket.closedWithin(2000),
         "reserved opcode 0x" & toHex(opcode) & " (fin=false) stayed open"
-      sleep(20)
       doAssert messageEvents.load(moRelaxed) == before
       echo "  reserved opcode 0x", toHex(opcode), " (fin=false): closed immediately"
     finally:
@@ -79,7 +69,6 @@ proc requesterProc() =
       socket.sendAll(clientFrame(opcode, "", fin = true))
       doAssert socket.closedWithin(2000),
         "reserved control opcode 0x" & toHex(opcode) & " stayed open"
-      sleep(20)
       doAssert messageEvents.load(moRelaxed) == before
       echo "  reserved control opcode 0x", toHex(opcode), ": closed immediately"
     finally:
