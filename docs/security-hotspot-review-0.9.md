@@ -1,5 +1,7 @@
 # Security Hotspot Review: `0.9.x`
 
+> Historical: frozen 0.9.x sign-off, not maintained; see SECURITY.md for current scope.
+
 Security review across five untrusted-input categories. A "hotspot" here is a
 place where the code handles something the caller does not control; the
 question for each one is not "is it safe" in the abstract but "what does this

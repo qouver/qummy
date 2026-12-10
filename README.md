@@ -106,7 +106,7 @@ server.
   supports `router.use` and `router.group` middleware chains,
   `router.mount`, optional `router.autoHead`, RFC 9110 `Allow` on `405`, and
   dynamic segments without per-request allocations.
-- Bounds and observability: `serverConfig(...)` sets connection, queue,
+- Bounds and observability: `ServerConfig` (start from `defaultServerConfig()`) sets connection, queue,
   timeout and shutdown limits with fail-closed validation; `server.metrics()`
   returns a lock-free `ServerMetrics` snapshot, rendered in Prometheus text
   format 0.0.4 by `qummy/metrics`.
@@ -140,7 +140,7 @@ Qummy has two canonical configurations:
   (database calls, `sleep`, blocking I/O) without stalling other connections.
   This is the shipped default and the safe choice. Reactors scale with cores
   by default (`ioThreads`).
-- Inline: `newInlineServer(handler)` (or `serverConfig(inlineHandler = true)`)
+- Inline: `newInlineServer(handler)` (or `inlineHandler = true` in the config)
   runs handlers on the reactor threads and removes the dispatch handoff, the
   highest-throughput setup for non-blocking handlers. Any blocking call inside
   an inline handler stalls every connection on that reactor until it returns;
@@ -158,7 +158,7 @@ kqueue on macOS and the BSDs, `select` on Windows (no IOCP).
 | Linux musl (Alpine, amd64) | epoll | `ci.yml` `musl`: overlapping-recv, HTTP, router, helpers, middlewares, cookies suites | production target; WebSocket and static-file paths untested on musl | supported |
 | macOS | kqueue | `macos.yml` (non-required): style, quality gate, `test_sendfile`, `test_unix_socket` | only the sendfile and AF_UNIX suites run on kqueue; the HTTP and WebSocket suites are Linux-only | best-effort |
 | Windows | `select` | `windows.yml` (non-required): typecheck plus ten portable suites | closing a connection with unread data sends RST, which can discard a queued response | best-effort |
-| FreeBSD, OpenBSD, NetBSD | kqueue | `bsd-check.yml`: compile gate, no runtime runner yet | static-file containment never executed on a BSD | compile-gated |
+| FreeBSD, OpenBSD, NetBSD | kqueue | `bsd-check.yml`: FreeBSD compile gate (OpenBSD/NetBSD unchecked), no runtime runner yet | static-file containment never executed on a BSD | compile-gated |
 | Linux arm64 | epoll | benchmarks only | no CI job | not gated |
 | 32-bit and big-endian | n/a | none | the pinned musl image digest covers `linux/armv7`; the job runs amd64 only | out of scope |
 
@@ -170,7 +170,10 @@ kqueue on macOS and the BSDs, `select` on Windows (no IOCP).
 | --- | --- |
 | [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, workloads, caveats |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | sizing a deployment: fds, memory, threads, signals |
-| [docs/security-hotspot-review-0.9.md](docs/security-hotspot-review-0.9.md) | 0.9.x security hotspot sign-off |
+| [docs/CONCURRENCY.md](docs/CONCURRENCY.md) | threading model and lock order |
+| [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | dependency policy |
+| [docs/RELEASING.md](docs/RELEASING.md) | release procedure |
+| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | requirements and their evidence |
 | [MIGRATING.md](MIGRATING.md) | moving a project from Mummy to Qummy |
 | [CHANGELOG.md](CHANGELOG.md) | release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, sending a change |
@@ -178,6 +181,7 @@ kqueue on macOS and the BSDs, `select` on Windows (no IOCP).
 | [docs/UPSTREAM.md](docs/UPSTREAM.md) | per-item decisions on the upstream Mummy backlog |
 | [SECURITY.md](SECURITY.md) | reporting a vulnerability, privately |
 | [NOTICE](NOTICE) | fork point, attribution, license |
+| [docs/security-hotspot-review-0.9.md](docs/security-hotspot-review-0.9.md) | historical: 0.9.x security hotspot sign-off |
 
 API reference: <https://qouver.github.io/qummy/>, generated from `src/` with
 `nim doc` and rebuilt with each release.

@@ -2,7 +2,7 @@
 
 How to size, supervise, and observe a Qummy deployment. Everything here
 reflects the shipped defaults (`defaultServerConfig()`); override any of it
-through `serverConfig(...)`.
+by starting from `defaultServerConfig()` and setting fields.
 
 ## Sizing a deployment
 
@@ -10,14 +10,16 @@ through `serverConfig(...)`.
 costs ~3 fds at startup (listener, shutdown pair). `workerThreads` defaults
 to `10 x cores`, sized for handlers that block: throughput is capped at
 `workers / handler-latency`. If no handler blocks, ~32 workers is enough
-(measured: +6% throughput, -6 MB RSS vs the default at 32 cores). Worker
+(measured: +6% throughput, -6 MB RSS at 32 workers vs the default of 80
+workers on an 8-core host; see docs/benchmarks.md). Worker
 stacks dominate idle RSS: budget roughly `workerThreads x ~160 KB` plus
 in-flight body buffers. Lanes = `min(ioThreads, workerThreads)`.
 
 **File descriptors.** `ulimit -n >= maxConnections + 3 x ioThreads + 10`.
 Startup fails fast with "Too many open files" below that; sustained
 exhaustion at runtime shows up as rising `qummy_accept_failures_total`
-plus rate-limited error lines.
+plus rate-limited error lines. After an accept failure the reactor
+backs off 100 ms rather than spinning on the readable listener.
 
 **Memory.** Worst case is approximately:
 
@@ -36,7 +38,7 @@ lower `maxBodyLen`, or put a reverse proxy in front of upload routes.
 - Default (dispatched): handlers run on the worker pool and may block
   (database calls, `sleep`, blocking I/O) without stalling other
   connections. The shipped default and the safe choice.
-- Inline: `serverConfig(inlineHandler = true)` runs handlers on the reactor
+- Inline: `newInlineServer(handler)` (or `inlineHandler = true` in the config) runs handlers on the reactor
   threads, removing the dispatch handoff: the highest-throughput setup for
   strictly non-blocking handlers. Any blocking call inside an inline
   handler stalls every connection on that reactor until it returns; if a
@@ -61,9 +63,9 @@ must configure for:
   `qummy_per_peer_connections_rejected_total`. Set the proxy's CIDRs:
 
   ```nim
-  let server = newServer(handler, serverConfig(
-    trustedProxies = @["10.0.0.0/8", "fd00::/8"] # the proxy's addresses
-  ))
+  var cfg = defaultServerConfig()
+  cfg.trustedProxies = @["10.0.0.0/8", "fd00::/8"] # the proxy's addresses
+  let server = newServer(handler, config = cfg)
   ```
 
 - **Scheme-dependent behavior.** Qummy never sees TLS, so it cannot infer
@@ -97,7 +99,7 @@ On POSIX, `serve` and `serveUnix` install SIGTERM and SIGHUP handlers: either si
 the full `close()` drain: in-flight handlers finish, readiness flips to
 503 the moment the drain begins, connections still open after
 `shutdownDrainTimeout` are closed, and workers stuck past a further 1 s
-grace are logged by name and abandoned rather than hanging the process.
+grace are logged (count only) and left allocated to avoid use-after-free rather than hanging the process.
 The previously installed handlers are restored when `serve` returns.
 
 There is no config reload: restart is the reload story. SIGHUP therefore
@@ -162,12 +164,5 @@ shaped to become an issue:
    current task into a per-worker atomic; the 500 ms sweep logs one
    rate-limited error past a threshold (e.g. 60 s). Today a deadlocked
    handler is indistinguishable from honest overload until shutdown.
-8. EMFILE accept backoff: sustained fd exhaustion re-enters a readable
-   listener immediately, spinning every reactor at 100% CPU; back off
-   ~10-100 ms after consecutive accept failures.
-9. Startup fd-exhaustion error context: the bare `Too many open files`
+8. Startup fd-exhaustion error context: the bare `Too many open files`
    should name the address/port, `ioThreads`, and the fd formula above.
-10. Closed in 0.13.0: inline-mode HTTP streams now enforce `maxQueuedBytes`
-    through `src/qummy/stream_registry.nim` (`test_inline_stream_backpressure.nim`),
-    and retained `Request` copies past handler return are rejected by a
-    per-request generation stamp (`test_request_lifetime.nim`).
