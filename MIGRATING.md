@@ -315,6 +315,52 @@ remains as the atomic length mirror).
   - `qummy` re-exports `webby/httpheaders` and `webby/queryparams`;
     `qummy/middlewares` re-exports `qummy/ratelimit`.
 
+## Upgrading from 0.13.x to 0.14.0
+
+### Deprecated stream procs removed
+
+The `ResponseStream` procs deprecated in 0.13.0 are gone. Use the
+`qummy/stream_registry` procs instead. The replacement takes the same reactor
+and stream arguments; check its signature, because the argument lists differ.
+
+| Removed | Use |
+| --- | --- |
+| `clearActiveStream` | `stream_registry.unregisterStream` |
+| `streamRegistered` | `stream_registry.isStreamRegistered` |
+| `isStreamAlive` | `stream_registry.isStreamOpen` |
+| `enqueueStreamBuffer` | `stream_registry.dispatchStream` |
+
+The reactor hook fields and the `ClearStreamProc`, `EnqueueStreamProc` and
+`StreamRegisteredProc` types that served them are internal and removed too.
+
+### `httpDateOf` renamed to `formatHttpDate`
+
+`httpDateOf(epochSeconds)` is removed. `formatHttpDate(sec)` takes the same
+`int64` Unix seconds and returns the same IMF-fixdate string.
+
+### Nine internal helpers are no longer exported
+
+`waitCloseSignaling`, `stopStartedReactors`, `acceptClientWindows`,
+`printCloseReasons`, `afterRecv`, `headIsSent`, `sendCloseFrame`,
+`updateHandle2` and `noteClose` were exported by accident. Code outside the
+library should call `close()` and `serve` instead. `unquoteEtag` is no longer
+exported either.
+
+### Other internal changes that show in the API gate
+
+- `headerContainsToken` takes `HttpHeaders` by value instead of `var`. Existing
+  call sites still compile.
+- `rejectHttp` returns nothing, and the `afterRecvHttp(Reactor, ...)` overload
+  and `rejectForCapacity` are removed.
+- `DataEntry.closeFrameSent` is removed; `closeFrameSentAt > 0` says the same.
+- `httpDayNames` and `httpMonthNames` are new exports of `qummy/http_parse`.
+
+### `lfJson` is deprecated
+
+`lfJson` still works in 0.14.0 and is marked `{.deprecated.}`. For plain log
+lines use `lfText`. For access logs use `accessLogMiddleware(format = alfJson)`.
+Pairing `lfJson` with `alfJson` double-encodes the message.
+
 ## One release at a time
 
 Nothing in the public API broke between 0.4.8 and 0.7.x beyond the 0.5.0 rename

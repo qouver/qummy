@@ -145,5 +145,38 @@
       "src/qummy/server_types.nim: removed WebSocket.reactorIdx",
       "src/qummy/server_types.nim: removed WebSocket.server"
     ]
+  },
+  "0.13.0": {
+    "note": "0.14.0 sanctioned breaking changes, documented in MIGRATING.md (0.13.x to 0.14.0): the deprecated stream shims and their reactor hooks are removed; the 3-arg afterRecvHttp overload and rejectForCapacity are removed; rejectHttp returns nothing; headerContainsToken takes headers by value; httpDateOf and unquoteEtag are removed; nine internal helpers are unexported; DataEntry.closeFrameSent is removed. The lfJson entry is a gate false positive: the enum member is kept and only the deprecated pragma was added, which the gate parser does not read.",
+    "allow": [
+      "src/qummy/fileloggers.nim: removed LogFormat.lfJson",
+      "src/qummy/http_conn.nim: signature changed afterRecvHttp\n    OLD proc afterrecvhttp*( reactor: Reactor, clientsocket: Sockethandle, dataentry: Dataentry ): bool {.raises: [], gcsafe.}",
+      "src/qummy/http_parse.nim: signature changed headerContainsToken\n    OLD proc headercontainstoken*( headers: var Httpheaders, key, token: string ): bool {.raises: [], gcsafe.}",
+      "src/qummy/lifecycle.nim: removed routine stopStartedReactors",
+      "src/qummy/lifecycle.nim: removed routine waitCloseSignaling",
+      "src/qummy/listener.nim: removed routine acceptClientWindows",
+      "src/qummy/reactor.nim: removed routine afterRecv",
+      "src/qummy/reactor.nim: removed routine headIsSent",
+      "src/qummy/reactor.nim: removed routine printCloseReasons",
+      "src/qummy/response_io.nim: signature changed rejectHttp\n    OLD proc rejecthttp*( reactor: Reactor, clientsocket: Sockethandle, dataentry: Dataentry, statuscode: int ): bool {.raises: [], gcsafe.}",
+      "src/qummy/server_types.nim: removed routine clearActiveStream (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
+      "src/qummy/server_types.nim: removed routine enqueueStreamBuffer (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
+      "src/qummy/server_types.nim: removed routine isStreamAlive (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
+      "src/qummy/server_types.nim: removed routine noteClose",
+      "src/qummy/server_types.nim: removed routine streamRegistered (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
+      "src/qummy/server_types.nim: removed routine updateHandle2",
+      "src/qummy/server_types.nim: removed type ClearStreamProc",
+      "src/qummy/server_types.nim: removed type EnqueueStreamProc",
+      "src/qummy/server_types.nim: removed type StreamRegisteredProc",
+      "src/qummy/server_types.nim: removed DataEntry.closeFrameSent",
+      "src/qummy/server_types.nim: removed ReactorObj.clearStreamHook",
+      "src/qummy/server_types.nim: removed ReactorObj.enqueueStreamHook",
+      "src/qummy/server_types.nim: removed ReactorObj.streamRegisteredHook",
+      "src/qummy/static_encoding.nim: removed routine httpDateOf",
+      "src/qummy/static_encoding.nim: removed routine unquoteEtag",
+      "src/qummy/stream_registry.nim: removed routine clearStreamLegacy",
+      "src/qummy/workers.nim: removed routine rejectForCapacity",
+      "src/qummy/ws_conn.nim: removed routine sendCloseFrame"
+    ]
   }
 }
