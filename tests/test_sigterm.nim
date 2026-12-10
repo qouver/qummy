@@ -1,11 +1,5 @@
-## `serve` installs SIGTERM/SIGHUP handlers on POSIX, so a
-## supervisor's `kill` runs the full `close()` drain instead of terminating
-## the process. Each round sends one signal to its own process while a slow
-## request is in flight and asserts the response still completes, `serve`
-## returns cleanly, and the whole shutdown stays inside
-## `shutdownDrainTimeout` plus margin. Two more rounds cover the process-wide
-## reach of one SIGTERM (two concurrent servers both close) and `serveUnix`,
-## which installs the same watch and removes its owned socket file.
+## `serve` installs SIGTERM/SIGHUP handlers so a signal runs the full `close()` drain: an in-flight
+## response completes, `serve` returns cleanly, and shutdown stays within `shutdownDrainTimeout` plus margin.
 
 import qummy
 

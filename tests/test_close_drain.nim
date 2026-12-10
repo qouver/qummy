@@ -1,11 +1,5 @@
-## `close()` must deliver the response already in flight and then stop, and a
-## peer that stopped reading cannot hold the shutdown past the drain deadline.
-##
-## (a) A `/slow` request is in flight when `close()` is called at +300 ms: the
-## client still reads `200` with body `slow`, serve returns within 11 s, and a
-## fresh connect during the drain is refused.
-## (b) A peer that never reads a 4 MB response is cut off by the deadline, so
-## serve returns inside ~2 s and the peer did not get the body.
+## `close()` delivers the response already in flight and then stops, and a peer that stopped reading
+## cannot hold shutdown past the drain deadline.
 
 import qummy, ./raw_tcp
 import std/atomics, std/monotimes, std/nativesockets, std/os, std/strutils

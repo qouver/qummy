@@ -1,14 +1,5 @@
-## The set of WebSockets whose events wait for a worker task is bounded by
-## `maxAwaitingDispatch`.
-##
-## `postWebSocketUpdate` keeps a connection's queue entry when the task queue is
-## full so a worker can still deliver the terminal Error/Close, and the select
-## loop scans that set every pass, so it must not grow with connection churn.
-##
-## Setup: `maxAwaitingDispatch = 4`, eight live WebSockets, the one worker held
-## inside a slow request and the task queue full. Closing all eight posts each
-## teardown with no worker slot free: four connections are retained and four are
-## dropped, so at most four `onClose` events fire once the worker frees.
+## The set of WebSockets awaiting a worker task is bounded by `maxAwaitingDispatch`: with the queue full
+## and eight connections closed, at most four `onClose` events fire.
 
 import qummy, ./raw_ws
 import std/atomics, std/nativesockets, std/os

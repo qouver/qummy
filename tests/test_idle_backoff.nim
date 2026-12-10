@@ -1,8 +1,5 @@
-## The idle steal-poll backoff (workers.nim) must be invisible to clients. After several seconds of quiet the worker poll has backed off to
-## its 250ms ceiling; the first request afterwards must still be answered
-## promptly (the owner lane's condvar is signalled directly, and any enqueue
-## bumps the epoch, which resets the poll), and a following burst must see
-## normal latency.
+## The idle steal-poll backoff is invisible to clients: the first request after a quiet period
+## is answered promptly and a following burst sees normal latency.
 
 import qummy
 import ./raw_tcp

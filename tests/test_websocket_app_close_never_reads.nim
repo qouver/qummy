@@ -1,16 +1,5 @@
-## An application `close()` on a peer that stopped reading is timed out.
-##
-## `close()` waits for the queue to drain, and a peer that never reads keeps the
-## Close frame queued behind its own unread bytes, so the deadline must not
-## depend on the frame having been written. Otherwise the connection slot is
-## pinned for the life of the process.
-##
-## The Close frame here is an application one (code 0, not counted by
-## `slowConsumersClosed`), queued behind 2 MB the peer will not take. The test
-## asserts one `onClose` inside the deadline, `onError` 1 because the frame was
-## still queued at teardown, and that a fresh connection is served afterwards
-## with `maxConnections = 1`. With all three inactivity timeouts at 0 the sweep
-## only runs because the close dance counts as pending.
+## An application `close()` on a peer that stopped reading is timed out: one `onClose` inside the
+## deadline, and the connection slot is freed for a fresh connection.
 
 import qummy, ./raw_ws
 import std/atomics, std/nativesockets, std/os

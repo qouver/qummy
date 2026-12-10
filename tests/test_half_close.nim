@@ -1,9 +1,5 @@
-## A complete request followed by shutdown(SHUT_WR) is the end of the peer's
-## requests, not an abort: the half-closed peer must read 200 and the server
-## must then close the connection, 20 times out of 20.
-##
-## A connection that half-closes with an incomplete request has nothing to wait
-## for and must close promptly instead of waiting for the idle deadline.
+## A complete request followed by shutdown(SHUT_WR) still gets its 200 and then a close;
+## a half-close with an incomplete request closes promptly instead of waiting for the idle deadline.
 
 import qummy, ./raw_tcp
 import std/nativesockets

@@ -1,12 +1,5 @@
-## Under fd exhaustion (EMFILE) the accept path must back off instead of
-## spinning a core per reactor, count each failure, and recover as soon as
-## descriptors free up. RLIMIT_NOFILE is dropped to two descriptors above the
-## open ones, so two connections are accepted and later ones fail. POSIX only.
-##
-## The listener is an AF_UNIX socket, so a private path keeps stray
-## connections from other processes out of the two-descriptor window.
-## Linux keeps a connection queued across a failed accept and macOS drops it;
-## the assertions stick to what both kernels guarantee.
+## Under fd exhaustion (EMFILE) the accept path backs off instead of spinning, counts each failure,
+## and recovers once descriptors free up. POSIX only.
 
 import qummy, std/os
 

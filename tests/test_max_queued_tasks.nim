@@ -1,8 +1,4 @@
-## A request past `maxQueuedTasks` is answered 503 instead of being queued.
-##
-## The queue has to actually fill, so the pool is one worker and the handler is
-## slow on purpose: with `maxQueuedTasks = 2` the first request runs, two wait,
-## and the rest see 503 while being counted.
+## A request past `maxQueuedTasks` is answered 503 instead of being queued, and the rejection is counted.
 
 import qummy, ./raw_tcp, std/atomics, std/nativesockets, std/os, std/strutils
 

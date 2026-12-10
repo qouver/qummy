@@ -1,10 +1,5 @@
-## QW-2: Kubernetes-style probes. Liveness answers 200 for any serving
-## process; readiness answers 200 only while the server is up, not draining,
-## and every registered check passes. The drain flip is what lets a load
-## balancer stop routing before the listener closes, so it is pinned here over
-## the wire (flag stored, probe answers 503); test_close_drain pins it through
-## `close()` itself (`isDraining()` is true the moment the call begins the
-## shutdown).
+## QW-2: liveness answers 200 for any serving process; readiness answers 200 only while up,
+## not draining, and every registered check passes (drain flips to 503 over the wire).
 
 import qummy, qummy/server_types, ./raw_tcp
 import std/[atomics, nativesockets, strutils]

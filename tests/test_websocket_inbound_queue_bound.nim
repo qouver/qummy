@@ -1,13 +1,5 @@
-## The incoming WebSocket event queue is bounded per connection, and its bytes
-## go back to 0 when the connection does.
-##
-## Events a peer sends while no worker can take them are queued, counted against
-## `maxQueuedEventBytes`. Fifty WebSockets upgrade while the one worker is free,
-## then the worker is held inside a slow request and the task queue filled.
-## Forty push past the bound and are closed with 1013 with their queued events
-## dropped. Ten send one small frame each and stay below the bound, so their
-## bytes are retained until the select loop notices the connection is gone and
-## releases them.
+## The inbound WebSocket event queue is bounded per connection by `maxQueuedEventBytes`: overflowing
+## peers are closed with 1013, and queued bytes return to 0 when the connections go.
 
 import qummy, ./raw_ws
 import std/atomics, std/monotimes, std/nativesockets, std/os

@@ -1,9 +1,5 @@
-## PERF-1..6: kernel-assisted `sendfile` and `staticDirHandler`.
-##
-## The cases that matter are the ones a naive implementation gets wrong: macOS
-## returning EAGAIN after accepting bytes, a file truncated under a promised
-## `Content-Length`, a reader that trickles, and a symlink that points outside
-## the root after the name was checked.
+## PERF-1..6: kernel-assisted `sendfile` and `staticDirHandler`, including macOS EAGAIN after accepted
+## bytes, truncation under a promised `Content-Length`, trickling readers, and symlinks escaping the root.
 
 import qummy, qummy/static_files, ./raw_tcp
 import std/[nativesockets, os, sequtils, strutils]

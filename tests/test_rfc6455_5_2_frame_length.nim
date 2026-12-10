@@ -1,12 +1,5 @@
-## RFC 6455 5.2: the payload length is a 7-bit field, 7+16 bits when it is 126,
-## and 7+64 bits when it is 127. Bit 63 of the 64-bit field MUST be 0, and the
-## length must not exceed what the server accepts. A parser that reads only the
-## low 32 bits consumes the wrong number of bytes and serves the rest of the
-## declared payload as frames of its own: CVE-2026-27889 (NATS),
-## CVE-2026-43678 (swift-nio).
-##
-## The 7-bit, 16-bit, 64-bit and over-the-cap cases are guards; the two bad
-## lengths are rejected before any buffer growth.
+## RFC 6455 5.2: 7-bit, 7+16 and 7+64 bit payload lengths parse correctly; a set bit 63
+## or a length over the cap is rejected before any buffer growth.
 
 import qummy, ./raw_ws
 import std/atomics, std/nativesockets

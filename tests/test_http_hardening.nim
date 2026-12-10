@@ -1,8 +1,5 @@
-## Regression tests for P1-06, P1-07, P1-08, P1-16 (101), P2-01 (304/204/1xx):
-## - Chunk extension bare LF/CR/CTL rejection & trailer field-line validation
-## - HTTP/1.0 duplicate/invalid Host & Transfer-Encoding rejection
-## - 101 Switching Protocols exempt from `Connection: Upgrade, close` clobber
-## - 304/204/1xx omit auto Content-Length and suppress message body
+## P1-06, P1-07, P1-08, P1-16, P2-01: chunk extension and trailer validation, HTTP/1.0 Host and
+## Transfer-Encoding rejection, 101 exempt from Connection: close, and 304/204/1xx carry no body.
 
 import qummy, ./raw_ws
 import std/[nativesockets, strutils]

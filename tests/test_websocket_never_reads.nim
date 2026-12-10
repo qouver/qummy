@@ -1,19 +1,5 @@
-## A WebSocket peer that never reads a byte is still closed, and its
-## `maxConnections` slot comes back.
-##
-## The server queues frames until `maxQueuedBytes` is passed, which marks the
-## connection for a protective close and queues a Close frame behind the bytes
-## the peer is not reading. That frame is never written, so the 10 s deadline
-## must run from when the frame was queued, not from when it was sent.
-##
-## The send queue is 8 MB on purpose: a loopback socket absorbs a few hundred
-## KB, so the Close frame cannot leave however the kernel sizes its buffers.
-##
-## `onClose` is the observable, since the peer cannot see EOF through megabytes
-## it never read. `onError` is 1 because the Close frame was still queued at
-## teardown. `maxConnections` is 1, so the plain request at the end is only
-## served if the slot came back. All three inactivity timeouts are 0: the sweep
-## must still run, which it only does while the close dance counts as pending.
+## A WebSocket peer that never reads is still closed and its `maxConnections` slot returns: the 10 s
+## deadline runs from when the Close frame was queued, not when it was sent.
 
 import qummy, ./raw_ws
 import std/atomics, std/nativesockets, std/os

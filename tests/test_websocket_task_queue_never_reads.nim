@@ -1,17 +1,5 @@
-## The task-queue-full close gets a deadline, like the send-queue close.
-##
-## The protective close `postWebSocketUpdate` queues when `maxQueuedTasks` is
-## reached must be timed from when its Close frame was queued, because the frame
-## can sit behind megabytes the peer never reads and never go out at all.
-##
-## Setup: one worker, `maxQueuedTasks = 1`, a slow request holding the worker,
-## and a WebSocket with a 1 KB receive buffer that reads exactly the handshake
-## and then stops. Its OpenEvent queues 3.2 MB of frames, below
-## `maxQueuedBytes`, so the send-queue protective close does not fire. Then its
-## own frame cannot get a worker task and the Close frame (1013, asserted on the
-## wire by `test_websocket_queue_full_close.nim`) is queued behind those 3.2 MB.
-## Only a deadline measured from when it was queued can close the connection;
-## the observable here is `onClose`.
+## The task-queue-full protective close is timed from when its Close frame was queued, so a peer that
+## never reads still gets `onClose`.
 
 import qummy, ./raw_ws
 import std/atomics, std/nativesockets, std/os

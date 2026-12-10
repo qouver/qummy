@@ -1,8 +1,5 @@
-## A log handler that raises must not swallow the line silently: the first
-## failure writes one line to stderr naming the exception, and later failures
-## of the same handler stay quiet so a caller's bug cannot flood stderr. The
-## request path is untouched: a handler raising a normal exception still logs
-## "Handler exception" and answers 500 when nothing was sent.
+## A raising log handler writes one stderr line on its first failure and stays quiet after;
+## a normal handler exception still logs "Handler exception" and answers 500.
 
 import qummy, ./raw_tcp
 import std/nativesockets, std/os, std/sequtils, std/strutils

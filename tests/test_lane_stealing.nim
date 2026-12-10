@@ -1,16 +1,5 @@
-## TS-04: lane stealing, pinned deterministically.
-##
-## `ioThreads = 2` with `workerThreads = 2` gives two one-worker lanes. One
-## keep-alive connection parks its lane's only worker in a blocking handler.
-## Probe requests then arrive on fresh connections; a probe whose
-## `request.reactorIdx` equals the parked request's reactor was queued into
-## the busy lane, and the only worker that can answer it is the OTHER lane's
-## idle worker, through the 25ms steal poll. That probe must arrive while the
-## first handler is still parked (stealing removed: it waits behind the parked
-## handler and the read times out), on a different worker thread, and within a
-## bound far above the poll interval. Which reactor a fresh connection lands
-## on is the kernel's choice, so probes repeat until one hits the busy lane;
-## exhausting the attempts is an explicit failure, not a pass.
+## TS-04: with two one-worker lanes, a probe queued behind a parked worker is answered by the
+## other lane's idle worker while the first handler is still parked.
 
 import qummy, qummy/server_types, ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, times]

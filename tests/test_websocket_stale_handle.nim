@@ -1,16 +1,5 @@
-## A `WebSocket` handle the application kept past its connection is inert.
-##
-## `WebSocket` is a copyable value of `(server, clientSocket, clientId)`, and a
-## handler may hold one after the connection it names is gone. Per-connection
-## queue state is keyed by connection identity, not by descriptor: take a
-## handle, let its connection die, wait for the server to reuse the descriptor
-## for a new connection, then send on the stale handle. The live connection must
-## still receive its own messages, must not be counted as a slow consumer, and
-## must never receive the stale bytes.
-##
-## The test needs the descriptor actually reused; on this platform the lowest
-## free descriptor is what `accept` returns, so it holds on the first attempt.
-## It fails loudly instead of passing vacuously if it does not.
+## A `WebSocket` handle kept past its connection is inert: after the descriptor is reused, sends on
+## the stale handle never reach the live connection and are not counted as a slow consumer.
 
 import qummy {.all.}, ./raw_ws
 import std/atomics, std/nativesockets

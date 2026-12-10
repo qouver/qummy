@@ -1,15 +1,5 @@
-## RFC 9112 5.1: a field line is `field-name ":" OWS field-value OWS`, the name
-## is a token and there is no whitespace between the name and the colon. A
-## parser that trims the name disagrees with a front-end that rejects the line,
-## and the two disagree about where the next field, and the body, begins. Same
-## class as CVE-2021-22960 and CVE-2023-4527.
-##
-## RFC 9112 5.2: obs-fold is obsolete and a server must reject it with 400 or
-## replace it with SP. Making it a field of its own is neither, and it is the
-## third shape a front-end can count differently.
-##
-## The handler echoes the fields the deviations would create, so a case can say
-## which field the parser made instead of only which status came back.
+## RFC 9112 5.1 / 5.2: whitespace before the colon and obs-fold are rejected, so the parser never
+## creates a field the front-end would count differently.
 
 import qummy, ./raw_tcp
 import std/atomics

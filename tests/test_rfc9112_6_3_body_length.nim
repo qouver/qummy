@@ -1,10 +1,5 @@
-## RFC 9112 6.3: the message body length is decided by the framing the message
-## declares, and a framing we cannot decode must be refused rather than read as
-## identity framing. That is the request-splitting class of CVE-2019-20372
-## (nginx error_page), CVE-2021-22960 (Node.js llhttp), CVE-2023-4527 (Envoy)
-## and CVE-2025-22871 (Go net/http). Every case sends the second request that
-## would be served if the bytes behind the body were read as a request of their
-## own, and asserts exactly one answer and a closed connection.
+## RFC 9112 6.3: an undecodable framing is refused rather than read as identity framing;
+## each case yields exactly one answer and a closed connection.
 
 import qummy, ./raw_tcp
 import std/nativesockets

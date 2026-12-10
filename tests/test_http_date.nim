@@ -1,8 +1,5 @@
-## Tests for the shared IMF-fixdate formatter: `http_parse.formatHttpDate`
-## is the single core behind both `http_parse.httpDate` (Date response
-## header, per-second cached) and static files' Last-Modified. Golden RFC
-## 9110 vectors, cache equality for the same instant, the always-4-digit
-## zero-padded year, and the parser round trip.
+## `formatHttpDate` is the single IMF-fixdate core: golden RFC 9110 vectors, cache equality for
+## the same instant, a zero-padded 4-digit year, and the parser round trip.
 
 import qummy/http_parse, qummy/static_encoding
 import std/times

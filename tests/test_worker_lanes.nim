@@ -1,16 +1,5 @@
-## Per-reactor worker lanes: three pins.
-##
-## 1. Requests distribute across lanes: with `ioThreads = 2` and
-##    `workerThreads = 2` each reactor owns a one-worker lane, so sequential
-##    connections spread over both reactors must run on more than one worker
-##    thread.
-## 2. The global `maxQueuedTasks` bound still sheds with lanes: the bound is
-##    one shared counter across all lane queues, so a burst past it answers
-##    503 and every rejection is counted.
-## 3. A request queued but never started must NOT run once shutdown
-##    is signalled. `close()` with an expired drain deadline leaves the task
-##    in the lane; `destroy()` then signals the lanes, and the worker that
-##    finishes its in-flight handler must exit without dispatching it.
+## Per-reactor worker lanes: requests spread across lanes, the global `maxQueuedTasks` bound still sheds
+## with 503, and a queued-but-unstarted request does not run once shutdown is signalled.
 
 import qummy, qummy/server_types, ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, times]

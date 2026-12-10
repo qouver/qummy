@@ -1,10 +1,5 @@
-## RFC 9112 7.1 and 7.1.1: chunk-size is 1*HEXDIG with leading zeros allowed, a
-## chunk-ext follows the size after ';', and the trailer-section after the
-## last-chunk belongs to the request. Reading any of them as the next request
-## is the desync half of CVE-2019-20372 and CVE-2025-22871.
-##
-## The last two cases are guards: an invalid chunk-size line is refused, and a
-## truncated chunk never becomes a request. Both close with no response.
+## RFC 9112 7.1 / 7.1.1: chunk-size, chunk-ext and trailer-section are parsed as part of the request,
+## and an invalid chunk-size line or truncated chunk is refused with no response.
 
 import qummy, ./raw_tcp
 import std/[nativesockets, os, strutils]

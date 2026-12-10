@@ -1,8 +1,5 @@
-## DX-2 / DX-4: `request.responseHeaders` merging and the opt-in middleware
-## suite. The merge rules matter more than the middlewares themselves: a wrong
-## `Set-Cookie` merge silently drops a session cookie, so both are pinned
-## end-to-end over a real socket here. Every request closes its connection so a
-## failing case reports the bytes it got instead of waiting out a read timeout.
+## DX-2 / DX-4: `request.responseHeaders` merging and the opt-in middleware suite, pinned
+## end-to-end over a real socket; a wrong `Set-Cookie` merge would silently drop a session cookie.
 
 import qummy, qummy/server_types, qummy/routers, qummy/middlewares, ./raw_tcp
 import std/[atomics, json, locks, monotimes, os, sets, strutils, unicode]

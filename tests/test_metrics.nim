@@ -1,10 +1,5 @@
-## OPS-1: the Prometheus text exposition and the JSON log format.
-##
-## The metrics assertions pin the wire format an operator's scraper depends on:
-## `# HELP` then `# TYPE` then one sample line, LF only, and a `_total` suffix
-## on every counter. The log assertions pin RFC 8259: one object per line, every
-## control byte escaped, and invalid UTF-8 replaced rather than written through
-## (one bad byte from a client must not turn every later line into invalid JSON).
+## OPS-1: the Prometheus text exposition (HELP, TYPE, sample, LF only, `_total` counters)
+## and the JSON log format (one object per line, control bytes escaped, invalid UTF-8 replaced).
 
 import qummy, qummy/metrics, qummy/fileloggers, ./raw_tcp
 import std/[json, os, sequtils, strutils]

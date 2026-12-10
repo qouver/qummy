@@ -1,9 +1,5 @@
-## A chunked stream whose reader trickles must not pin unbounded memory, in
-## both dispatched (worker) and inline handler modes: chunk bytes count against
-## the connection's `maxQueuedBytes` (the bound WebSocket sends already had),
-## and past the cap `writeChunk` returns false, bumps
-## `slowConsumersClosedTotal`, and the connection closes once the queued bytes
-## flush. A reader that keeps up is unaffected.
+## A trickling reader cannot pin unbounded memory in a chunked stream (worker and inline modes):
+## past `maxQueuedBytes` `writeChunk` returns false, the slow consumer is counted, and the connection closes.
 
 import qummy, ./raw_tcp
 import std/[atomics, nativesockets, strutils]

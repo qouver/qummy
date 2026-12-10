@@ -1,11 +1,5 @@
-## A RouteGroup borrows its Router by pointer and is valid only
-## inside the `group` body callback. The compiler already rejects capturing
-## the callback's group by reference (verified below by the shape of this
-## test: a closure over `g` does not compile), and the group is detached
-## when `body` returns. What remains is the documented contract: a plain
-## copy taken out of `body` must not outlive the Router, and a detached or
-## default-constructed group fails with a defined error, never a dangling
-## dereference.
+## A RouteGroup is valid only inside the `group` body callback; a detached or default-constructed
+## group fails with a defined error, never a dangling dereference.
 
 import qummy, qummy/routers
 

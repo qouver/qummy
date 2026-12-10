@@ -1,9 +1,5 @@
-## AUD-PERF-09: stress-tests batched task dispatch, O(1) queue swap, coalesced
-## SelectEvent wakeups (HTTP responseQueued and WebSocket sendQueued), and
-## SIGPIPE-safe scatter-gather writes.
-##
-## All inactivity timeouts are disabled (`0.0`) so `selectInto` blocks with
-## `timeout = -1`: a lost wakeup hangs the client and fails the read timeout.
+## AUD-PERF-09: stress-tests batched task dispatch, coalesced wakeups and scatter-gather writes.
+## All inactivity timeouts are 0, so a lost wakeup hangs the client and fails the read timeout.
 
 import qummy, ./raw_ws, std/atomics, std/nativesockets, std/os, std/strutils
 

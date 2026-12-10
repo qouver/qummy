@@ -1,8 +1,5 @@
-## RFC 9112 5.5: a field value carries no control character; a bare CR or LF
-## inside one is a line break to whoever reads or writes it out next, which is
-## header injection (CWE-113) and the reason the parser rejects the line and the
-## encoder drops the field. The tab is the one control character a value may
-## carry as field content.
+## RFC 9112 5.5: a bare CR or LF in a field value is rejected by the parser and dropped by the
+## encoder (CWE-113); the tab is the one control character a value may carry.
 
 import qummy, qummy/internal, ./raw_tcp
 

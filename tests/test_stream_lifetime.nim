@@ -1,8 +1,5 @@
-## A ResponseStream is valid only until its handler returns; the server
-## terminates any stream still open at that point. A copy retained past the
-## return must be inert (writeChunk false, finish a no-op) in both the worker
-## (dispatched) and inline modes, and must not touch the stream the pooled
-## request slot serves next.
+## A ResponseStream copy retained past its handler is inert (`writeChunk` false, finish a no-op)
+## in worker and inline modes, and never touches the stream the pooled slot serves next.
 
 import qummy, ./raw_tcp
 import std/[atomics, nativesockets, os]

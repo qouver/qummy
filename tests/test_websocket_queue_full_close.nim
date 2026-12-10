@@ -1,11 +1,5 @@
-## A WebSocket closed because the worker task queue is full is delivered to the
-## application and its close dance is timed.
-##
-## The queue here is one worker and `maxQueuedTasks = 1`. One slow request keeps
-## the worker busy, a second one waits, and a text frame at that moment is the
-## update whose worker task cannot be posted. The client must receive close code
-## 1013, the application must get exactly one `onClose`, and the client must
-## reach EOF inside the 10 s close window without sending a close frame back.
+## A WebSocket closed because the worker task queue is full gets close code 1013, exactly one
+## `onClose`, and reaches EOF inside the 10 s close window.
 
 import qummy, ./raw_ws
 import std/atomics, std/nativesockets, std/os
