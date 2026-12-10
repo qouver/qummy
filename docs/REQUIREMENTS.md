@@ -1,15 +1,8 @@
 # Requirements registry
 
-One canonical row per requirement ID cited anywhere in the repository: test
-file headers, inline test citations, and `CHANGELOG.md`. IDs are cited in
-tests and release notes; the definitions live here, so an ID resolves inside
-the repository that uses it.
-
-Counts are definition-dependent and not maintained by hand: run
-`python3 tests/requirements_lint.py` for the current resolvable-ID count. This
-registry lists one row per requirement actually cited, in every family
-(`SEC`, `PERF`, `DX`, `QW`, `QUM`, `ARCH`, `BK`, `OPS`, `STB`, `SLOW`, `FAST`,
-`QG`, `X`, `REL`).
+One row per requirement ID cited in the repository (test headers, inline test
+citations, `CHANGELOG.md`), so every ID resolves here. Run
+`python3 tests/requirements_lint.py` for the current resolvable-ID count.
 
 ## Rules
 
@@ -29,7 +22,7 @@ registry lists one row per requirement actually cited, in every family
   a test header cites an ID absent from this table (aliases resolve). It
   never requires an ID on a test, and existing headers are not renamed.
 
-## Plan families
+## Families
 
 ### SEC (security requirements)
 
@@ -106,12 +99,7 @@ reconstructed from the 0.10.0 changelog and the proving files.
 
 | ID | Aliases | Statement | Source | Proving test |
 | --- | --- | --- | --- | --- |
-| REL-0 | | Line coverage of the gated `src/qummy/` modules (the twelve 0.9.0/0.10.0 modules plus the 0.11.x `workers.nim` and `reactor.nim`) stays at or above each module's floor in `tests/coverage_gate.sh` (default `--min-pct 80`; the 0.11.x modules entered with measured lower floors recorded in the script, which only ratchet up). Coverage of `src/qummy.nim` and the remaining modules is not gated. | 0.10.0 plan, gate script header | `tests/coverage_gate.sh` |
-
-## Non-plan families
-
-Cited by tests and the changelog but outside the plan whitelist; recorded so
-every cited ID resolves.
+| REL-0 | | Line coverage of every module listed in `MODULES` in `tests/coverage_gate.sh` stays at or above its floor: `--min-pct` (default 80), or the lower measured per-module floor the script records for `workers.nim` and `reactor.nim`, which only ratchets up. Other modules, including `src/qummy.nim`, are not gated. | 0.10.0 plan, gate script header | `tests/coverage_gate.sh` |
 
 ### ARCH (architecture invariants)
 
