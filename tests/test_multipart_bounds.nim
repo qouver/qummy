@@ -148,10 +148,11 @@ proc requesterProc() =
     echo "  valid multipart: 200, one part"
 
   block:
-    # The malformed requests above are 4xx, never 5xx: the counter operators
-    # alert on must not move for a client's broken request.
+    # One 4xx per malformed request above (8 here), never a 5xx: the counters
+    # operators alert on must not move for a client's broken request.
     let metrics = server.metrics()
     doAssert metrics.responses5xxTotal == 0, $metrics.responses5xxTotal
+    doAssert metrics.responses4xxTotal == 8, $metrics.responses4xxTotal
     echo "  responses5xxTotal: 0, responses4xxTotal: ", metrics.responses4xxTotal
 
   echo "Done, shut down the server"
