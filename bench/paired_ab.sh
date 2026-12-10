@@ -195,6 +195,11 @@ run_side() {
 echo "paired_ab: $LABEL_A vs $LABEL_B, $PAIRS pairs, scenario=$SCENARIO c$CONNS ${DUR}s" >&2
 pair=1
 loadavg_start=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || echo unknown)
+# Numbers only count from a quiet machine: start loadavg must stay below 4.
+load1=$(printf '%s\n' "$loadavg_start" | tr -d '{}' | awk '{print $1}')
+if awk -v l="$load1" 'BEGIN { exit !(l + 0 >= 4) }'; then
+  echo "paired_ab: warning: start loadavg $load1 >= 4, do not record this run" >&2
+fi
 while [ "$pair" -le "$PAIRS" ]; do
   # Alternate the order per pair so slow drift does not favour one side.
   if [ $((pair % 2)) -eq 1 ]; then
@@ -258,6 +263,11 @@ else
   cpu=$(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
 fi
 loadavg=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || echo unknown)
+if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+  tree_state=dirty
+else
+  tree_state=clean
+fi
 
 {
   echo "# Paired A/B: $LABEL_A vs $LABEL_B"
@@ -269,6 +279,7 @@ loadavg=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || e
   echo "| --- | --- |"
   echo "| date | $(date -u '+%Y-%m-%dT%H:%M:%SZ') |"
   echo "| commit | $SHA |"
+  echo "| tree | $tree_state |"
   echo "| cpu | ${cpu:-unknown} |"
   echo "| loadavg at start | $loadavg_start |"
   echo "| loadavg at end | $loadavg |"
