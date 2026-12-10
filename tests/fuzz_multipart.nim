@@ -9,12 +9,15 @@ for i in 0 ..< valid.len:
   request.body = valid[0 .. i]
   try:
     discard request.decodeMultipart()
-  except:
-    discard
+  except QummyError:
+    discard # Rejecting malformed multipart is the contract.
 
 for i in 0 ..< valid.len:
   request.body = valid[i .. ^1]
   try:
     discard request.decodeMultipart()
-  except:
-    discard
+  except QummyError:
+    discard # Rejecting malformed multipart is the contract.
+
+`=destroy`(request[])
+deallocShared(request)
