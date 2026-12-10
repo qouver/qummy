@@ -63,12 +63,6 @@ iterator items*(locals: RequestLocals): (string, string) {.raises: [], gcsafe.} 
   for pair in locals.entries:
     yield pair
 
-converter toBase*(pathParams: var PathParams): var seq[(string, string)] {.deprecated: "Use PathParams accessors; toBase will be removed in 0.14.0".} =
-  pathParams.distinctBase
-
-converter toBase*(pathParams: PathParams): lent seq[(string, string)] {.deprecated: "Use PathParams accessors; toBase will be removed in 0.14.0".} =
-  pathParams.distinctBase
-
 proc len*(pathParams: PathParams): int {.inline, raises: [], gcsafe.} =
   pathParams.distinctBase.len
 

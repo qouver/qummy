@@ -35,12 +35,6 @@ block validation:
   maxLimiter.close()
   RateLimiter(nil).close()
 
-  # Deprecated destroy alias still works through 0.13.x.
-  {.push warning[Deprecated]: off.}
-  let compatLimiter = newRateLimiter()
-  compatLimiter.destroy()
-  {.pop.}
-
 block clockRewindNeverMintsTokens:
   var config = defaultRateLimitConfig()
   config.requestsPerSecond = 10.0

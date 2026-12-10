@@ -605,11 +605,6 @@ proc isResponded*(request: Request): bool {.inline, raises: [], gcsafe.} =
   ## (1xx status codes) do not mark a request responded.
   request.priv.responseState in {rsStreaming, rsResponded}
 
-proc responded*(request: Request): bool {.inline, raises: [], gcsafe,
-    deprecated: "Use isResponded instead; responded will be removed in 0.14.0".} =
-  ## Deprecated alias for `isResponded`.
-  request.isResponded()
-
 proc allowedMethods*(request: Request): string {.inline, raises: [], gcsafe.} =
   ## Returns the comma-separated HTTP methods allowed for the matched path when
   ## handling a 405 Method Not Allowed response, or an empty string otherwise.

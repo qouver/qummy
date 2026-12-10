@@ -1,7 +1,7 @@
-## BK-01 / ARCH-5: verifies ServerConfig defaults, serverConfig() convenience
-## constructor, fail-closed validate() bounds, and non-ambiguous newServer().
+## BK-01 / ARCH-5: verifies ServerConfig defaults, field overrides on
+## defaultServerConfig(), fail-closed validate() bounds, and non-ambiguous newServer().
 
-import qummy, qummy/fileloggers, std/[cpuinfo, macros, strutils, typetraits]
+import qummy, qummy/fileloggers, std/cpuinfo
 
 proc noopHandler(request: Request) {.gcsafe.} =
   request.respond(200, body = "ok")
@@ -41,50 +41,27 @@ block:
   cfg.validate()
   echo "  defaultServerConfig(): ok"
 
-# 2. The two public constructors must not drift: defaultServerConfig() and
-# serverConfig() with no arguments keep independent copies of every default,
-# so a default changed in one and forgotten in the other has to fail here.
-macro dotByName(obj: typed, name: static string): untyped =
-  newDotExpr(obj, ident(name))
-
+# 2. Field overrides on defaultServerConfig(), the only constructor left.
 block:
-  {.push warning[Deprecated]: off.}
-  let fromCtor = serverConfig()
-  {.pop.}
-  let fromDefault = defaultServerConfig()
-  var mismatched: seq[string]
-  for name, value in fieldPairs(fromDefault):
-    if value != dotByName(fromCtor, name):
-      mismatched.add name
-  doAssert mismatched.len == 0,
-    "defaultServerConfig() and serverConfig() disagree on: " &
-      mismatched.join(", ")
-  echo "  defaultServerConfig() == serverConfig() field for field: ok"
-
-# 3. serverConfig(...) one-line override constructor.
-block:
-  {.push warning[Deprecated]: off.}
-  let cfg = serverConfig(
-    workerThreads = 2,
-    ioThreads = 2,
-    inlineHandler = true,
-    tcpNoDelay = false,
-    maxHeadersLen = 16 * 1024,
-    maxBodyLen = 0,
-    maxMessageLen = 1024,
-    maxConnections = 0,
-    maxQueuedTasks = 0,
-    maxQueuedBytes = 0,
-    maxQueuedEventBytes = 0,
-    maxAwaitingDispatch = 0,
-    headerTimeout = 0.0,
-    bodyTimeout = 0.0,
-    idleTimeout = 0.0,
-    writeTimeout = 0.0,
-    websocketIdleTimeout = 0.0,
-    shutdownDrainTimeout = 0.0
-  )
-  {.pop.}
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.ioThreads = 2
+  cfg.inlineHandler = true
+  cfg.tcpNoDelay = false
+  cfg.maxHeadersLen = 16 * 1024
+  cfg.maxBodyLen = 0
+  cfg.maxMessageLen = 1024
+  cfg.maxConnections = 0
+  cfg.maxQueuedTasks = 0
+  cfg.maxQueuedBytes = 0
+  cfg.maxQueuedEventBytes = 0
+  cfg.maxAwaitingDispatch = 0
+  cfg.headerTimeout = 0.0
+  cfg.bodyTimeout = 0.0
+  cfg.idleTimeout = 0.0
+  cfg.writeTimeout = 0.0
+  cfg.websocketIdleTimeout = 0.0
+  cfg.shutdownDrainTimeout = 0.0
   doAssert cfg.workerThreads == 2
   doAssert cfg.ioThreads == 2
   doAssert cfg.inlineHandler
@@ -93,7 +70,7 @@ block:
   doAssert cfg.maxBodyLen == 0
   doAssert cfg.maxMessageLen == 1024
   cfg.validate()
-  echo "  serverConfig() overrides + 0-disabled timeouts/bounds: ok"
+  echo "  field overrides on defaultServerConfig() + 0-disabled timeouts/bounds: ok"
 
 # 4. workerThreads = 0 is valid when inlineHandler = true, and ServerObj nests config.
 block:

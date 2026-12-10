@@ -120,7 +120,7 @@ every cited ID resolves.
 | ARCH-2 | | Narrow `RequestLocals` API with no seq-converter leak. | Test header | `tests/test_duplicate_respond.nim` |
 | ARCH-3 | | Explicit `ResponseState` transitions per the invariants contract. | Test header | `tests/test_duplicate_respond.nim` |
 | ARCH-4 | | Full `RequestObj` pool reset between requests. | Test header | `tests/test_duplicate_respond.nim` |
-| ARCH-5 | | `ServerConfig` defaults, `serverConfig()` constructor (deprecated; construct `ServerConfig(...)` directly, removal planned for 0.14.0), fail-closed `validate()` bounds, unambiguous `newServer()`. | Test header | `tests/test_server_config.nim` |
+| ARCH-5 | | `ServerConfig` defaults and field overrides on `defaultServerConfig()` (`serverConfig()` was removed in 0.14.0), fail-closed `validate()` bounds, unambiguous `newServer()`. | Test header | `tests/test_server_config.nim` |
 
 ### BK (breaking-change contracts, 0.8.0)
 

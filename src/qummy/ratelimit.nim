@@ -138,11 +138,6 @@ proc close*(limiter: RateLimiter) {.raises: [], gcsafe.} =
     `=destroy`(limiter.config)
   deallocShared(limiter)
 
-proc destroy*(limiter: RateLimiter) {.raises: [], gcsafe,
-    deprecated: "Use close instead; destroy will be removed in 0.14.0".} =
-  ## Deprecated alias for `close`.
-  limiter.close()
-
 proc shardOf(limiter: RateLimiter, key: string): int {.inline, raises: [], gcsafe.} =
   seededShardIndex(key, limiter.seed, limiterShards.uint64)
 

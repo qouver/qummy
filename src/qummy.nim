@@ -29,9 +29,6 @@ export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.Server, server_types.ServerMetrics, server_types.metrics,
   server_types.`$`, server_types.hash, server_types.isResponded,
   server_types.allowedMethods
-{.push warning[Deprecated]: off.}
-export server_types.responded
-{.pop.}
 export response_io.send, response_io.close, response_io.respond,
   response_io.startStream, response_io.writeChunk, response_io.finish,
   response_io.upgradeToWebSocket, response_io.mergeResponseHeaders
@@ -199,60 +196,6 @@ proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
     maxConnectionsPerPeer: 0,
     overloadRetryAfter: 1,
     compressionThreshold: responseCompressionThreshold
-  )
-
-proc serverConfig*(
-  workerThreads = max(countProcessors() * 10, 1),
-  ioThreads = max(countProcessors(), 1),
-  inlineHandler = false,
-  tcpNoDelay = true,
-  maxHeadersLen = 8 * 1024,
-  maxBodyLen = 1024 * 1024,
-  maxMessageLen = 64 * 1024,
-  maxConnections = 4096,
-  maxQueuedTasks = 4096,
-  maxQueuedBytes = 4 * 1024 * 1024,
-  maxQueuedEventBytes = defaultMaxQueuedEventBytes,
-  maxAwaitingDispatch = defaultMaxAwaitingDispatch,
-  headerTimeout = 10.0,
-  bodyTimeout = 60.0,
-  idleTimeout = 10.0,
-  writeTimeout = 30.0,
-  websocketIdleTimeout = 0.0,
-  shutdownDrainTimeout = 10.0,
-  fileTransferTimeout = 300.0,
-  trustedProxies: seq[string] = @[],
-  maxConnectionsPerPeer = 0,
-  overloadRetryAfter = 1
-): ServerConfig {.raises: [], gcsafe, deprecated: "Construct ServerConfig(...) directly; serverConfig() will be removed in 0.14.0".} =
-  ## Convenience constructor: unset fields keep production defaults.
-  ##
-  ## `inlineHandler = true` runs handlers on the reactor threads: any
-  ## blocking call inside an inline handler stalls every connection on that
-  ## reactor until it returns. If a handler can block, keep the default.
-  ServerConfig(
-    workerThreads: workerThreads,
-    ioThreads: ioThreads,
-    inlineHandler: inlineHandler,
-    tcpNoDelay: tcpNoDelay,
-    maxHeadersLen: maxHeadersLen,
-    maxBodyLen: maxBodyLen,
-    maxMessageLen: maxMessageLen,
-    maxConnections: maxConnections,
-    maxQueuedTasks: maxQueuedTasks,
-    maxQueuedBytes: maxQueuedBytes,
-    maxQueuedEventBytes: maxQueuedEventBytes,
-    maxAwaitingDispatch: maxAwaitingDispatch,
-    headerTimeout: headerTimeout,
-    bodyTimeout: bodyTimeout,
-    idleTimeout: idleTimeout,
-    writeTimeout: writeTimeout,
-    websocketIdleTimeout: websocketIdleTimeout,
-    shutdownDrainTimeout: shutdownDrainTimeout,
-    fileTransferTimeout: fileTransferTimeout,
-    trustedProxies: trustedProxies,
-    maxConnectionsPerPeer: maxConnectionsPerPeer,
-    overloadRetryAfter: overloadRetryAfter
   )
 
 proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsafe.} =

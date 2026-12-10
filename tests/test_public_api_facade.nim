@@ -29,9 +29,6 @@ proc sampleHttpHandler(request: Request) {.gcsafe.} =
   discard request.remoteAddress
   discard request.responseStatus
   discard request.isResponded
-  {.push warning[Deprecated]: off.}
-  discard request.responded
-  {.pop.}
   discard request.allowedMethods()
   discard $request
 
@@ -85,10 +82,8 @@ block: # Public types, constructors, config validation, and server metrics
   doAssert uint16(p) == 0'u16
 
   var cfg: ServerConfig = defaultServerConfig()
-  cfg.validate()
-  {.push warning[Deprecated]: off.}
-  cfg = serverConfig(workerThreads = 1, ioThreads = 1)
-  {.pop.}
+  cfg.workerThreads = 1
+  cfg.ioThreads = 1
   cfg.validate()
 
   let
