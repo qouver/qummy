@@ -147,7 +147,7 @@
     ]
   },
   "0.13.0": {
-    "note": "0.14.0 sanctioned breaking changes, documented in MIGRATING.md (0.13.x to 0.14.0): the deprecated stream shims and their reactor hooks are removed; the 3-arg afterRecvHttp overload and rejectForCapacity are removed; rejectHttp returns nothing; headerContainsToken takes headers by value; httpDateOf and unquoteEtag are removed; nine internal helpers are unexported; DataEntry.closeFrameSent is removed. The lfJson entry is a gate false positive: the enum member is kept and only the deprecated pragma was added, which the gate parser does not read.",
+    "note": "0.14.0 sanctioned breaking changes, documented in MIGRATING.md (0.13.x to 0.14.0): the deprecated stream shims and their reactor hooks are removed; the 0.13.0-deprecated serverConfig(), request.responded(), RateLimiter.destroy() and the PathParams toBase converters are removed; the 3-arg afterRecvHttp overload and rejectForCapacity are removed; rejectHttp returns nothing; headerContainsToken takes headers by value; httpDateOf and unquoteEtag are removed; nine internal helpers are unexported; DataEntry.closeFrameSent is removed. The lfJson entry is a gate false positive: the enum member is kept and only the deprecated pragma was added, which the gate parser does not read.",
     "allow": [
       "src/qummy/fileloggers.nim: removed LogFormat.lfJson",
       "src/qummy/http_conn.nim: signature changed afterRecvHttp\n    OLD proc afterrecvhttp*( reactor: Reactor, clientsocket: Sockethandle, dataentry: Dataentry ): bool {.raises: [], gcsafe.}",
@@ -176,7 +176,11 @@
       "src/qummy/static_encoding.nim: removed routine unquoteEtag",
       "src/qummy/stream_registry.nim: removed routine clearStreamLegacy",
       "src/qummy/workers.nim: removed routine rejectForCapacity",
-      "src/qummy/ws_conn.nim: removed routine sendCloseFrame"
+      "src/qummy/ws_conn.nim: removed routine sendCloseFrame",
+      "src/qummy.nim: removed routine serverConfig (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
+      "src/qummy/common.nim: removed routine toBase (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
+      "src/qummy/ratelimit.nim: removed routine destroy (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
+      "src/qummy/server_types.nim: removed routine responded (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)"
     ]
   }
 }

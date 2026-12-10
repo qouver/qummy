@@ -361,6 +361,25 @@ exported either.
 lines use `lfText`. For access logs use `accessLogMiddleware(format = alfJson)`.
 Pairing `lfJson` with `alfJson` double-encodes the message.
 
+### Deprecated APIs from 0.13.0 removed
+
+- `serverConfig(...)` is removed. Start from `defaultServerConfig()` and set the
+  fields you need:
+
+  ```nim
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 4
+  cfg.maxQueuedBytes = 1024 * 1024
+  let server = newServer(handler, config = cfg)
+  ```
+
+  Before 0.14.0 the two constructors gave the same defaults, so this changes no
+  behavior.
+- `request.responded` is removed. Use `request.isResponded`.
+- `RateLimiter.destroy()` is removed. Use `limiter.close()`.
+- The `PathParams` `toBase` converter is removed. Use the accessors:
+  `request.pathParams["id"]`, `len`, `items`, and `clear`.
+
 ## One release at a time
 
 Nothing in the public API broke between 0.4.8 and 0.7.x beyond the 0.5.0 rename
