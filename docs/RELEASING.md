@@ -33,6 +33,8 @@ All true before the tag exists:
 - `CHANGELOG.md` has a heading for the version being tagged.
 - `version` in `qummy.nimble` equals the tag, without the `0.` prefix stripped
   or added: tag `0.9.1` needs `version = "0.9.1"`.
+- `qummyVersion` in `src/qummy/metrics.nim` equals the tag too;
+  `prometheusMetrics` labels `build_info` from it.
 - The tag is annotated and signed; `git verify-tag` passes. Signing lapsed at
   0.9.2 (see Tag incidents); the 0.7.1 through 0.9.1 practice is restored, and
   the unsigned 0.9.2 and 0.10.0 tags are historical, not re-cut.
@@ -47,14 +49,13 @@ All true before the tag exists:
   greps the 20 most recent `gh-pages` commit subjects for
   `rebuild API reference for <version>` and refuses the tag without it.
 
-## 0.12.0 release checklist (one-time)
+## Branch protection
 
-- After the 0.12.0 push, the release orchestrator flips `api-surface` to a
-  required check on `main` via `gh api` and verifies with a read-back of
-  `.required_status_checks.checks[].context`. Branch protection is invisible
-  to CI, so the read-back is the only evidence the flip happened. Until it
-  shows `api-surface`, the workflow is required-ready, not required, and its
-  header in `.github/workflows/api-surface.yml` says so.
+Branch protection is invisible to CI. After changing the required checks on
+`main`, read them back with `gh api` and confirm
+`.required_status_checks.checks[].context` lists what you intended; the
+read-back is the only evidence. A workflow not yet in that list is
+required-ready, not required, and its header says so.
 
 ## Dependencies and advisories
 
@@ -88,18 +89,7 @@ snapshot, and this section is the part that has to stay true.
 the `gh-pages` worktree:
 
 ```sh
-for m in src/qummy.nim src/qummy/routers.nim src/qummy/multipart.nim \
-         src/qummy/fileloggers.nim src/qummy/common.nim src/qummy/internal.nim \
-         src/qummy/http_parse.nim src/qummy/compression.nim \
-         src/qummy/ws_frames.nim src/qummy/static_files.nim \
-         src/qummy/middlewares.nim src/qummy/cookies.nim src/qummy/helpers.nim \
-         src/qummy/trusted_proxy.nim src/qummy/ip_limits.nim \
-         src/qummy/listener.nim src/qummy/ratelimit.nim \
-         src/qummy/metrics.nim src/qummy/static_encoding.nim \
-         src/qummy/health.nim src/qummy/workers.nim src/qummy/reactor.nim \
-         src/qummy/response_io.nim src/qummy/server_types.nim \
-         src/qummy/http_conn.nim src/qummy/ws_conn.nim \
-         src/qummy/log_escape.nim; do
+for m in src/qummy.nim src/qummy/*.nim; do
   nim doc --outdir:<gh-pages worktree> --path:src --hints:off --warnings:off "$m"
 done
 ```
@@ -110,9 +100,8 @@ writes then still load the `dochack.js` already on the branch. The only line
 that differs between two builds of the same commit is the `Generated:`
 timestamp; if the diff is only that, do not commit it.
 
-The loop names every module under `src/` (the facade plus all 25 modules);
-a new module joins the loop in the same change that creates it, or the
-published reference silently lacks its page.
+The loop names every module under `src/` (the facade plus every module); the glob
+picks up a new module automatically.
 
 The branch also carries a reference build for 0.7.0, though no 0.7.0 tag
 exists: that work shipped as 0.7.1 (see `CHANGELOG.md`). The page is a
@@ -155,10 +144,20 @@ ships. One incident so far:
 
 ## What release.yml does
 
-Pushing a `0.*` tag runs two jobs. `verify` checks out the tag and fails closed
-unless the tagged commit is an ancestor of `main` (a tag on an orphaned
-commit is refused) and the version in `qummy.nimble` matches the tag name; it
-then rebuilds the tree and reruns the ASan and mutation gates. Only when
+Pushing a `0.*` tag runs two jobs. `verify` checks out the tag and fails
+closed unless all of these hold:
+
+1. The tagged commit is an ancestor of `main` (a tag on an orphaned commit is
+   refused).
+2. The version in `qummy.nimble` matches the tag name.
+3. The `README.md` install pin matches the tag.
+4. The `SECURITY.md` pins and supported-versions line match the tag.
+5. `CHANGELOG.md` has a heading for the tag.
+6. `qummyVersion` in `src/qummy/metrics.nim` matches the tag.
+7. `gh-pages` has a `rebuild API reference for <tag>` commit among its recent
+   subjects.
+
+It then rebuilds the tree and reruns the ASan and mutation gates. Only when
 `verify` passes does `publish` run, and it holds write permission on its own
 job alone: `gh release create --verify-tag` creates the GitHub release from the
 tag that triggered the workflow. A red `verify` means no release exists and the
