@@ -28,14 +28,11 @@ proc handler(request: Request) {.gcsafe.} =
   else:
     request.respond(404)
 
-let server = newServer(
-  handler,
-  config = serverConfig(
-    workerThreads = 4,
-    maxHeadersLen = 512,
-    shutdownDrainTimeout = 1.5
-  )
-)
+var cfg = defaultServerConfig()
+cfg.workerThreads = 4
+cfg.maxHeadersLen = 512
+cfg.shutdownDrainTimeout = 1.5
+let server = newServer(handler, config = cfg)
 
 var serveThread: Thread[void]
 
