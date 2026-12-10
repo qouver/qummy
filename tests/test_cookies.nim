@@ -124,9 +124,11 @@ block repeatedSetCookieIsSeparateLinesAndParsesBack:
   doAssert lines.len == 2, $lines
   doAssert lines[0].startsWith("a=1")
   doAssert lines[1].startsWith("b=2")
-  # Round trip: the value this module writes is a value it can read back.
-  let roundTrip = parseCookies("a=1; b=2")
-  doAssert roundTrip == @[("a", "1"), ("b", "2")]
+  # Round trip: the `name=value` part written above must parse back.
+  var pairs: seq[string]
+  for line in lines:
+    pairs.add line.split(';')[0]
+  doAssert parseCookies(pairs.join("; ")) == @[("a", "1"), ("b", "2")]
 
 block deleteCookieExpiresImmediately:
   var headers: HttpHeaders
