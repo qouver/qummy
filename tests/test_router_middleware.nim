@@ -196,7 +196,7 @@ proc testInProcessDispatch() =
     req.httpMethod = meth
     req.path = p
     req.responseStatus = 0
-    req.pathParams.setLen(0)
+    req.pathParams.clear()
     req.locals.clear()
 
   # Ordering on /health (global only, no group middleware).
@@ -412,15 +412,6 @@ proc buildLiveRouter(): RequestHandler =
 
   router.toHandler()
 
-proc headerValue(resp, name: string): string =
-  let headEnd = resp.find("\r\n\r\n")
-  let head = if headEnd >= 0: resp[0 ..< headEnd] else: resp
-  let prefix = name.toLowerAscii() & ":"
-  for line in head.split("\r\n"):
-    if line.toLowerAscii().startsWith(prefix):
-      return line[prefix.len .. ^1].strip()
-  ""
-
 type
   ClientArg = object
     workerId: int
@@ -541,10 +532,13 @@ proc driverRunner() {.thread.} =
     testServer.close()
 
 block:
+  var cfg = defaultServerConfig()
+  cfg.ioThreads = 2
+  cfg.workerThreads = 4
   testServer = newServer(
     buildLiveRouter(),
     logHandler = serverLogHandler,
-    config = serverConfig(ioThreads = 2, workerThreads = 4)
+    config = cfg
   )
   createThread(driverThread, driverRunner)
   testServer.serve(serverPort)
@@ -704,10 +698,10 @@ proc mountedDriverProc() {.thread.} =
     mountedServer.close()
 
 block:
-  mountedServer = newServer(
-    buildMountedRouter(),
-    config = serverConfig(ioThreads = 2, workerThreads = 2)
-  )
+  var cfg = defaultServerConfig()
+  cfg.ioThreads = 2
+  cfg.workerThreads = 2
+  mountedServer = newServer(buildMountedRouter(), config = cfg)
   createThread(mountedDriverThread, mountedDriverProc)
   mountedServer.serve(mountPort)
   joinThread(mountedDriverThread)

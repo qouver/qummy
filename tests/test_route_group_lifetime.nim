@@ -27,24 +27,12 @@ block detachedGroupFailsDefined:
   # A default-constructed group is the post-detach state: every entry point
   # that would dereference the Router raises instead.
   var detached: RouteGroup
-  var raised = false
-  try:
+  doAssertRaises QummyError:
     detached.addRoute("GET", "/x", handler)
-  except QummyError:
-    raised = true
-  doAssert raised, "addRoute on a detached group must raise QummyError"
-  raised = false
-  try:
+  doAssertRaises QummyError:
     detached.mount("/m", router)
-  except QummyError:
-    raised = true
-  doAssert raised, "mount on a detached group must raise QummyError"
-  raised = false
-  try:
+  doAssertRaises QummyError:
     detached.group("/sub", proc(g: var RouteGroup) = discard)
-  except QummyError:
-    raised = true
-  doAssert raised, "nested group on a detached group must raise QummyError"
 
 block copyOutlivesBodyOnlyWhileRouterLives:
   var router: Router
