@@ -141,7 +141,8 @@ proc websocketHandler(
         if needsSubscribe:
           pubsubLock.acquire()
 
-    # Release `lock` first, so the Redis write does not hold up other clients.
+    # Send after `lock` is released. A concurrent channel change still waits on
+    # `pubsubLock` for this write, so the gain is latency, not independence.
     if needsSubscribe:
       try:
         pubsubRedis.send("SUBSCRIBE", channel)
