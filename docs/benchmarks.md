@@ -64,10 +64,10 @@ no row pins cores; `wrk` shares the machine with the server.
 | Server | Runtime | Concurrency model | Keep-alive | TLS | Logging | Cores pinned |
 | --- | --- | --- | :---: | :---: | --- | :---: |
 | qummy | Nim 2.4.2 (2.2.14 in the committed Linux container files) | IO reactor threads (`ioThreads`) + worker pool (`QUMMY_WORKERS`); the API-mix table also carries an inline row (handlers on the reactors) | ✓ | — | — | — |
-| go | Go stdlib `net/http` (1.22.2 in the Linux table below; not recorded in result files) | goroutines, `GOMAXPROCS` = all cores (4 in the Linux table) | ✓ | — | — | — |
-| node | Node stdlib `http` (version not recorded) | single-threaded event loop | ✓ | — | — | — |
-| fastify | Node + Fastify (version not recorded) | single-threaded event loop | ✓ | — | off (`logger: false`) | — |
-| axum | Rust + tokio (version not recorded) | multi-thread tokio runtime | ✓ | — | — | — |
+| go | Go stdlib `net/http` (1.27.4 in the macOS API-mix file, 1.19.8 in the Linux container file) | goroutines, `GOMAXPROCS` = all cores (4 in the Linux table) | ✓ | — | — | — |
+| node | Node stdlib `http` (26.14.0 macOS, 18.20.4 Linux container) | single-threaded event loop | ✓ | — | — | — |
+| fastify | Node + Fastify (version not recorded; Linux container file only) | single-threaded event loop | ✓ | — | off (`logger: false`) | — |
+| axum | Rust + tokio (Rust 1.100.1 in both API-mix files) | multi-thread tokio runtime | ✓ | — | — | — |
 | zig | http.zig pinned per Zig release (0.17.1 in the API-mix table below) | non-blocking workers + dispatch thread pool | ✓ | — | — | — |
 
 ## Workloads & Reading Rules
@@ -77,9 +77,9 @@ no row pins cores; `wrk` shares the machine with the server.
 - **`sleep10`** sleeps 10 ms per request (ceiling `10,000 req/s` at `-c100`).
   It is a regression net for scheduling fairness, with no observed finding to
   date. Do not read its rows as converging on the ceiling: recorded medians
-  span 6,909-8,079 req/s across the nine committed result files (Go's rows reach 8,705), and Go leads
-  qummy by 7.7-16.7% in every one of them (for example
-  `bench/results/455499c69dc38f99a6126625e230f3467572e15c.md`,
+  span 6,934-8,079 req/s across the two committed result files (Go's rows reach 8,705), and Go leads
+  qummy by 7.7-13.8% in both of them
+  (`bench/results/455499c69dc38f99a6126625e230f3467572e15c.md`,
   `bench/results/3f7247cfd3487845c95616ce5f6fa9c4eb9c5453.md`). That spread is
   structured, not scheduling noise; the "converge near 10,000 req/s" text
   older result files carry from the script's boilerplate is stale (the script
@@ -114,20 +114,10 @@ Two rules keep every performance claim in this repository checkable:
 
 ## API-mix suite (macOS)
 
-> **Validity note (2026-12-03):** the five `api-*.md` files committed on the
-> morning of this date (`5655eea`, `c7782fef`, `936c6ed`, `9e20959`,
-> `b64e72f1`) were
-> produced with a harness bug: wrk 4.x hands script arguments to
-> `init(args)`, not a global `arg`, so the scenario selector in
-> `bench/api_mix.lua` silently fell back to `hello` for every row. Their
-> non-hello rows are invalid (every row measures the hello workload at the
-> row's concurrency); they remain in `bench/results/` as history. The
-> corrected files are
-> `bench/results/api-0e8aaa801105d34c48d5c47ec5a854822b3c791d-20261203.md`
-> (macOS, below) and the Linux container file cited in its own section;
-> both were produced after the `SCENARIO` harness fix, and their raw blocks
-> show the scenarios actually differ (echo transfers hundreds of MB/s, not
-> ~10 MB/s).
+> **Validity note (2026-12-03):** five `api-*.md` files committed that morning
+> measured the hello workload for every row (a wrk 4.x script-argument bug in
+> `bench/api_mix.lua`). They were removed from `bench/results/` and remain in
+> git history; do not quote them.
 
 `bench/run_api.sh` measures representative API traffic instead of the
 26-byte hello-world alone: three endpoints (`GET /`, `GET /json`,
@@ -191,8 +181,7 @@ Qummy appears as two rows, the two canonical configurations:
   zig 107.1k, axum 104.0k. Dispatched's Min of 81.5k is one collapsed
   run; the other two are 110.6k/111.6k, so the median stands.
 - **`echo`** (`POST /echo` with a fixed 4 KiB body) is the first honest
-  body-heavy measurement this suite has produced. The morning files'
-  echo rows were hello. Every server drops against its own hello: go
+  body-heavy measurement this suite has produced. Every server drops against its own hello: go
   falls hardest (-47%, to 60.1k, its worst scenario), qummy dispatched
   -23% (83.7k), inline only -14% (113.2k, the row's leader). Dispatched
   beats go by 39% here; axum (86.6k) and zig (85.6k) edge dispatched on
@@ -202,9 +191,7 @@ Qummy appears as two rows, the two canonical configurations:
   components, as it should: inline 120.6k, axum 107.9k, dispatched
   99.4k, go 93.7k, zig 92.9k, node 55.5k.
 - **`churn`** (`GET /` with `Connection: close`, `-c64`) is real
-  connection-per-request churn for the first time. The morning files'
-  churn rows were keep-alive hello at `-c64`, which is why they read
-  54-103k. Every server now lands in a narrow 12-16k band bounded by the
+  connection-per-request churn. Every server now lands in a narrow 12-16k band bounded by the
   host's connection-setup path (ephemeral-port recycling on loopback),
   not by server internals: inline 15.7k, go 15.3k, axum 15.1k, zig
   14.7k, node 13.4k, dispatched 12.2k. Read churn rows as a host ceiling
@@ -221,8 +208,7 @@ runtimes: real bodies in flight push dispatched to 64.6 MB on echo (the
 leaders, node the outlier at 68-106 MB.
 
 What the read-drain fix changed for echo cannot be read from any previous
-file. Their echo rows were hello. The corrected file is the first valid
-echo measurement; the fix's own same-sitting A/B (ioThreads=1, macOS:
+file; the corrected file is the first valid echo measurement. The fix's own same-sitting A/B (ioThreads=1, macOS:
 +3.8% echo req/s, -6.7% echo p50, and 3 read events per 4 KiB request
 down to 1) is recorded in the changelog's 0.11.1 entry. That A/B
 predates the paired harness, so it had no committed file; a 2026-12-04
@@ -242,16 +228,6 @@ fresh ephemeral-port range. All runs were loopback on one Apple M2 under
 macOS. These numbers are explicitly **not comparable** to the Linux
 container table below: different kernel, different toolchain versions,
 different `wrk` flags.
-
-The five morning files
-(`bench/results/api-5655eea946477ca5d46fc861523798e045ac1692-20261203.md`,
-`bench/results/api-c7782fefa1f2b9b80f603d142dacc21f82956fa5-20261203.md`,
-`bench/results/api-936c6ed3660a56d026a23e42e1df670b6d1b70f8-20261203.md`
-and the Linux `api-9e20959…` and `api-b64e72f1…` files) are **historical**: their non-hello
-rows measured the wrong workload (see the validity note above). Their
-hello rows and within-row server comparisons stand, including the
-cross-sitting variance lesson (go's hello median moved 93.4k → 77.9k on
-the same host with no go code change). Do not compare rows across files.
 
 ### Reactor count: `ioThreads` 1 vs 4 (same-sitting, kqueue)
 
@@ -306,8 +282,8 @@ evidence for the 0.12.0 correctness wave.
 Both spreads straddle zero, so on this host the honest reading is the
 changelog's own macOS reading: lanes are throughput-neutral on kqueue at
 this configuration (its hello −0.6% sits inside both spreads), while the
-committed Linux container figures (+13.3% hello, +16.0% mix) remain the
-only evidence for a positive effect and still have no committed artifact.
+changelog's Linux container figures (+13.3% hello, +16.0% mix) remain the
+only evidence for a positive effect and have no committed artifact.
 Every pair passed the curl byte-checks and no run reported non-2xx
 responses.
 
@@ -388,16 +364,6 @@ echo (the 100-worker pool each holding a request) while inline stays at
 9.1 MB; axum peaks at 9.4 MB, zig at 13.4 MB, go at 15.2 MB, and node and
 fastify at 88-120 MB.
 
-The morning's Linux files
-(`bench/results/api-9e20959c1ef28a0d18b802056d13fd18682521cc-20261203.md`
-and `bench/results/api-b64e72f126d55623b4aad5b98fada13fc9b6bbf0-20261203.md`)
-are **historical**: like the macOS morning files, every scenario row in
-them measured the hello workload (see the validity note in the macOS
-section), so their non-hello rows, including the "mix at -8.7% of go"
-reading quoted from them elsewhere, do not describe the scenarios they
-name. They are kept for history; do not compare their rows with the
-corrected table above.
-
 ## Building for performance
 
 The house benchmark build is `nim c -d:release --undef:useMalloc --mm:orc
@@ -427,7 +393,7 @@ machine before changing the standard. Per-cell data:
 
 ## Worker count: throughput vs memory
 
-`serverConfig.workerThreads` defaults to `max(countProcessors() * 10, 1)`
+`ServerConfig.workerThreads` defaults to `max(countProcessors() * 10, 1)`
 (80 on this 8-core M2). A lower default was proposed because fewer workers
 are faster and smaller for non-blocking load; the blocking side was measured
 before deciding. Paired A/B (`bench/paired_ab.sh`, 6 pairs per cell, order
@@ -450,41 +416,22 @@ blocking case, which is the case that cannot be fixed after the fact**.
 Non-blocking deployments should set `workerThreads` explicitly (32 here) and
 collect the ~6% and the memory. Per-cell data:
 `bench/results/paired-o7-{hello,sleep10}-w80-w{32,64}*.md` (the first
-sleep10 w64 attempt has one collapsed w80 run, a 10 s wrk run that took
-9.1 min under host load, and is superseded by the `-x` rerun).
+sleep10 w64 attempt had a collapsed run and was superseded by the `-x`
+rerun; it is only in git history).
 
 ## Linux glibc, Alpine musl, and Allocator Findings
 
-Measured in 4-vCPU arm64 Linux containers (Linux 6.8, 4 GB RAM, `wrk -t4 -c100
--d5s --latency`, single 5 s run after 1 s warmup, 26-byte body, peak RSS from
-polling `ps -o rss=` every 200 ms and keeping the maximum, the method
-`bench/run.sh` implements):
+Measured in 4-vCPU arm64 Linux containers (Linux 6.8, `wrk -t4 -c100 -d5s
+--latency`) on glibc (Ubuntu 24.04, Nim 2.4.2) and Alpine/musl
+(`nimlang/nim:2.2.6-alpine-regular`), against a Go `net/http` baseline. These
+runs have no committed result file, so only the qualitative findings are
+kept:
 
-- **glibc:** Ubuntu 24.04 (glibc 2.39, GCC 13.3.0), Nim 2.4.2
-- **Alpine/musl:** `nimlang/nim:2.2.6-alpine-regular` (musl 1.2.5, Nim 2.2.6),
-  comparing Nim's default TLSF, `-d:useMalloc` (musl `mallocng`), and
-  `-d:useMalloc` with `LD_PRELOAD=libmimalloc.so.2`
-- **Go baseline:** Go 1.22.2 `net/http`, `GOMAXPROCS=4`
-
-| Config | Req/s | p50 | p99 | Peak RSS |
-| --- | ---: | ---: | ---: | ---: |
-| Qummy glibc (`-d:useMalloc`) `io=1 w=2` | 282,720 | 298 us | 7.83 ms | 2.4 MB |
-| Qummy glibc (`-d:useMalloc`) `io=4 w=8` | 242,351 | 371 us | 2.38 ms | 3.0 MB |
-| Qummy glibc (`-d:useMalloc`) `io=4 w=0 inline` | 544,874 | 62 us | 6.54 ms | 2.6 MB |
-| Qummy glibc (Nim TLSF) `io=4 w=0 inline` | 539,144 | 52 us | 7.15 ms | 3.4 MB |
-| Qummy musl (`-d:useMalloc`) `io=1 w=2` | 244,133 | 318 us | 11.77 ms | 1.7 MB |
-| Qummy musl (`-d:useMalloc`) `io=4 w=8` | 237,763 | 329 us | 14.69 ms | 2.0 MB |
-| Qummy musl (`-d:useMalloc`) `io=4 w=0 inline` | 256,246 | 245 us | 35.40 ms | 1.8 MB |
-| Qummy musl+`mimalloc2` (`-d:useMalloc`) `io=1 w=2` | 313,725 | 291 us | 4.00 ms | 3.5 MB |
-| Qummy musl+`mimalloc2` (`-d:useMalloc`) `io=4 w=8` | 431,806 | 181 us | 1.08 ms | 7.8 MB |
-| Qummy musl+`mimalloc2` (`-d:useMalloc`) `io=4 w=0 inline` | 508,161 | 94 us | 4.68 ms | 4.4 MB |
-| Qummy musl (Nim TLSF) `io=4 w=0 inline` | 571,850 | 51 us | 5.71 ms | 2.3 MB |
-| Go `net/http` (`GOMAXPROCS=4`, Go 1.22.2) | 264,775 | 285 us | 7.05 ms | 14.3 MB |
-
-No result file for this table is committed under `bench/results/`; all nine
-committed files are Apple M2/macOS runs and carry Min/Max columns this table
-lacks. Until `./bench/run_linux_container.sh` output is committed, treat these
-numbers as unverified.
+- On musl, `-d:useMalloc` (stock `mallocng`) scaled poorly and showed p99 in
+  the tens of milliseconds; Nim's default TLSF allocator and `mimalloc2` via
+  `LD_PRELOAD` did not.
+- On glibc, `-d:useMalloc` and TLSF were close.
+- Inline handlers were the fastest qummy configuration in every case.
 
 **Alpine/musl production takeaway:** avoid shipping multithreaded Alpine/musl
 binaries with `-d:useMalloc` on stock `mallocng` (lock contention caps scaling
@@ -495,34 +442,24 @@ non-blocking handlers.
 
 ## Compression Threshold (`2,048` bytes)
 
-`respond()` compresses responses larger than `responseCompressionThreshold`
-(2,048 bytes) using `zippy` at `BestSpeed` when the client accepts `gzip` or
-`deflate` (RFC 1950 zlib). Median cost across 3 rounds on prose text (Apple M2,
-Nim 2.4.2 `-d:release`):
-
-| Body | gzip | deflate (zlib) |
-| ---: | ---: | ---: |
-| 512 B | 2.0 us (93%) | 1.7 us (87%) |
-| 1,024 B | 3.3 us (83%) | 2.9 us (80%) |
-| 2,048 B | 4.9 us (59%) | 4.4 us (57%) |
-| 3,072 B | 39.0 us (47%) | 38.9 us (46%) |
-| 8,192 B | 49.6 us (30%) | 46.8 us (30%) |
-
-`2,048` bytes is the last cheap point (~5 us, ~40% reduction) before compression
-time jumps ~8x at 3 KiB+. If a reverse proxy on the same host already handles
-response compression, disable double compression on one side to avoid wasted CPU.
+`respond()` compresses responses larger than `ServerConfig.compressionThreshold`
+(default 2,048 bytes; set `0` to disable) using `zippy` at `BestSpeed` when the
+client accepts `gzip` or `deflate` (RFC 1950 zlib). On prose text the cost is a
+few microseconds up to about 2 KiB and jumps roughly 8x from 3 KiB, which is
+why 2,048 bytes is the default. The per-size timing table that used to live
+here had no committed result file and was removed. If a reverse proxy on the
+same host already handles response compression, disable double compression on
+one side (`compressionThreshold = 0`) to avoid wasted CPU.
 
 ## Feature A/B Summary
 
-Alternating A/B measurements on Apple M2 arm64 (Nim 2.4.2 `-d:release`):
-
-| Comparison | Workload | Baseline | Measured | Delta |
-| --- | --- | ---: | ---: | ---: |
-| Modular split (`0.8.0` vs `0.7.1`) | Plaintext (`w=8`, `-t4 -c100 -d8s`) | 100,642 req/s | 101,012 req/s | `+0.37%` |
-| Modular split (`0.8.0` vs `0.7.1`) | Plaintext inline (`w=0`, `-t4 -c100 -d8s`) | 105,033 req/s | 105,705 req/s | `+0.64%` |
-| Opt-in overhead (`0.9.0` vs `0.8.0`) | Plaintext (`w=8`, `-t4 -c100 -d8s`) | 98,013 req/s | 98,636 req/s | `+0.63%` |
-| `respondFile` (`sendfile`) vs memory | 4 MiB body (`-t2 -c8 -d4s`) | 1,132 req/s (4.42 GB/s) | 2,662 req/s (10.40 GB/s) | `2.35x` |
-| `serveUnix` (`AF_UNIX`) vs TCP `127.0.0.1` | 20k keep-alive requests, 1 conn | 7.69 us/req | 4.33 us/req | `1.78x` faster |
+Alternating A/B measurements on Apple M2 arm64 (Nim 2.4.2 `-d:release`) found
+no measurable throughput change from the modular split (`0.8.0` vs `0.7.1`)
+or the opt-in overhead (`0.9.0` vs `0.8.0`); `respondFile` (`sendfile`) was
+about 2x faster than a memory body on a 4 MiB response, and `serveUnix`
+(`AF_UNIX`) about 1.8x faster than TCP `127.0.0.1` on one keep-alive
+connection. These runs predate the committed-artifact rule above and have no
+result file, so they are qualitative only.
 
 Note on `validUtf8` 64-bit ASCII fast path: verified differentially against a
 byte-by-byte oracle (`tests/test_utf8_fastpath.nim`), with throughput within
