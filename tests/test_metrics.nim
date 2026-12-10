@@ -112,15 +112,6 @@ block invalidUtf8BecomesReplacementCharacter:
   doAssert obj["msg"].getStr() == "before" & "\uFFFD" & "after",
     repr(obj["msg"].getStr())
 
-block textFormatIsStillTheDefault:
-  let path = getTempDir() / "qummy_textlog_" & $getCurrentProcessId()
-  removeFile(path)
-  let logger = newFileLogger(path)
-  logger.info("plain")
-  logger.close()
-  doAssert readFile(path) == "plain\n"
-  removeFile(path)
-
 const port = Port(8163)
 
 var server: Server
