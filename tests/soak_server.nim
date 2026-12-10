@@ -43,6 +43,7 @@ var
 proc watchForArm() {.thread.} =
   while not armRequested.load(moRelaxed):
     sleep(10)
+  # Delays close() so the /slow response is still in flight when it runs.
   sleep(parseInt(getEnv("QSOAK_ARM_MS", "300")))
   server.close()
 
@@ -58,8 +59,8 @@ proc handler(request: Request) {.gcsafe.} =
       request.respondFile($cast[cstring](unsafeAddr filePathBuf[0]))
   elif request.path == "/slow":
     # The watcher thread performs the close, never the handler.
-    discard armRequested.exchange(true)
-    sleep(1000)
+    armRequested.store(true, moRelaxed)
+    sleep(1000) # the in-flight response the shutdown-drain probe closes on
     request.respond(200, body = "slow")
   else:
     request.respond(200, body = "fast")
@@ -73,7 +74,6 @@ proc wsHandler(
     for i in 0 ..< 1000:
       websocket.send(repeat('a', 64 * 1024))
 
-armRequested.store(false, moRelaxed)
 block:
   let configured = getEnv("QSOAK_FILE", "")
   if configured.len >= filePathBuf.len:

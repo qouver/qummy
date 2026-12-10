@@ -11,7 +11,7 @@ const port = Port(8170)
 proc handler(request: Request) {.gcsafe.} =
   case request.path
   of "/slow":
-    sleep(120)
+    sleep(120) # slow first response that a fast second one could overtake
     request.respond(200, body = "[SLOW-1]")
   of "/fast":
     request.respond(200, body = "[FAST-2]")
@@ -19,11 +19,11 @@ proc handler(request: Request) {.gcsafe.} =
     var s = request.startStream(200)
     for i in 1 .. 3:
       s.writeChunk("chunk-" & $i & ";")
-      sleep(35)
+      sleep(35) # spreads the stream so Request 2 arrives mid-stream
     s.finish()
   elif request.path.startsWith("/seq/"):
     if request.path == "/seq/0":
-      sleep(80)
+      sleep(80) # holds Request 0 while the burst fills the buffer
     request.respond(200, body = "[" & request.path & "]")
   else:
     request.respond(404)
@@ -48,7 +48,7 @@ try:
     let sock = openTcpSocket(port)
     defer: sock.close()
     sock.sendAll("GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n")
-    sleep(50)
+    sleep(50) # sends Request 2 in a separate TCP segment
     sock.sendAll("GET /fast HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     let raw = sock.recvUntilClose()
     doAssert responseCount(raw) == 2, "iter " & $iter & ": " & repr(raw)
@@ -63,7 +63,7 @@ try:
     let sock = openTcpSocket(port)
     defer: sock.close()
     sock.sendAll("GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
-    sleep(25)
+    sleep(25) # sends Request 2 in a separate TCP segment, mid-stream
     sock.sendAll("GET /fast HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     let raw = sock.recvUntilClose()
     doAssert responseCount(raw) == 2, repr(raw)
@@ -83,7 +83,7 @@ try:
     let sock = openTcpSocket(port)
     defer: sock.close()
     sock.sendAll("GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
-    sleep(25)
+    sleep(25) # sends Request 2 in a separate TCP segment, mid-stream
     sock.sendAll("BAD REQUEST LINE\r\nHost: localhost\r\n\r\n")
     let raw = sock.recvUntilClose()
     let endStream = raw.find("0\r\n\r\n")
@@ -99,7 +99,7 @@ try:
     let sock = openTcpSocket(port)
     defer: sock.close()
     sock.sendAll("GET /seq/0 HTTP/1.1\r\nHost: localhost\r\n\r\n")
-    sleep(20)
+    sleep(20) # sends the burst in a separate TCP segment
     var burst = ""
     for i in 1 .. 40:
       burst.add("GET /seq/" & $i & " HTTP/1.1\r\nHost: localhost\r\n")

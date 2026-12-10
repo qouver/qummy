@@ -36,6 +36,7 @@ proc handler(request: Request) =
     request.respond(200, body = "ok")
     return
   discard slowStarted.fetchAdd(1, moRelaxed)
+  # Holds the only worker for 1.2 s, so the next request fills the task queue.
   sleep(1200)
   request.respond(200, body = "slow")
 
@@ -88,14 +89,19 @@ proc requesterProc() =
       busy.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
       doAssert waitFor(slowStarted, 1, 3000), "the worker never started"
       waiting.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-      sleep(100)
+      # Poll until it is queued: the task queue is then exactly full.
+      for _ in 0 ..< 300:
+        if server.queuedTaskCount() >= maxQueuedTasks: break
+        sleep(10)
+      doAssert server.queuedTaskCount() >= maxQueuedTasks,
+        "the second request never reached the task queue"
       stuck.sendAll(clientFrame(0x1, "fills the queue"))
 
       # The peer reads nothing at all from here. Only the queue-time deadline
       # can close this connection.
       doAssert waitFor(closeEvents, 1, closeWindowMs),
         "onClose did not fire within the close deadline with the peer not reading"
-      sleep(200)
+      sleep(200) # window for a duplicate onClose to show up
       doAssert closeEvents.load(moRelaxed) == 1,
         "onClose fired " & $closeEvents.load(moRelaxed) & " times, want exactly 1"
       echo "  onClose once on the task-queue-full path with the peer reading nothing"

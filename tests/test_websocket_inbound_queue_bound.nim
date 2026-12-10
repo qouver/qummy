@@ -91,7 +91,12 @@ proc requesterProc() =
     busy.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     doAssert waitFor(slowStarted, 1, 3000), "the worker never started"
     waiting.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-    sleep(100)
+    # Poll until it is queued: the task queue is then exactly full.
+    for _ in 0 ..< 300:
+      if server.queuedTaskCount() >= maxQueuedTasks: break
+      sleep(10)
+    doAssert server.queuedTaskCount() >= maxQueuedTasks,
+      "the second request never reached the task queue"
 
     # Forty peers push past the per-connection bound. Each frame is 16 KB and
     # the bound is 64 KB, so the fifth one is over it.

@@ -42,7 +42,10 @@ proc requesterProc() {.thread.} =
       port, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     )
     doAssert "HTTP/1.1 200" in warm, repr(warm)
-    sleep(200)
+    for _ in 0 ..< 300:
+      if server.activeConnections() == 0: break
+      sleep(10)
+    doAssert server.activeConnections() == 0, "the warm-up connection stayed open"
 
     let before = rssKb()
 
@@ -63,7 +66,7 @@ proc requesterProc() {.thread.} =
       doAssert "HTTP/1.1 200" in response, repr(response)
       held.add socket
 
-    sleep(300)
+    sleep(300) # lets the server free the last grown buffers before RSS is read
     let after = rssKb()
     let perConnection = max(after - before, 0) div connections
     echo "  200 KB POST + 1 byte, " & $connections & " keep-alive connections: " &

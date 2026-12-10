@@ -21,7 +21,7 @@ proc handler(request: Request) =
   if request.path == "/ws":
     discard request.upgradeToWebSocket()
     return
-  # Busy on purpose: this is what fills the task queue at the right moment.
+  # Holds the only worker for 1.2 s, so the next request fills the task queue.
   discard slowStarted.fetchAdd(1, moRelaxed)
   sleep(1200)
   request.respond(200, body = "slow")
@@ -71,7 +71,12 @@ proc requesterProc() =
       # The worker is inside the first request now, so this one is queued: with
       # maxQueuedTasks = 1 that makes the queue exactly full.
       waiting.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-      sleep(100)
+      # Poll until it is queued: the task queue is then exactly full.
+      for _ in 0 ..< 300:
+        if server.queuedTaskCount() >= maxQueuedTasks: break
+        sleep(10)
+      doAssert server.queuedTaskCount() >= maxQueuedTasks,
+        "the second request never reached the task queue"
 
       # This frame's MessageEvent cannot get a worker task: the queue is full
       # and this connection has no worker draining it.
@@ -103,7 +108,7 @@ proc requesterProc() =
         "socket still open 12s after the close frame (the close dance is untimed)"
       doAssert waitFor(closeEvents, 1, 3000),
         "onClose did not fire for a queue-full close"
-      sleep(200)
+      sleep(200) # window for a duplicate onClose to show up
       doAssert closeEvents.load(moRelaxed) == 1,
         "onClose fired " & $closeEvents.load(moRelaxed) & " times, want exactly 1"
       doAssert errorEvents.load(moRelaxed) == 0,

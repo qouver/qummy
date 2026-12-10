@@ -201,10 +201,10 @@ proc requesterProc() =
         "POST /x HTTP/1.1\r\nHost: l\r\nTransfer-Encoding: chunked\r\n" &
         "Connection: close\r\n\r\n"
       )
-      sleep(20)
+      sleep(20) # separates the TCP segments, so each lands in its own recv
       let payload = repeat('A', 0xff0)
       socket.sendAll("ff0\r\n" & payload & "\r\n")
-      sleep(20)
+      sleep(20) # separates the TCP segments, so each lands in its own recv
       socket.sendAll("0\r\n\r\n")
       let response = socket.recvUntilClose()
       doAssert response.startsWith("HTTP/1.1 200"), repr(response)
@@ -222,9 +222,9 @@ proc requesterProc() =
         "POST /x HTTP/1.1\r\nHost: l\r\nTransfer-Encoding: chunked\r\n" &
         "Connection: close\r\n\r\n"
       )
-      sleep(20)
+      sleep(20) # separates the TCP segments, so each lands in its own recv
       socket.sendAll("0;" & repeat('x', 4083) & "\r\n")
-      sleep(20)
+      sleep(20) # separates the TCP segments, so each lands in its own recv
       socket.sendAll("\r\n")
       let response = socket.recvUntilClose()
       doAssert response.startsWith("HTTP/1.1 200"), repr(response)

@@ -34,6 +34,15 @@ proc handler(request: Request) =
     sleep(10)
   request.respond(200, body = "slow")
 
+template pollUntil(cond: untyped, ms: int): bool =
+  ## Polls `cond` every 10 ms until it holds or `ms` elapses.
+  var ok = cond
+  for _ in 0 ..< ms div 10:
+    if ok: break
+    sleep(10)
+    ok = cond
+  ok
+
 proc websocketHandler(
   websocket: qummy.WebSocket,
   event: WebSocketEvent,
@@ -77,7 +86,8 @@ proc requesterProc() =
     busy.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     doAssert waitFor(slowStarted, 1, 3000), "the worker never started"
     waiting.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-    sleep(100)
+    doAssert pollUntil(server.queuedTaskCount() >= maxQueuedTasks, 3000),
+      "the second request never reached the task queue"
 
     # Closing a socket makes the server tear it down, which posts Error and
     # Close through `postWebSocketUpdate`. With the queue full those become
@@ -86,8 +96,11 @@ proc requesterProc() =
       socket.close()
     sockets.setLen(0) # the finally block must not close these fds again
 
-    # Teardown runs in the select loop; give it a moment to hit the queue.
-    sleep(300)
+    # Teardown runs in the select loop; wait until it has hit the bound before
+    # the worker is freed, otherwise the posts would find a free worker.
+    doAssert pollUntil(
+      server.websocketsDropped() >= websockets - maxAwaitingDispatch, 3000),
+      "only " & $server.websocketsDropped() & " teardowns were dropped"
   finally:
     discard releaseWorker.fetchAdd(1, moRelease)
     busy.close()
@@ -101,18 +114,11 @@ proc requesterProc() =
   # `maxAwaitingDispatch` of the eight can reach the handler.
   doAssert waitFor(closeEvents, 1, 15_000),
     "none of the retained connections got onClose"
-  # Let delivery settle: wait until the count stops moving for 2 s.
-  var
-    last = -1
-    stable = 0
-  while stable < 200:
-    sleep(10)
-    let current = closeEvents.load(moRelaxed)
-    if current == last:
-      inc stable
-    else:
-      stable = 0
-      last = current
+  # Each connection is either dropped or retained, and every retained one gets
+  # its onClose: wait for exactly that many.
+  doAssert waitFor(closeEvents, websockets - server.websocketsDropped(), 15_000),
+    $closeEvents.load(moRelaxed) & " onClose for " & $server.websocketsDropped() &
+    " dropped, want " & $websockets & " in total"
   let delivered = closeEvents.load(moRelaxed)
   doAssert delivered <= maxAwaitingDispatch,
     $delivered & " of " & $websockets & " churned connections got onClose, " &

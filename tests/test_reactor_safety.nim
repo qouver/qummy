@@ -56,7 +56,7 @@ block:
       defer: sock.close()
       # Trigger srWouldBlock on a large response so Write is armed alongside Read.
       sock.sendAll("GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n")
-      sleep(10)
+      sleep(10) # puts Request 2 in a later TCP segment than Request 1
       # Send Request 2 while Response 1 is still pending in kernel/outgoingBuffers,
       # then drain both responses so Write and Read fire together on the reactor.
       sock.sendAll("GET /small HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -77,7 +77,7 @@ block:
   var failedMsg = ""
 
   proc slowH(request: Request) {.gcsafe.} =
-    sleep(300)
+    sleep(300) # keeps both requests in flight when the reactor fails
     request.respond(200, body = "ok")
 
   proc runSrv() {.thread.} =
@@ -101,7 +101,11 @@ block:
   try:
     sock1.sendAll("GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n")
     sock2.sendAll("GET /b HTTP/1.1\r\nHost: localhost\r\n\r\n")
-    sleep(30)
+    # Both requests are inside the handler, so the clients hold open sockets.
+    for _ in 0 ..< 300:
+      if srv.busyWorkerCount() >= 2: break
+      sleep(10)
+    doAssert srv.busyWorkerCount() >= 2, "the requests never reached a worker"
     let t0 = getMonoTime().ticks
     # Simulate another reactor failing: secondary reactors must exit immediately
     # instead of entering a 10s shutdown drain.
