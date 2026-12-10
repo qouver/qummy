@@ -14,7 +14,11 @@ const
   portDotfiles = Port(8172)
   portPrecompressed = Port(8173)
 
-let testDir = "/tmp/qummy_static_files_" & $getCurrentProcessId()
+let testDir = getTempDir() / ("qummy_static_files_" & $getCurrentProcessId())
+
+# Assigned in the try/finally at the end, so the fixture is removed even when
+# serve raises.
+var serverPrecompressed, serverDefault, serverDotfiles: Server
 
 proc setupFixture() =
   if dirExists(testDir):
@@ -46,7 +50,9 @@ proc setupFixture() =
       (".hidden" / "data.txt").cstring, (testDir / "hidden-link").cstring
     )
     discard symlink("/dev/zero".cstring, (testDir / "dev-link").cstring)
-    discard symlink("../../etc/hosts".cstring, (testDir / "rel-escape").cstring)
+    # Enough `..` to reach / from any temp dir depth (`..` at / stays at /).
+    discard symlink(("../".repeat(32) & "etc/hosts").cstring,
+      (testDir / "rel-escape").cstring)
     discard symlink("loop-b".cstring, (testDir / "loop-a").cstring)
     discard symlink("loop-a".cstring, (testDir / "loop-b").cstring)
     # Sidecar symlinks: escaping the root or pointing at a dotfile must never
@@ -86,8 +92,6 @@ block parseHttpDateEdgeCases:
   ]:
     doAssert parseHttpDate(bad) == -1'i64, "expected -1 for " & repr(bad)
 
-setupFixture()
-
 block negotiateEncodingsUnit:
   template ranked(header: string): array[2, string] =
     negotiateEncodings(header, allowBrotli = true, allowGzip = true)
@@ -119,7 +123,6 @@ block negotiateEncodingsUnit:
 var preCfg = defaultStaticDirConfig()
 preCfg.precompressedBrotli = true
 preCfg.precompressedGzip = true
-let serverPrecompressed = newServer(staticDirHandler(testDir, "/static", preCfg))
 
 proc clientPrecompressedProc() {.thread.} =
   serverPrecompressed.waitUntilReady()
@@ -239,12 +242,6 @@ proc clientPrecompressedProc() {.thread.} =
   echo "  precompressed sidecars: ok"
   serverPrecompressed.close()
 
-var precompressedThread: Thread[void]
-createThread(precompressedThread, clientPrecompressedProc)
-serverPrecompressed.serve(portPrecompressed)
-joinThread(precompressedThread)
-
-let serverDefault = newServer(staticDirHandler(testDir, "/static"))
 
 proc clientDefaultProc() {.thread.} =
   serverDefault.waitUntilReady()
@@ -307,14 +304,6 @@ proc clientDefaultProc() {.thread.} =
 
   serverDefault.close()
 
-var defaultThread: Thread[void]
-createThread(defaultThread, clientDefaultProc)
-serverDefault.serve(portDefault)
-joinThread(defaultThread)
-
-var allowDotCfg = defaultStaticDirConfig()
-allowDotCfg.allowDotfiles = true
-let serverDotfiles = newServer(staticDirHandler(testDir, "/static", allowDotCfg))
 
 proc clientDotfilesProc() {.thread.} =
   serverDotfiles.waitUntilReady()
@@ -338,8 +327,24 @@ proc clientDotfilesProc() {.thread.} =
   echo "test_static_files: PASS"
   serverDotfiles.close()
 
-var dotfilesThread: Thread[void]
-createThread(dotfilesThread, clientDotfilesProc)
-serverDotfiles.serve(portDotfiles)
-joinThread(dotfilesThread)
-removeDir(testDir)
+var precompressedThread, defaultThread, dotfilesThread: Thread[void]
+setupFixture()
+try:
+  serverPrecompressed = newServer(staticDirHandler(testDir, "/static", preCfg))
+  createThread(precompressedThread, clientPrecompressedProc)
+  serverPrecompressed.serve(portPrecompressed)
+  joinThread(precompressedThread)
+
+  serverDefault = newServer(staticDirHandler(testDir, "/static"))
+  createThread(defaultThread, clientDefaultProc)
+  serverDefault.serve(portDefault)
+  joinThread(defaultThread)
+
+  var allowDotCfg = defaultStaticDirConfig()
+  allowDotCfg.allowDotfiles = true
+  serverDotfiles = newServer(staticDirHandler(testDir, "/static", allowDotCfg))
+  createThread(dotfilesThread, clientDotfilesProc)
+  serverDotfiles.serve(portDotfiles)
+  joinThread(dotfilesThread)
+finally:
+  removeDir(testDir)

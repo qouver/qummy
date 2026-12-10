@@ -13,8 +13,10 @@ when defined(posix):
 when defined(posix):
   const port = Port(8310)
 
-  proc testDir(): string = "/tmp/qummy_sendfile_test_" & $getCurrentProcessId()
-  proc outsideDir(): string = "/tmp/qummy_sendfile_outside_" & $getCurrentProcessId()
+  proc testDir(): string =
+    getTempDir() / ("qummy_sendfile_test_" & $getCurrentProcessId())
+  proc outsideDir(): string =
+    getTempDir() / ("qummy_sendfile_outside_" & $getCurrentProcessId())
 
   proc makeFile(path, content: string) =
     writeFile(path, content)
@@ -266,10 +268,12 @@ when defined(posix):
     server.close()
 
   var clientThread: Thread[void]
-  createThread(clientThread, clientProc)
-  server.serve(port)
-  joinThread(clientThread)
-  removeDir(testDir())
-  removeDir(outsideDir())
+  try:
+    createThread(clientThread, clientProc)
+    server.serve(port)
+    joinThread(clientThread)
+  finally:
+    removeDir(testDir())
+    removeDir(outsideDir())
 else:
   echo "test_sendfile: skipped, needs POSIX"
