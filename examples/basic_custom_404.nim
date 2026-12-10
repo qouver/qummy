@@ -6,7 +6,6 @@ import qummy, qummy/routers, qummy/helpers
 ## `errorHandler` (500) responses.
 
 proc custom404(request: Request) =
-  ## This is a custom 404 handler
   const body = "<h1>I'm not here</h1>"
 
   var headers: HttpHeaders
@@ -23,10 +22,8 @@ proc indexHandler(request: Request) =
 
 var router: Router
 
-# Custom 404 handler
 router.notFoundHandler = custom404
 
-# Normal routes
 router.get("/", indexHandler)
 
 let server = newServer(router)

@@ -10,7 +10,7 @@ import qummy, qummy/routers, std/locks, std/sets, std/tables, std/selectors, rea
 ## is used. (Check out the Redis docs on that to learn more.)
 ##
 ## This server sends a heartbeat message to websocket clients at least every 30
-## seconds. This ensure the connection stays open and active in a way websocket
+## seconds. This keeps the connection open and active in a way websocket
 ## clients can check (for example, websocket Ping/Pong is not visible to JS).
 
 const
