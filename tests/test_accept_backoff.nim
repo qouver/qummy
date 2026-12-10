@@ -1,20 +1,12 @@
-## Under fd exhaustion the accept path must back off
-## instead of spinning a core per reactor, the failure counter must actually
-## count, and the server must recover as soon as descriptors free up. The
-## test drives real EMFILE by dropping RLIMIT_NOFILE to two descriptors
-## above the ones already open: two connections are accepted (consuming
-## both), later ones fail. POSIX only.
+## Under fd exhaustion (EMFILE) the accept path must back off instead of
+## spinning a core per reactor, count each failure, and recover as soon as
+## descriptors free up. RLIMIT_NOFILE is dropped to two descriptors above the
+## open ones, so two connections are accepted and later ones fail. POSIX only.
 ##
-## The listener is an AF_UNIX socket: the accept/backoff code is the same
-## as for TCP, but a private socket path makes the two-descriptor window
-## immune to stray connections from other processes on a shared machine
-## (observed as flaky failures when a foreign connect consumed a slot).
-##
-## Platform note: Linux keeps a connection queued across a failed accept
-## (and re-reports the listener, which is what spun pre-fix); macOS drops
-## it and never re-reports. The backoff handles both — deregister for
-## 100ms, then re-register and probe — so the assertions here stick to what
-## both kernels guarantee.
+## The listener is an AF_UNIX socket, so a private path keeps stray
+## connections from other processes out of the two-descriptor window.
+## Linux keeps a connection queued across a failed accept and macOS drops it;
+## the assertions stick to what both kernels guarantee.
 
 import qummy, std/os
 
@@ -33,9 +25,12 @@ when defined(posix):
         inc result
 
   proc main() =
+    var cfg = defaultServerConfig()
+    cfg.ioThreads = 1
+    cfg.workerThreads = 2
     let server = newServer(
       handler, nil, nil,
-      serverConfig(ioThreads = 1, workerThreads = 2)
+      cfg
     )
     var serverThread: Thread[tuple[server: Server, path: string]]
     proc serveThread(arg: tuple[server: Server, path: string]) {.thread.} =
@@ -88,8 +83,7 @@ when defined(posix):
 
     # With no new arrivals the failure count must stay near-flat: the
     # backoff retries at 100ms at worst (Linux, where the backlog stays
-    # queued); the pre-fix Linux spin retried every pass, thousands per
-    # second, pinning a core per reactor.
+    # queued); a spin would retry thousands of times per second.
     let failuresAtStart = server.acceptFailureCount()
     sleep(1200)
     let failuresAfter = server.acceptFailureCount()
@@ -101,18 +95,18 @@ when defined(posix):
     # the re-registered listener or the backoff-expiry probe.
     for i in 0 ..< 8:
       clients[i].close()
-    clients[7] = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
-    doAssert clients[7] != osInvalidSocket
-    connectClient(clients[7])
+    let recoveredSock = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
+    doAssert recoveredSock != osInvalidSocket
+    connectClient(recoveredSock)
     sendAll(
-      clients[7], "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+      recoveredSock, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
     )
-    let recovered = recvUntilClose(clients[7])
+    let recovered = recvUntilClose(recoveredSock)
     doAssert recovered.contains("HTTP/1.1 200") and recovered.contains("ok"), recovered
 
     lim.rlim_cur = originalSoft
     doAssert setrlimit(RLIMIT_NOFILE, lim) == 0
-    clients[7].close()
+    recoveredSock.close()
     server.close()
     joinThread(serverThread)
 

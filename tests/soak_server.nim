@@ -1,6 +1,5 @@
-# Probe server for tests/soak.py. Not a test: it has no pass/fail verdict, and
-# `nimble test` only discovers tests/test_*.nim, so this file is never compiled
-# by CI.
+# Probe server for tests/soak.py, which builds and runs it. Not a test: it has
+# no pass/fail verdict, and `nimble test` only discovers tests/test_*.nim.
 #
 # Routes:
 #   /fast   200 "fast"
@@ -58,8 +57,8 @@ proc handler(request: Request) {.gcsafe.} =
     else:
       request.respondFile($cast[cstring](unsafeAddr filePathBuf[0]))
   elif request.path == "/slow":
-    if not armRequested.exchange(true):
-      discard # the watcher thread performs the close, never the handler
+    # The watcher thread performs the close, never the handler.
+    discard armRequested.exchange(true)
     sleep(1000)
     request.respond(200, body = "slow")
   else:
@@ -94,34 +93,17 @@ let
   # A held idle socket must not be swept, otherwise the population the sweep
   # scale phase measures against disappears inside its own measurement window.
   noTimeouts = parseInt(getEnv("QSOAK_NO_TIMEOUTS", "0"))
-server =
-  if workers > 0:
-    newServer(
-      handler,
-      wsHandler,
-      config = serverConfig(
-        workerThreads = workers,
-        ioThreads = ioThreads,
-        maxConnections = maxConnections,
-        maxQueuedTasks = maxQueuedTasks,
-        headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
-        bodyTimeout = (if noTimeouts > 0: 0.0 else: 60.0),
-        idleTimeout = (if noTimeouts > 0: 0.0 else: 10.0)
-      )
-    )
-  else:
-    newServer(
-      handler,
-      wsHandler,
-      config = serverConfig(
-        ioThreads = ioThreads,
-        maxConnections = maxConnections,
-        maxQueuedTasks = maxQueuedTasks,
-        headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
-        bodyTimeout = (if noTimeouts > 0: 0.0 else: 60.0),
-        idleTimeout = (if noTimeouts > 0: 0.0 else: 10.0)
-      )
-    )
+var cfg = defaultServerConfig()
+if workers > 0:
+  cfg.workerThreads = workers
+cfg.ioThreads = ioThreads
+cfg.maxConnections = maxConnections
+cfg.maxQueuedTasks = maxQueuedTasks
+if noTimeouts > 0:
+  cfg.headerTimeout = 0.0
+  cfg.bodyTimeout = 0.0
+  cfg.idleTimeout = 0.0
+server = newServer(handler, wsHandler, config = cfg)
 if getEnv("QSOAK_ARM_MS") != "":
   createThread(watcher, watchForArm)
 server.serve(Port(parseInt(paramStr(1))), "127.0.0.1")

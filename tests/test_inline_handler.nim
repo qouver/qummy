@@ -62,33 +62,18 @@ proc serveProc() {.thread.} =
   except Exception as e:
     raise e
 
-proc readUntilEof(sock: SocketHandle, ms: int): (string, bool) =
-  var buf = newString(4096)
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  while true:
-    let remaining = int((deadline - getMonoTime().ticks) div 1_000_000)
-    if remaining <= 0:
-      return (result[0], false)
-    var readable = @[sock]
-    if selectRead(readable, remaining) == 0:
-      return (result[0], false)
-    let n = sock.recv(buf[0].addr, buf.len.cint, 0)
-    if n <= 0:
-      return (result[0], true)
-    result[0].add buf[0 ..< n]
-
 # Part 1: inlineHandler = true with workerThreads = 0 (pure HTTP, zero workers).
 block:
   unrespondedLogs.store(0, moRelease)
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 0
+  cfg.idleTimeout = 2.0
+  cfg.shutdownDrainTimeout = 2.0
+  cfg.inlineHandler = true
   activeServer = newServer(
     httpHandler,
     logHandler = logHandler,
-    config = serverConfig(
-      workerThreads = 0,
-      idleTimeout = 2.0,
-      shutdownDrainTimeout = 2.0,
-      inlineHandler = true
-    )
+    config = cfg
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
@@ -215,15 +200,15 @@ block:
 block:
   wsOpens.store(0, moRelease)
   wsCloses.store(0, moRelease)
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.shutdownDrainTimeout = 2.0
+  cfg.inlineHandler = true
   activeServer = newServer(
     httpHandler,
     websocketHandler = wsHandler,
     logHandler = logHandler,
-    config = serverConfig(
-      workerThreads = 2,
-      shutdownDrainTimeout = 2.0,
-      inlineHandler = true
-    )
+    config = cfg
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()

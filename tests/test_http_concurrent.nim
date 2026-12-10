@@ -1,6 +1,9 @@
 import httpclient, jsony, qummy, std/random
+from std/times import getTime, toUnix
 
-randomize()
+let seed = getTime().toUnix
+randomize(seed)
+echo "test_http_concurrent seed: ", seed
 
 type TestObject = object
   val: int

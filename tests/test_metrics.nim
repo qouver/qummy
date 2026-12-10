@@ -129,9 +129,9 @@ proc clientProc() {.thread.} =
   let scrape = exchange(port,
     "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   doAssert scrape.startsWith("HTTP/1.1 200"), scrape
-  # The `/metrics` request itself is counted before its handler builds the
-  # body, so both counters are read as "at least one" rather than an exact
-  # number that would depend on dispatch order.
+  # The `/metrics` request itself is counted in requests_total before its
+  # handler builds the body, so that counter is only bounded from below. Its
+  # own 2xx response is not counted yet, so 2xx is exactly the earlier GET.
   proc metricValue(name: string): int =
     for line in scrape.split('\n'):
       if line.startsWith(name & " "):

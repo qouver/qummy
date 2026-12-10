@@ -11,10 +11,9 @@ const
 proc handler(request: Request) =
   request.respond(200, body = "ok")
 
-let server = newServer(
-  handler,
-  config = serverConfig(maxBodyLen = bodyLimit)
-)
+var cfg = defaultServerConfig()
+cfg.maxBodyLen = bodyLimit
+let server = newServer(handler, config = cfg)
 
 proc clientProc() {.thread.} =
   server.waitUntilReady()

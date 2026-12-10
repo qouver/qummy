@@ -2,8 +2,8 @@
 ## flush, `maxQueuedLines` bounding with `droppedLines()` and one-shot stderr
 ## reporting, write-error one-shot stderr reporting, and multithreaded close.
 
-import qummy/common, qummy/fileloggers, qummy/log_escape
-import std/[json, os, osproc, sequtils, strutils, unicode]
+import qummy/common, qummy/fileloggers, qummy/log_escape, ./raw_tcp
+import std/[json, os, sequtils, strutils, unicode]
 when defined(posix):
   import std/posix
 
@@ -11,27 +11,6 @@ proc tempPath(tag: string): string =
   getTempDir() / ("qummy-filelogger-" & tag & "-" & $getCurrentProcessId() & ".log")
 
 when defined(posix):
-  template captureStderr(tag: string, body: untyped): string =
-    block:
-      let capturePath = tempPath("stderr-" & tag)
-      removeFile(capturePath)
-      let saved = dup(STDERR_FILENO)
-      doAssert saved >= 0, "dup(stderr) failed"
-      let fd = open(capturePath.cstring, O_WRONLY or O_CREAT or O_TRUNC, 0o600)
-      doAssert fd >= 0, "open capture file failed"
-      doAssert dup2(fd, STDERR_FILENO) >= 0, "dup2 failed"
-      discard close(fd)
-      flushFile(stderr)
-      try:
-        body
-      finally:
-        flushFile(stderr)
-        discard dup2(saved, STDERR_FILENO)
-        discard close(saved)
-      let output = readFile(capturePath)
-      removeFile(capturePath)
-      output
-
   proc drainPipeProc(readFd: cint) {.thread.} =
     var buf: array[4096, char]
     while true:

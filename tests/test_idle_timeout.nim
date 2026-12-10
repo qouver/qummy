@@ -1,9 +1,9 @@
-## Stability row 1 & AUD-STB-03: idle silence uses `idleTimeout`, while
-## `headerTimeout` and `bodyTimeout` enforce total phase deadlines so 1-byte
-## Slowloris/Slow-POST trickles cannot pin connections indefinitely. A normal
-## upload that finishes inside `bodyTimeout` still gets 200.
+## Idle silence uses `idleTimeout`, while `headerTimeout` and `bodyTimeout`
+## enforce total phase deadlines so 1-byte Slowloris/Slow-POST trickles cannot
+## pin connections (AUD-STB-03). An upload that finishes inside `bodyTimeout`
+## still gets 200.
 
-import qummy, ./raw_tcp, std/monotimes, std/nativesockets, std/os, std/strutils
+import qummy, ./raw_tcp, std/nativesockets, std/os, std/strutils
 
 const
   port = Port(8098)
@@ -16,24 +16,11 @@ proc handler(request: Request) =
   else:
     request.respond(200, body = "fast")
 
-let server = newServer(
-  handler,
-  config = serverConfig(
-    headerTimeout = 1.0,
-    bodyTimeout = 2.0,
-    idleTimeout = 1.0
-  )
-)
-
-proc closedWithin(socket: SocketHandle, ms: int): bool =
-  ## True when the server closes the connection within `ms`.
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  var buffer = newString(64)
-  while getMonoTime().ticks < deadline:
-    var readable = @[socket]
-    if selectRead(readable, 50) > 0:
-      if socket.recv(buffer[0].addr, buffer.len.cint, 0) <= 0:
-        return true
+var cfg = defaultServerConfig()
+cfg.headerTimeout = 1.0
+cfg.bodyTimeout = 2.0
+cfg.idleTimeout = 1.0
+let server = newServer(handler, config = cfg)
 
 var requesterThread: Thread[void]
 

@@ -2,35 +2,25 @@
 ## with clean `remoteAddress` rendering alongside `127.0.0.1` IPv4 regression.
 
 import qummy, ./raw_tcp
-import std/[nativesockets, os]
+import std/nativesockets
 
 const port = Port(8151)
 
 type ServeArgs = tuple[server: Server, address: string]
 
-proc openSocket(host: string, domain: Domain, port: Port): SocketHandle =
-  result = createNativeSocket(
-    domain, SockType.SOCK_STREAM, Protocol.IPPROTO_TCP, false
-  )
-  if result == osInvalidSocket:
-    raiseOSError(osLastError())
-  let ai = getAddrInfo(
-    host, port, domain, SockType.SOCK_STREAM, Protocol.IPPROTO_TCP
-  )
-  try:
-    if result.connect(ai.ai_addr, ai.ai_addrlen.SockLen) < 0:
-      result.close()
-      raiseOSError(osLastError())
-  finally:
-    freeAddrInfo(ai)
-
 proc exchangeOn(host: string, domain: Domain, port: Port, req: string): string =
-  let sock = openSocket(host, domain, port)
+  let sock = openTcpSocket(port, host = host, domain = domain)
   try:
     sock.sendAll(req)
     result = sock.recvUntilClose()
   finally:
     sock.close()
+
+proc testConfig(ioThreads = defaultServerConfig().ioThreads): ServerConfig =
+  result = defaultServerConfig()
+  result.workerThreads = 2
+  result.ioThreads = ioThreads
+  result.shutdownDrainTimeout = 1.0
 
 proc handler(request: Request) {.gcsafe.} =
   case request.httpMethod
@@ -49,7 +39,7 @@ proc serveProc(args: ServeArgs) {.thread.} =
 
 # 1. IPv6 loopback (::1): GET and POST + remoteAddress rendering.
 block:
-  let server = newServer(handler, config = serverConfig(workerThreads = 2, shutdownDrainTimeout = 1.0))
+  let server = newServer(handler, config = testConfig())
   var t: Thread[ServeArgs]
   createThread(t, serveProc, (server, "::1"))
   server.waitUntilReady()
@@ -78,11 +68,7 @@ block:
 block:
   let server = newServer(
     handler,
-    config = serverConfig(
-      workerThreads = 2,
-      ioThreads = 2,
-      shutdownDrainTimeout = 1.0
-    )
+    config = testConfig(ioThreads = 2)
   )
   var t: Thread[ServeArgs]
   createThread(t, serveProc, (server, "::1"))
@@ -102,7 +88,7 @@ block:
 
 # 3. IPv6 dual-stack wildcard (::): accepts IPv6 ::1 (and IPv4 127.0.0.1 when OS allows).
 block:
-  let server = newServer(handler, config = serverConfig(workerThreads = 2, shutdownDrainTimeout = 1.0))
+  let server = newServer(handler, config = testConfig())
   var t: Thread[ServeArgs]
   createThread(t, serveProc, (server, "::"))
   server.waitUntilReady()
@@ -128,7 +114,7 @@ block:
 
 # 4. IPv4 127.0.0.1 regression.
 block:
-  let server = newServer(handler, config = serverConfig(workerThreads = 2, shutdownDrainTimeout = 1.0))
+  let server = newServer(handler, config = testConfig())
   var t: Thread[ServeArgs]
   createThread(t, serveProc, (server, "127.0.0.1"))
   server.waitUntilReady()

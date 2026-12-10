@@ -1,16 +1,10 @@
-## Plan-performance row 4: nothing in the process counted why a connection was
-## closed, so the 100k+ read errors wrk reports at -c4000 could not be
-## attributed to this server or to the client. With `QUMMY_CLOSE_REASONS=1` the
-## select loop prints one line per reason at exit, counting each connection
-## once, at the place that closed it. Counters only: this test also pins that
-## the close itself is unchanged, a normal 200 still arrives and a refused
-## request still closes.
+## With `QUMMY_CLOSE_REASONS=1` the select loop prints one counter line per
+## close reason at exit, counting each connection once at the place that closed
+## it. Counters only: a normal 200 still arrives and a refused request still
+## closes. Without the variable, stderr stays silent.
 
 import qummy, ./raw_tcp
 import std/[nativesockets, os, sequtils, strutils]
-when defined(posix):
-  import std/posix
-
 when defined(posix):
   const port = Port(8129)
 
@@ -41,42 +35,31 @@ when defined(posix):
 
     server.close()
 
-  proc captureStderr(env: string): string =
-    let path = getTempDir() / "qummy-close-reasons-" & $getCurrentProcessId() & ".txt"
-    removeFile(path)
-    let saved = dup(STDERR_FILENO)
-    doAssert saved >= 0, "dup(stderr) failed"
-    let fd = open(path.cstring, O_WRONLY or O_CREAT or O_TRUNC, 0o600)
-    doAssert fd >= 0, "open failed"
-    doAssert dup2(fd, STDERR_FILENO) >= 0, "dup2 failed"
-    discard close(fd)
-    flushFile(stderr)
+  proc captureWithEnv(env: string): string =
+    ## Stderr written while one server serves the requests above, with
+    ## `QUMMY_CLOSE_REASONS` set to `env` (or unset when empty).
+    captureStderr("close-reasons"):
+      if env.len == 0:
+        delEnv("QUMMY_CLOSE_REASONS")
+      else:
+        putEnv("QUMMY_CLOSE_REASONS", env)
 
-    if env.len == 0:
-      delEnv("QUMMY_CLOSE_REASONS")
-    else:
-      putEnv("QUMMY_CLOSE_REASONS", env)
-
-    activeServer = newServer(handler, config = serverConfig(workerThreads = 2))
-    var requesterThread: Thread[void]
-    createThread(requesterThread, requesterProc)
-    activeServer.serve(port)
-    joinThread(requesterThread)
-
-    flushFile(stderr)
-    discard dup2(saved, STDERR_FILENO)
-    discard close(saved)
-    result = readFile(path)
-    removeFile(path)
+      var cfg = defaultServerConfig()
+      cfg.workerThreads = 2
+      activeServer = newServer(handler, config = cfg)
+      var requesterThread: Thread[void]
+      createThread(requesterThread, requesterProc)
+      activeServer.serve(port)
+      joinThread(requesterThread)
 
   block:
     # Off by default: a library user's stderr stays what it was.
-    let silent = captureStderr("").strip()
+    let silent = captureWithEnv("").strip()
     doAssert silent.len == 0, "no histogram without QUMMY_CLOSE_REASONS: " & repr(silent)
     echo "  without the environment variable: nothing on stderr"
 
   block:
-    let output = captureStderr("1")
+    let output = captureWithEnv("1")
     let lines = output.splitLines().filterIt(it.len > 0)
     doAssert lines.len >= 3, "expected a header and a line per reason, got:\n" & output
     doAssert "connection close reasons" in lines[0], repr(lines[0])

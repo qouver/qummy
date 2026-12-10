@@ -5,13 +5,9 @@
 import qummy, qummy/cookies, ./raw_tcp
 import std/strutils
 
-proc raisesValueError(body: proc()) =
-  var raised = false
-  try:
-    body()
-  except ValueError:
-    raised = true
-  doAssert raised, "expected ValueError"
+template raisesValueError(expr: untyped) =
+  doAssertRaises(ValueError):
+    discard expr
 
 block parseSkipsMalformedPairsAndKeepsFirst:
   doAssert parseCookies("a=1; b=2") == @[("a", "1"), ("b", "2")]
@@ -48,26 +44,26 @@ block formatEmitsOnlyThePartsThatWereSet:
   doAssert not directFormatted.contains("Max-Age=0"), directFormatted
 
 block browserRejectedCombinationsRaise:
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", sameSite = ssNone)))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("__Host-a", "1", domain = "example.test", secure = true)))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("__Host-a", "1", path = "/sub", secure = true)))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("__Host-a", "1", secure = false)))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("__Secure-a", "1", secure = false)))
   # P2-11: RFC 6265bis ASCII case-insensitive prefix enforcement.
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("__host-a", "1", secure = false)))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("__HOST-a", "1", path = "/sub", secure = true)))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("__hOsT-a", "1", domain = "example.test", secure = true)))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("__SECURE-a", "1", secure = false)))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("__secure-a", "1", secure = false)))
   doAssert formatSetCookie(newCookie("__host-a", "1", secure = true)).startsWith(
     "__host-a=1; Path=/")
@@ -83,34 +79,34 @@ block browserRejectedCombinationsRaise:
   ).endsWith("Secure; SameSite=None")
 
 block headerInjectionIsRejected:
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1\r\nSet-Cookie: admin=1")))
-  raisesValueError(proc() = discard formatSetCookie(newCookie("a", "1; Secure")))
-  raisesValueError(proc() = discard formatSetCookie(newCookie("a b", "1")))
-  raisesValueError(proc() = discard formatSetCookie(newCookie("", "1")))
-  raisesValueError(proc() = discard formatSetCookie(newCookie("a", "v\nlue")))
-  raisesValueError(proc() = discard formatSetCookie(newCookie("a", "va\x00lue")))
+  raisesValueError(formatSetCookie(newCookie("a", "1; Secure")))
+  raisesValueError(formatSetCookie(newCookie("a b", "1")))
+  raisesValueError(formatSetCookie(newCookie("", "1")))
+  raisesValueError(formatSetCookie(newCookie("a", "v\nlue")))
+  raisesValueError(formatSetCookie(newCookie("a", "va\x00lue")))
   # Path and Domain must reject CTLs (< 0x20, 0x7F) and ';'.
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", path = "/\r\nSet-Cookie: evil=1")))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", path = "/; Secure")))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", path = "/\x7f")))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", path = "/\x00")))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", domain = "example.test\r\nX-Inject: 1")))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", domain = "example.test; HttpOnly")))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", domain = "example.test\x7f")))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", domain = "example.test\t")))
   # P2-11: Non-ASCII bytes (>= 0x80) in Path/Domain are rejected.
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", path = "/caf\xC3\xA9")))
-  raisesValueError(proc() = discard formatSetCookie(
+  raisesValueError(formatSetCookie(
     newCookie("a", "1", domain = "ex\x80ample.test")))
 
 block repeatedSetCookieIsSeparateLinesAndParsesBack:
@@ -154,14 +150,11 @@ block deleteCookieExpiresImmediately:
   doAssert prefixedSecure["Set-Cookie"].contains("; Secure")
 
   # __Host- still rejects non-root path or Domain.
-  raisesValueError(proc() =
-    var bad: HttpHeaders
+  var bad: HttpHeaders
+  doAssertRaises(ValueError):
     bad.deleteCookie("__Host-session", domain = "example.test")
-  )
-  raisesValueError(proc() =
-    var bad: HttpHeaders
+  doAssertRaises(ValueError):
     bad.deleteCookie("__Host-session", path = "/sub")
-  )
   # P2-11: Case-insensitive __host- / __SECURE- auto-Secure in deleteCookie.
   var lowerHost: HttpHeaders
   lowerHost.deleteCookie("__host-session")

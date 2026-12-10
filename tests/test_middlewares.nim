@@ -72,17 +72,6 @@ proc buildRouter(): Router =
   )
   router
 
-proc headerValues(raw: string, name: string): seq[string] =
-  ## Every header line with this name, in wire order, values trimmed.
-  for line in raw.split("\r\n"):
-    let idx = line.find(':')
-    if idx > 0 and cmpIgnoreCase(line[0 ..< idx], name) == 0:
-      result.add line[idx + 1 .. ^1].strip()
-
-proc headerValue(raw: string, name: string): string =
-  let values = headerValues(raw, name)
-  if values.len > 0: values[0] else: ""
-
 proc ask(requestLine: string, extra = ""): string =
   exchange(
     port,
@@ -215,7 +204,7 @@ proc clientProc() {.thread.} =
   block middlewaresReExportsRateLimit:
     let rl = newRateLimiter(defaultRateLimitConfig())
     doAssert rl != nil
-    rl.destroy()
+    rl.close()
 
   block recoveryDoesNotRewriteACommittedResponse:
     let raw = ask("GET /raise-after HTTP/1.1")
@@ -337,7 +326,7 @@ block recoveryWithNilServerDoesNotCrash:
 
 # QW-1: accessLogMiddleware. Lines are captured through the server's
 # logHandler; the log runs in a `finally` after `next` returns, so a line can
-# land after the response bytes — assertions poll for the line they need
+# land after the response bytes; assertions poll for the line they need
 # instead of assuming it is already there.
 
 var

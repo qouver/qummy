@@ -1,15 +1,11 @@
-## Stability row 4: `close()` must deliver the response already in flight and
-## then stop, instead of destroying the selector and every client socket at
-## once. Both halves are measured here, plus the two edges that come with a
-## drain: the deadline that bounds a peer which stopped reading, and the fresh
-## connection that must be refused once the shutdown has begun.
+## `close()` must deliver the response already in flight and then stop, and a
+## peer that stopped reading cannot hold the shutdown past the drain deadline.
 ##
-## (a) is the soak acceptance: a `/slow` request is in flight when `close()` is
-## called at +300 ms; the client must still read `200` with body `slow`, and the
-## process must be gone within 11 s of the close. (c) rides along in the same
-## window: a fresh connect while the drain is open is refused, not accepted.
-## (b) is the deadline: a peer that never reads a 4 MB response cannot hold the
-## shutdown, so `serve` returns inside ~2 s and the peer did not get the body.
+## (a) A `/slow` request is in flight when `close()` is called at +300 ms: the
+## client still reads `200` with body `slow`, serve returns within 11 s, and a
+## fresh connect during the drain is refused.
+## (b) A peer that never reads a 4 MB response is cut off by the deadline, so
+## serve returns inside ~2 s and the peer did not get the body.
 
 import qummy, ./raw_tcp
 import std/atomics, std/monotimes, std/nativesockets, std/os, std/strutils
@@ -22,7 +18,6 @@ const
 
 var
   server: Server
-  served: Atomic[bool]
   serveFinished: Atomic[bool]
   # Module scope, not a local in `startServing`: `createThread` hands the OS
   # thread `addr(t)` and the thread reads `dataFn` from it after it starts. A
@@ -44,18 +39,16 @@ proc handler(request: Request) {.gcsafe.} =
 proc serveProc() {.thread.} =
   try:
     server.serve(port)
-  except Exception as e:
+  except Exception:
     discard
   serveFinished.store(true, moRelaxed)
 
 proc startServing(server: Server) =
-  served.store(false, moRelaxed)
   serveFinished.store(false, moRelaxed)
   createThread(serveThread, serveProc)
   server.waitUntilReady()
-  # The thread handle is not joined: `serve` returning is observed through
-  # `serveFinished`, and the process exits with the test. It must stay alive
-  # until then, which is why it is not a local here.
+  # `serve` returning is observed through `serveFinished`; the caller joins
+  # `serveThread` afterwards.
 
 proc waitServeFinished(ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
@@ -106,7 +99,9 @@ block:
 
 # (b) a peer that never reads cannot hold the shutdown beyond the deadline.
 block:
-  server = newServer(handler, config = serverConfig(shutdownDrainTimeout = smallDrainS))
+  var cfg = defaultServerConfig()
+  cfg.shutdownDrainTimeout = smallDrainS
+  server = newServer(handler, config = cfg)
   server.startServing()
   let client = openTcpSocket(port, receiveBufferBytes = 1024)
   client.sendAll("GET /big HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")

@@ -1,6 +1,4 @@
-## Stability row 2, part 2: a request past `maxQueuedTasks` is answered 503
-## instead of being queued. Before this, `postTask` appended with no bound, so
-## 5,000 queued requests held 94MB and every later request waited behind them.
+## A request past `maxQueuedTasks` is answered 503 instead of being queued.
 ##
 ## The queue has to actually fill, so the pool is one worker and the handler is
 ## slow on purpose: with `maxQueuedTasks = 2` the first request runs, two wait,
@@ -20,13 +18,10 @@ proc handler(request: Request) {.gcsafe.} =
   sleep(400)
   request.respond(200, body = "ok")
 
-let server = newServer(
-  handler,
-  config = serverConfig(
-    workerThreads = 1,
-    maxQueuedTasks = maxQueuedTasks
-  )
-)
+var cfg = defaultServerConfig()
+cfg.workerThreads = 1
+cfg.maxQueuedTasks = maxQueuedTasks
+let server = newServer(handler, config = cfg)
 
 var requesterThread: Thread[void]
 

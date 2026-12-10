@@ -149,7 +149,7 @@ try:
       "Host: localhost\r\n" &
       "Connection: Upgrade, close\r\n" &
       "Upgrade: websocket\r\n" &
-      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" &
+      "Sec-WebSocket-Key: " & nonce() & "\r\n" &
       "Sec-WebSocket-Version: 13\r\n\r\n"
     )
     let head = sock.readUntil("\r\n\r\n")

@@ -1,5 +1,4 @@
-## the idle steal-poll backoff (workers.nim) must be invisible to
-## clients. After several seconds of quiet the worker poll has backed off to
+## The idle steal-poll backoff (workers.nim) must be invisible to clients. After several seconds of quiet the worker poll has backed off to
 ## its 250ms ceiling; the first request afterwards must still be answered
 ## promptly (the owner lane's condvar is signalled directly, and any enqueue
 ## bumps the epoch, which resets the poll), and a following burst must see
@@ -15,9 +14,12 @@ proc handler(request: Request) {.gcsafe.} =
   request.respond(200, body = "ok")
 
 proc main() =
+  var cfg = defaultServerConfig()
+  cfg.ioThreads = 2
+  cfg.workerThreads = 4
   let server = newServer(
     handler, nil, nil,
-    serverConfig(ioThreads = 2, workerThreads = 4)
+    cfg
   )
   var serverThread: Thread[tuple[server: Server, port: Port]]
   proc serveThread(arg: tuple[server: Server, port: Port]) {.thread.} =

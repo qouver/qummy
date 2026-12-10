@@ -1,9 +1,9 @@
 ## AUD-PERF-09: stress-tests batched task dispatch, O(1) queue swap, coalesced
-## SelectEvent wakeups (both HTTP responseQueued and WebSocket sendQueued), and
+## SelectEvent wakeups (HTTP responseQueued and WebSocket sendQueued), and
 ## SIGPIPE-safe scatter-gather writes.
 ##
 ## All inactivity timeouts are disabled (`0.0`) so `selectInto` blocks with
-## `timeout = -1`: any lost wakeup hangs the client and fails the read timeout.
+## `timeout = -1`: a lost wakeup hangs the client and fails the read timeout.
 
 import qummy, ./raw_ws, std/atomics, std/nativesockets, std/os, std/strutils
 
@@ -47,18 +47,14 @@ proc wsHandler(
     discard wsEchoed.fetchAdd(1, moRelaxed)
     websocket.send(message.data, message.kind)
 
-let server = newServer(
-  handler,
-  wsHandler,
-  config = serverConfig(
-    workerThreads = 8,
-    headerTimeout = 0.0,
-    bodyTimeout = 0.0,
-    idleTimeout = 0.0,
-    writeTimeout = 0.0,
-    websocketIdleTimeout = 0.0
-  )
-)
+var cfg = defaultServerConfig()
+cfg.workerThreads = 8
+cfg.headerTimeout = 0.0
+cfg.bodyTimeout = 0.0
+cfg.idleTimeout = 0.0
+cfg.writeTimeout = 0.0
+cfg.websocketIdleTimeout = 0.0
+let server = newServer(handler, wsHandler, config = cfg)
 
 proc recvOneHttpResponse(socket: SocketHandle, buf: var string): string =
   var tmp = newString(8192)

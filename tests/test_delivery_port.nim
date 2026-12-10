@@ -1,4 +1,4 @@
-## Item 12e: socket-free unit tests exercising `respond`, response helpers,
+## Socket-free unit tests exercising `respond`, response helpers,
 ## duplicate-respond suppression, compression, routers, and built-in middlewares
 ## through the internal `RequestInternalObj.deliverResponse` delivery port.
 ## Zero sockets, zero listening ports, zero worker or reactor threads.

@@ -22,17 +22,6 @@ proc failingCheck(): bool {.gcsafe.} =
 proc raisingCheck(): bool {.gcsafe.} =
   raise newException(ValueError, "dependency probe blew up")
 
-proc headerValues(raw: string, name: string): seq[string] =
-  ## Every header line with this name, in wire order, values trimmed.
-  for line in raw.split("\r\n"):
-    let idx = line.find(':')
-    if idx > 0 and cmpIgnoreCase(line[0 ..< idx], name) == 0:
-      result.add line[idx + 1 .. ^1].strip()
-
-proc headerValue(raw: string, name: string): string =
-  let values = headerValues(raw, name)
-  if values.len > 0: values[0] else: ""
-
 proc ask(requestLine: string, extra = ""): string =
   exchange(
     port,

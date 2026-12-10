@@ -1,8 +1,6 @@
-## Practices row 4: a caller's log handler that raises must not swallow the
-## line silently. Before this, `log()` caught everything with a bare
-## `discard`, so a broken handler lost each line with no trace. Now the first
-## failure writes one line to stderr naming the exception and later failures of
-## the same handler stay quiet, so a caller's bug cannot flood stderr. The
+## A log handler that raises must not swallow the line silently: the first
+## failure writes one line to stderr naming the exception, and later failures
+## of the same handler stay quiet so a caller's bug cannot flood stderr. The
 ## request path is untouched: a handler raising a normal exception still logs
 ## "Handler exception" and answers 500 when nothing was sent.
 

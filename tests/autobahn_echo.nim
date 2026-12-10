@@ -35,10 +35,9 @@ when isMainModule:
   let
     port = if paramCount() >= 1: parseInt(paramStr(1)) else: 8300
     bindAddress = if paramCount() >= 2: paramStr(2) else: "0.0.0.0"
-    cfg = serverConfig(
-      maxMessageLen = 16 * 1024 * 1024,
-      maxQueuedBytes = 32 * 1024 * 1024,
-      maxQueuedEventBytes = 32 * 1024 * 1024
-    )
-    server = newServer(handler, websocketHandler, config = cfg)
+  var cfg = defaultServerConfig()
+  cfg.maxMessageLen = 16 * 1024 * 1024
+  cfg.maxQueuedBytes = 32 * 1024 * 1024
+  cfg.maxQueuedEventBytes = 32 * 1024 * 1024
+  let server = newServer(handler, websocketHandler, config = cfg)
   server.serve(Port(port), bindAddress)
