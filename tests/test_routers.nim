@@ -1,16 +1,20 @@
 import std/[atomics, strutils], qummy, qummy/routers, webby/urls
 
+# Raised by the 404 handler so a site names the one miss it expects;
+# any other AssertionDefect from the router still fails the test.
+type NotFoundHit = object of CatchableError
+
 proc handler(request: Request) =
   discard
 
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
-    doAssert false
+    raise newException(NotFoundHit, request.path)
   router.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/", handler)
   router.get("/page.html", handler)
@@ -45,18 +49,18 @@ block:
   request.httpMethod = "GET"
 
   request.path = ""
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "page.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/"
   routerHandler(request)
 
   request.path = "/a"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/page.html"
@@ -69,22 +73,22 @@ block:
   routerHandler(request)
 
   request.path = "/script.j"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/script.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/script"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/min.js"
   routerHandler(request)
 
   request.path = "/index.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/a/index.html"
@@ -94,29 +98,29 @@ block:
   routerHandler(request)
 
   request.path = "/a/b/index.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/styles/index.css"
   routerHandler(request)
 
   request.path = "/styles/2/index.css"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/styles/script.js"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/partial"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/partial/something"
   routerHandler(request)
 
   request.path = "/partial/more/here"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/literal*"
@@ -144,7 +148,7 @@ block:
   routerHandler(request)
 
   request.path = "/doubl"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   block:
@@ -157,11 +161,11 @@ block:
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
-    doAssert false
+    raise newException(NotFoundHit, request.path)
   router.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   proc badHandler(request: Request) =
     doAssert false
@@ -192,11 +196,11 @@ block:
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
-    doAssert false
+    raise newException(NotFoundHit, request.path)
   router.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/**/TEST/**", handler)
 
@@ -206,15 +210,15 @@ block:
   request.httpMethod = "GET"
 
   request.path = "/"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/TEST/page.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/TEST/a/b/c/d.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/a/TEST/b.html"
@@ -223,11 +227,11 @@ block:
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
-    doAssert false
+    raise newException(NotFoundHit, request.path)
   router.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/**/TEST/**/TEST2/**", handler)
 
@@ -237,31 +241,31 @@ block:
   request.httpMethod = "GET"
 
   request.path = "/"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/index.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/path"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/path/to/thing.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/a/b/c/d/e/f/g/h.txt"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/a/b/TEST/d/f/g.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/a/TEST/page.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/a/b/TEST/d/f/g/TEST2/page.html"
@@ -271,33 +275,33 @@ block:
   routerHandler(request)
 
   request.path = "/TEST/page.html&3"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/TEST/TEST2/"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/TEST/TEST2/page.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/a/TEST/TEST2/"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/a/TEST/TEST2/page.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
-    doAssert false
+    raise newException(NotFoundHit, request.path)
   router.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/*page/**/*.html", handler)
 
@@ -307,7 +311,7 @@ block:
   request.httpMethod = "GET"
 
   request.path = "/"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/page/thing/do.html"
@@ -317,21 +321,21 @@ block:
   routerHandler(request)
 
   request.path = "/wowpage/do.html"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/wowpage/a/do.htm"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
-    doAssert false
+    raise newException(NotFoundHit, request.path)
   router.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/*a", handler)
 
@@ -350,21 +354,21 @@ block:
   routerHandler(request)
 
   request.path = "/a/"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/something"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
-    doAssert false
+    raise newException(NotFoundHit, request.path)
   router.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/*something*", handler)
 
@@ -386,21 +390,21 @@ block:
   routerHandler(request)
 
   request.path = "/something/"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/something/else"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
-    doAssert false
+    raise newException(NotFoundHit, request.path)
   router.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/a*b", handler) # Not a wildcard here
 
@@ -410,15 +414,15 @@ block:
   request.httpMethod = "GET"
 
   request.path = "/a"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/ab"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/asomethingb"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/a*b"
@@ -427,11 +431,11 @@ block:
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
-    doAssert false
+    raise newException(NotFoundHit, request.path)
   router.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/**z", handler) # Not a wildcard here
   router.get("/a**b", handler) # Not a wildcard here
@@ -442,15 +446,15 @@ block:
   request.httpMethod = "GET"
 
   request.path = "/a"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/ab"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/asomethingb"
-  doAssertRaises AssertionDefect:
+  doAssertRaises NotFoundHit:
     routerHandler(request)
 
   request.path = "/a**b"
@@ -467,11 +471,11 @@ block:
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
-    doAssert false
+    raise newException(NotFoundHit, request.path)
   router.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   proc routeHandler1(request: Request) =
     doAssert "id" in request.pathParams
@@ -547,7 +551,7 @@ proc testWildcardBeforeStatic() =
   router.methodNotAllowedHandler = proc(request: Request) =
     hit = 405
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/*", proc(request: Request) = hit = 1)
   router.get("/health", proc(request: Request) = hit = 2)
@@ -598,7 +602,7 @@ proc testMethodMismatchPrecedence() =
   router.methodNotAllowedHandler = proc(request: Request) =
     hit = 405
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   # Dynamic before static with different method
   router.get("/items/@id", proc(request: Request) =
@@ -715,7 +719,7 @@ proc testThousandStaticRoutes() =
   router.methodNotAllowedHandler = proc(request: Request) =
     hit = -405
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   proc makeHandler(idx: int, hitPtr: ptr int): RequestHandler =
     return proc(request: Request) =
@@ -760,7 +764,7 @@ proc testDynamicEdgeCases() =
   router.methodNotAllowedHandler = proc(request: Request) =
     hit = 405
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/@", proc(request: Request) = hit = 1)
   router.get("/files/**/*.tar.gz", proc(request: Request) = hit = 2)
@@ -843,7 +847,7 @@ proc testConcurrentDispatch() =
   router.methodNotAllowedHandler = proc(request: Request) =
     discard hits[].fetchAdd(1)
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   for i in 1 .. 64:
     router.get("/static/" & $i, proc(request: Request) =
@@ -907,7 +911,7 @@ proc testMultiWildcardAndParamReset() =
     hit = 405
     seenParamsLen = request.pathParams.len
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/**/a/b", proc(request: Request) = hit = 1)
   router.get("/x/y/a", proc(request: Request) = hit = 2)
@@ -999,7 +1003,7 @@ proc testMultiWildcardBacktracking() =
     hit = 405
     seenAllow = request.allowedMethods()
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/**/thing", proc(request: Request) = hit = 1)
   router.get("/**/a/b", proc(request: Request) = hit = 2)
@@ -1077,7 +1081,7 @@ proc testMount() =
     hit = 405
     seenAllow = request.allowedMethods()
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   var users: Router
   users.get("/", proc(request: Request) = hit = 1)
