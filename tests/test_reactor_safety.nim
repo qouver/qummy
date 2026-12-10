@@ -13,7 +13,9 @@ const
 block:
   proc noop(request: Request) {.gcsafe.} =
     request.respond(200)
-  let s = newServer(noop, config = serverConfig(workerThreads = 1))
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 1
+  let s = newServer(noop, config = cfg)
   let entry = DataEntry(kind: ClientSocketEntry)
   doAssert not s.impl.reactors[0].afterSend(SocketHandle(1), entry)
   s.close()
@@ -40,14 +42,11 @@ block:
     {.gcsafe.}:
       srv.serve(inlinePort)
 
-  srv = newServer(
-    inlineH,
-    config = serverConfig(
-      workerThreads = 0,
-      inlineHandler = true,
-      shutdownDrainTimeout = 1.5
-    )
-  )
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 0
+  cfg.inlineHandler = true
+  cfg.shutdownDrainTimeout = 1.5
+  srv = newServer(inlineH, config = cfg)
   createThread(th, runSrv)
   srv.waitUntilReady()
 
@@ -89,14 +88,11 @@ block:
       {.gcsafe.}:
         failedMsg = e.msg
 
-  srv = newServer(
-    slowH,
-    config = serverConfig(
-      workerThreads = 2,
-      ioThreads = 2,
-      shutdownDrainTimeout = 10.0
-    )
-  )
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.ioThreads = 2
+  cfg.shutdownDrainTimeout = 10.0
+  srv = newServer(slowH, config = cfg)
   createThread(th, runSrv)
   srv.waitUntilReady()
 
