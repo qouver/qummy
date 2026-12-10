@@ -1,4 +1,4 @@
-import std/[asyncdispatch, os, strutils], jester, ./bench_shared
+import std/[asyncdispatch, os, strutils], jester, ./bench_shared, ./bench_async
 
 settings:
   port = Port(parseInt(getEnv("PORT", "8080")))

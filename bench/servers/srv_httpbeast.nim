@@ -1,4 +1,4 @@
-import httpbeast, std/[asyncdispatch, options, os, strutils], ./bench_shared
+import httpbeast, std/[asyncdispatch, options, os, strutils], ./bench_shared, ./bench_async
 
 proc onRequest(req: Request): Future[void] {.async.} =
   if req.httpMethod == some(HttpGet):

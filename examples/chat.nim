@@ -2,7 +2,7 @@ import qummy, qummy/routers, std/locks, std/sets
 
 ## This example shows a basic chat server over WebSocket.
 ##
-## To try the example, run the server (nim c -r examples/chat.nim)
+## To try the example, run the server (nim c --threads:on --mm:orc -r examples/chat.nim)
 ## then open a few tabs to http://localhost:8080
 ##
 ## Each tab can send messages and they'll be received by all tabs.

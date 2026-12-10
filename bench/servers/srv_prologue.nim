@@ -1,4 +1,4 @@
-import prologue, std/[os, strutils], ./bench_shared
+import prologue, std/[os, strutils], ./bench_shared, ./bench_async
 
 proc hello*(ctx: Context) {.async.} =
   when defined(sleep10):
