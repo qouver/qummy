@@ -220,8 +220,12 @@ when defined(posix):
         let raw = exchange(port,
           "GET /static/big.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         doAssert raw.contains("HTTP/1.1 200")
-      sleep(200)
-      let after = countOpenFds()
+      var after = countOpenFds()
+      for _ in 0 ..< 200:
+        if after <= before + 4:
+          break
+        sleep(10)
+        after = countOpenFds()
       doAssert after <= before + 4, $before & " -> " & $after
 
     block truncatedFileClosesConnection:
