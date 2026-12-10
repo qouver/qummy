@@ -24,7 +24,7 @@ proc requesterProc() =
   block:
     # CL.TE: Content-Length and Transfer-Encoding in one message. qummy's
     # answer is close with no response; the point is that nothing behind the
-    # declared body is parsed. Guard: this holds at 97a3643 too.
+    # declared body is parsed.
     let response = exchange(port,
       "POST /a HTTP/1.1\r\n" &
       "Host: l\r\n" &
@@ -51,8 +51,8 @@ proc requesterProc() =
 
   for coding in ["gzip", "chunked, gzip", "chunked, identity", ""]:
     block:
-      # A coding list we do not decode is not identity framing. gzip alone is
-      # the shape Danu drove end to end: 200 and the bytes behind it served.
+      # A coding list we do not decode is not identity framing. Read as
+      # identity, gzip alone would answer 200 and serve the bytes behind it.
       let response = exchange(port,
         "POST /a HTTP/1.1\r\n" &
         "Host: l\r\n" &

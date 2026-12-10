@@ -57,9 +57,8 @@ proc requesterProc() =
     echo "  chunk-ext on the last-chunk: 200, body intact"
 
   block:
-    # The trailer is a field of this request. At 97a3643 the trailer line is
-    # parsed as the next request line and the response is dropped: a truncated
-    # read, not a slow answer.
+    # The trailer is a field of this request. Parsed as the next request line
+    # instead, it would drop the response: a truncated read, not a slow answer.
     let response = post("5\r\nhello\r\n0\r\nX-T: 1\r\n\r\n")
     doAssert response.startsWith("HTTP/1.1 200"), repr(response)
     doAssert bodyOf(response) == "hello", repr(response)

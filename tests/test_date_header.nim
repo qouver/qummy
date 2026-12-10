@@ -67,8 +67,8 @@ proc requesterProc() =
 
   block:
     # No Host on HTTP/1.1 is rejected while parsing, so this 400 is written
-    # without a Request to respond() from. The 400 comes from the previous
-    # row; the Date on it is this row's.
+    # without a Request to respond() from. It must still carry exactly one
+    # valid Date.
     let response = exchange(port,
       "GET / HTTP/1.1\r\n" &
       "Connection: close\r\n" &

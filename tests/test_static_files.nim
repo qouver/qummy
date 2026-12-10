@@ -5,7 +5,7 @@ import std/[os, strutils]
 when defined(posix):
   import std/posix
 
-# Item 12: qummy/static_files must not accidentally re-export std/times.
+# qummy/static_files must not accidentally re-export std/times.
 static:
   doAssert not compiles(getTime())
 
