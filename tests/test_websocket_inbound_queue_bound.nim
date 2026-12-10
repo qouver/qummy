@@ -103,8 +103,12 @@ proc requesterProc() =
     for i in overBoundSockets ..< websockets:
       sockets[i].sendAll(clientFrame(0x1, repeat('b', 1024)))
 
-    # The select loop reads all of that and fills the queues. Give it a moment.
-    sleep(1500)
+    # The select loop reads all of that and fills the queues: wait for the
+    # over-bound closes instead of sleeping a fixed time.
+    for _ in 0 ..< 300:
+      if server.slowConsumersClosed() >= overBoundSockets:
+        break
+      sleep(10)
     let retained = server.retainedEventBytes()
     doAssert retained <= maxQueuedEventBytes * websockets,
       "retained " & $retained & " bytes, want at most " &
