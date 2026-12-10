@@ -167,10 +167,15 @@ measure() {
   fi
   sleep 1
   verify_server "$label"
+  # Discarded 2 s warmup with the measured arguments, so run 1 is not a cold start.
+  # shellcheck disable=SC2046
+  wrk $(printf '%s\n' "$WRK_ARGS" | sed 's/-d[0-9][0-9]*s/-d2s/') \
+    "http://127.0.0.1:$PORT/" >/dev/null 2>&1 || true
   rss_file=$BIN/rss.txt
   rss_init=$(rss_kb "$SERVER_PID")
   printf '%s\n' "$rss_init" > "$rss_file"
   sample_rss "$SERVER_PID" "$rss_file" "$rss_init" &
+  # shellcheck disable=SC2034 # read by stop_rss_sampler in lib.sh
   RSS_SAMPLER_PID=$!
   runs=
   p50_runs=
@@ -356,7 +361,7 @@ fi
 nproc=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo unknown)
 subject=$(git -C "$ROOT" log -1 --format=%s "$SHA")
 tree=clean
-[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble)" ] || tree=dirty
+[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble bench/servers bench/api_mix.lua bench/lib.sh)" ] || tree=dirty
 
 {
   echo "# Benchmark results"
@@ -377,9 +382,13 @@ tree=clean
   echo "| cpus | $nproc |"
   echo "| nim | $(nim -v 2>/dev/null | head -1) |"
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"
-  echo "| command | WRK_ARGS=\"$WRK_ARGS\" WRK_RUNS=$WRK_RUNS ./bench/run.sh |"
+  echo "| command | WRK_ARGS=\"$WRK_ARGS\" WRK_RUNS=$WRK_RUNS QUMMY_WORKERS=\"${QUMMY_WORKERS:-default}\" ./bench/run.sh |"
   echo "| wrk args | $WRK_ARGS http://127.0.0.1:$PORT/ |"
   [ -z "${QUMMY_WORKERS:-}" ] || echo "| qummy workers | $QUMMY_WORKERS |"
+  echo "| go | $(go version 2>/dev/null || echo 'not installed') |"
+  echo "| node | $(node --version 2>/dev/null || echo 'not installed') |"
+  echo "| cargo | $(cargo --version 2>/dev/null || echo 'not installed') |"
+  [ -z "${BENCH_VIRT_NOTE:-}" ] || echo "| virtualization | $BENCH_VIRT_NOTE |"
   echo
   echo "## Requests per second"
   echo
@@ -392,8 +401,7 @@ tree=clean
   echo
   echo "- \`sleep10\`: the server sleeps 10 ms per request, as in the original"
   echo "  benchmark this project inherited. It measures how many requests 100"
-  echo "  connections keep in flight. Regression net: recorded medians span"
-  echo "  roughly 5,700-8,700 req/s across servers; no finding to date."
+  echo "  connections keep in flight."
   echo "- \`plain\`: no sleep. This is the number that separates the servers."
   echo
   echo "| Server | Median req/s | Min | Max | p50 | p99 | Peak RSS |"

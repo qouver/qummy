@@ -78,8 +78,28 @@ docker run --rm \
     apt-get install -y -qq --no-install-recommends \
       git wrk nodejs npm golang-go curl ca-certificates xz-utils procps >/dev/null
     git config --global --add safe.directory /work
-    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
-      --default-toolchain stable >/dev/null
+    # rustup-init is checked against the sha256 published next to it on
+    # static.rust-lang.org, and the toolchain is pinned, not "stable".
+    case $(uname -m) in
+      aarch64)
+        rustarch=aarch64
+        rusthash=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+        ;;
+      x86_64)
+        rustarch=x86_64
+        rusthash=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+        ;;
+      *)
+        echo "bench: no pinned rustup-init for $(uname -m)" >&2
+        exit 1
+        ;;
+    esac
+    curl -sSfL "https://static.rust-lang.org/rustup/dist/$rustarch-unknown-linux-gnu/rustup-init" \
+      -o /tmp/rustup-init
+    echo "$rusthash  /tmp/rustup-init" | sha256sum -c - >/dev/null
+    chmod +x /tmp/rustup-init
+    /tmp/rustup-init -y --profile minimal --default-toolchain 1.100.1 >/dev/null
+    rm /tmp/rustup-init
     PATH=$HOME/.cargo/bin:$PATH
     export PATH
     if [ "$BENCH_SUITE" = api ]; then
@@ -117,7 +137,10 @@ docker run --rm \
     cd /work
     # The distro node is 18, so fastify stays on 4.x (5.x wants node 20+).
     npm --prefix bench/servers install --no-audit --no-fund \
-      --loglevel=error fastify@4 >/dev/null
+      --loglevel=error fastify@4.29.1 >/dev/null
+    # /work is a copy, so clearing its results cannot touch the host; only the
+    # artifact of this run is copied back out.
+    rm -rf bench/results && mkdir -p bench/results
     if [ "$BENCH_SUITE" = api ]; then
       ./bench/run_api.sh
     else

@@ -163,6 +163,7 @@ measure_scenario() {
     rss_init=$(rss_kb "$SERVER_PID")
     printf '%s\n' "$rss_init" > "$rss_file"
     sample_rss "$SERVER_PID" "$rss_file" "$rss_init" &
+    # shellcheck disable=SC2034 # read by stop_rss_sampler in lib.sh
     RSS_SAMPLER_PID=$!
     if ! SCENARIO=$scen wrk -t4 -c"$conns" -d10s --latency -s "$LUA" \
          "http://127.0.0.1:$PORT/" >"$BIN/wrk.out" 2>&1; then
@@ -346,7 +347,7 @@ fi
 nproc=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo unknown)
 subject=$(git -C "$ROOT" log -1 --format=%s "$SHA")
 tree=clean
-[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble)" ] || tree=dirty
+[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble bench/servers bench/api_mix.lua bench/lib.sh)" ] || tree=dirty
 
 go_version=$(go version 2>/dev/null || echo "not installed")
 node_version=$(node --version 2>/dev/null || echo "not installed")
@@ -412,7 +413,8 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
     echo "Numbers are loopback inside a container VM ($BENCH_VIRT_NOTE) and"
     echo "are not comparable to bare-metal Linux or to the macOS host files."
   else
-    echo "Numbers are loopback on one macOS machine and are not comparable to"
+    if [ "$(uname -s)" = Darwin ]; then os_name=macOS; else os_name=$(uname -s); fi
+    echo "Numbers are loopback on one $os_name machine and are not comparable to"
     echo "the Linux container table in docs/benchmarks.md."
   fi
   echo

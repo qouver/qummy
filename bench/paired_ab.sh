@@ -44,6 +44,9 @@ usage() {
 
 while [ $# -gt 0 ]; do
   case $1 in
+    --*) [ $# -ge 2 ] || die "$1 needs a value" ;;
+  esac
+  case $1 in
     --pairs) PAIRS=$2; shift 2 ;;
     --port) PORT=$2; shift 2 ;;
     --threads) THREADS=$2; shift 2 ;;
@@ -67,6 +70,9 @@ done
 case $VERIFY in api|hello|none) ;; *) die "--verify must be api, hello or none" ;; esac
 case $PAIRS in ''|*[!0-9]*) die "--pairs must be a positive integer" ;; esac
 [ "$PAIRS" -ge 1 ] || die "--pairs must be at least 1"
+for flag_value in "$PORT" "$THREADS" "$CONNS" "$DUR" "$WARMUP"; do
+  case $flag_value in ''|*[!0-9]*) die "numeric flag expected, got '$flag_value'" ;; esac
+done
 
 command -v wrk >/dev/null 2>&1 || die "wrk not found"
 command -v curl >/dev/null 2>&1 || die "curl not found"
@@ -165,7 +171,7 @@ run_side() {
   while kill -0 "$WRK_PID" 2>/dev/null; do
     rss=$(rss_kb "$SERVER_PID")
     [ "$rss" -le "$peak" ] || peak=$rss
-    sleep 1
+    sleep 0.2
   done
   wait "$WRK_PID" || { stop_server; die "$label (pair $pair): wrk failed"; }
   wait_churn_settle
@@ -188,6 +194,7 @@ run_side() {
 
 echo "paired_ab: $LABEL_A vs $LABEL_B, $PAIRS pairs, scenario=$SCENARIO c$CONNS ${DUR}s" >&2
 pair=1
+loadavg_start=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || echo unknown)
 while [ "$pair" -le "$PAIRS" ]; do
   # Alternate the order per pair so slow drift does not favour one side.
   if [ $((pair % 2)) -eq 1 ]; then
@@ -279,6 +286,7 @@ loadavg=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || e
   echo "| date | $(date -u '+%Y-%m-%dT%H:%M:%SZ') |"
   echo "| commit | $SHA |"
   echo "| cpu | ${cpu:-unknown} |"
+  echo "| loadavg at start | $loadavg_start |"
   echo "| loadavg at end | $loadavg |"
   echo "| nim | $(nim -v 2>/dev/null | head -1) |"
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"

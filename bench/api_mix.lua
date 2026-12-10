@@ -35,25 +35,36 @@ if not valid[scenario] then
         "' (expected hello, json, echo, mix or churn)")
 end
 
+-- Request strings are built once per wrk thread in init(), not per request:
+-- wrk.format rebuilds the whole buffer, including the 4 KiB echo body.
+local formatted = {}
+
+function init(args)
+  formatted.root = wrk.format("GET", "/")
+  formatted.json = wrk.format("GET", "/json")
+  formatted.echo = wrk.format("POST", "/echo", echo_headers, echo_body)
+  formatted.churn = wrk.format("GET", "/", churn_headers)
+end
+
 function request()
   if scenario == "hello" then
-    return wrk.format("GET", "/")
+    return formatted.root
   elseif scenario == "json" then
-    return wrk.format("GET", "/json")
+    return formatted.json
   elseif scenario == "echo" then
-    return wrk.format("POST", "/echo", echo_headers, echo_body)
+    return formatted.echo
   elseif scenario == "churn" then
-    return wrk.format("GET", "/", churn_headers)
+    return formatted.churn
   end
   -- mix
   counter = counter + 1
   local slot = counter % 10
   if slot < 7 then
-    return wrk.format("GET", "/")
+    return formatted.root
   elseif slot < 9 then
-    return wrk.format("GET", "/json")
+    return formatted.json
   end
-  return wrk.format("POST", "/echo", echo_headers, echo_body)
+  return formatted.echo
 end
 
 -- wrk counts non-2xx and 3xx responses per thread; `response()` would marshal
