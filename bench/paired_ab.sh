@@ -255,7 +255,7 @@ stats=$(awk -F, '
       armed = (ra[amid] + ra[amid + 1]) / 2; brmed = (rb[amid] + rb[amid + 1]) / 2
       amed = (ma[amid] + ma[amid + 1]) / 2; bmed = (mb[amid] + mb[amid + 1]) / 2
     }
-    printf "%d|%.2f|%.2f|%.2f|%.2f|%.2f|%.1f|%.1f", n, dmed, d[1], d[n], armed, brmed, amed / 1024.0, bmed / 1024.0
+    printf "%d|%+.2f|%+.2f|%+.2f|%.2f|%.2f|%.1f|%.1f", n, dmed, d[1], d[n], armed, brmed, amed / 1024.0, bmed / 1024.0
   }' "$CSV" 2>"$BIN/pairs.txt")
 
 n=$(printf '%s' "$stats" | cut -d'|' -f1)

@@ -1,7 +1,8 @@
-// API-mix workload server: the same three endpoints as srv_api_qummy.nim,
-// srv_api_go.go and srv_api_node.js, byte for byte. Requires the `fastify`
-// npm module resolvable from this directory; run_api.sh records a Skipped row
-// when it is absent.
+// API-mix benchmark server (GET /, GET /json, POST /echo).
+// The JSON body is a fixed literal so every server answers GET /json
+// with identical bytes.
+// Requires the `fastify` npm module resolvable from this directory; run_api.sh
+// records a Skipped row when it is absent.
 import Fastify from 'fastify'
 
 const helloBody = "abcdefghijklmnopqrstuvwxyz"

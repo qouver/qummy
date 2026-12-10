@@ -1,6 +1,6 @@
-## API-mix workload server: the same three endpoints as srv_api_go.go and
-## srv_api_node.js, byte for byte. The JSON body is a fixed literal so every
-## server answers `GET /json` with identical bytes.
+## API-mix benchmark server (GET /, GET /json, POST /echo).
+## The JSON body is a fixed literal so every server answers GET /json
+## with identical bytes.
 
 import qummy, std/[os, strutils], ./qummy_bench_config
 
