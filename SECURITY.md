@@ -38,15 +38,15 @@ asked not to.
 ## Supported versions
 
 Only the latest minor release gets security fixes: at the time of writing,
-`0.13.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
+`0.14.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
 and earlier are not maintained by us, and upstream is unmaintained.
 
-Last reviewed: 2026-12-06.
+Last reviewed: 2026-12-10.
 
 Upgrade with:
 
 ```
-nimble install qummy@0.13.0
+nimble install qummy@0.14.0
 ```
 
 ## Scope
