@@ -25,6 +25,7 @@ export PORT
 SCENARIOS="hello json echo mix churn"
 # shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/bench/lib.sh"
 SHA=$(git -C "$ROOT" rev-parse HEAD)
 DATE=$(date -u '+%Y%m%d')
 OUT=$ROOT/bench/results/api-$SHA-$DATE.md
@@ -37,14 +38,6 @@ SERVER_PID=
 RSS_SAMPLER_PID=
 LOG=
 
-stop_rss_sampler() {
-  if [ -n "$RSS_SAMPLER_PID" ]; then
-    kill "$RSS_SAMPLER_PID" 2>/dev/null || true
-    wait "$RSS_SAMPLER_PID" 2>/dev/null || true
-    RSS_SAMPLER_PID=
-  fi
-}
-
 cleanup() {
   stop_rss_sampler
   if [ -n "$SERVER_PID" ]; then
@@ -56,11 +49,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-
-die() {
-  echo "bench: $*" >&2
-  exit 1
-}
 
 case $WRK_RUNS in
   ''|*[!0-9]*) die "WRK_RUNS must be a positive integer, got '$WRK_RUNS'" ;;
@@ -92,80 +80,11 @@ mkdir -p "$BIN" "$ROOT/bench/results"
 : > "$TABLE"
 
 # rss_kb <pid>: resident set size in KiB (`ps` reports KiB on macOS and Linux).
-rss_kb() {
-  ps -o rss= -p "$1" 2>/dev/null | awk '
-    NF && $1 ~ /^[0-9]+$/ { v = $1; exit }
-    END { print (v != "" ? v : 0) }'
-}
-
 # sample_rss <pid> <out> <initial_peak>: polls server RSS while alive and keeps
 # the highest KiB observed in <out>.
-sample_rss() {
-  pid=$1
-  out=$2
-  peak=$3
-  while kill -0 "$pid" 2>/dev/null; do
-    rss=$(rss_kb "$pid")
-    if [ "$rss" -gt "$peak" ]; then
-      peak=$rss
-      printf '%s\n' "$peak" > "$out.tmp" 2>/dev/null &&
-        mv -f "$out.tmp" "$out" 2>/dev/null || true
-    fi
-    sleep 0.2
-  done
-}
-
 # wrk_percentile <pct> <wrk_output>: extracts latency token (e.g. "1.23ms") for
 # <pct> ("50%" / "99%") from wrk's Latency Distribution block, or empty when
 # --latency was not passed.
-wrk_percentile() {
-  printf '%s\n' "$2" | awk -v pct="$1" '
-    /Latency Distribution/ { in_dist = 1; next }
-    in_dist && $1 == pct { print $2; exit }
-    in_dist && NF != 2 { in_dist = 0 }'
-}
-
-port_open() {
-  if command -v nc >/dev/null 2>&1; then
-    nc -z 127.0.0.1 "$PORT" >/dev/null 2>&1
-  else
-    python3 -c "import socket,sys
-s=socket.socket(); s.settimeout(0.2)
-sys.exit(0 if s.connect_ex(('127.0.0.1',$PORT))==0 else 1)" 2>/dev/null
-  fi
-}
-
-wait_port_open() {
-  i=0
-  while [ "$i" -lt 150 ]; do
-    port_open && return 0
-    i=$((i+1))
-    sleep 0.2
-  done
-  return 1
-}
-
-wait_port_closed() {
-  i=0
-  while [ "$i" -lt 75 ]; do
-    port_open || return 0
-    i=$((i+1))
-    sleep 0.2
-  done
-  echo "bench: port $PORT still open, quitting" >&2
-  exit 1
-}
-
-stop_server() {
-  stop_rss_sampler
-  if [ -n "$SERVER_PID" ]; then
-    kill "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-    SERVER_PID=
-  fi
-  wait_port_closed
-}
-
 # start_server <command...>: starts the server and waits for the port. On a
 # collision or a failed start it retries once before giving up.
 start_server() {
@@ -190,35 +109,6 @@ start_server() {
   echo "bench: server output:" >&2
   cat "$LOG" >&2 || true
   die "server never opened port $PORT"
-}
-
-# verify_server <label>: curls every endpoint once and asserts the byte
-# counts, so a server that answers the wrong body never reaches the table.
-verify_server() {
-  label=$1
-  hello=$(curl -sS "http://127.0.0.1:$PORT/") ||
-    die "$label: GET / failed"
-  [ "$hello" = "abcdefghijklmnopqrstuvwxyz" ] ||
-    die "$label: GET / body mismatch, expected the 26-byte alphabet"
-  json_len=$(curl -sS "http://127.0.0.1:$PORT/json" | wc -c | tr -d ' ')
-  [ "$json_len" = "961" ] ||
-    die "$label: GET /json returned $json_len bytes, expected 961"
-  probe='{"probe":"qummy-api-mix-roundtrip"}'
-  resp=$(printf '%s' "$probe" | curl -sS -X POST \
-    -H 'Content-Type: application/json' --data-binary @- \
-    "http://127.0.0.1:$PORT/echo") ||
-    die "$label: POST /echo failed"
-  [ "$resp" = "$probe" ] ||
-    die "$label: POST /echo round-trip mismatch"
-  big_len=$(head -c 4096 /dev/zero | tr '\000' 'e' | curl -sS -X POST \
-    -H 'Content-Type: application/json' --data-binary @- \
-    "http://127.0.0.1:$PORT/echo" | wc -c | tr -d ' ')
-  [ "$big_len" = "4096" ] ||
-    die "$label: POST /echo returned $big_len bytes for a 4096-byte body"
-  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/nope")
-  [ "$code" = "404" ] ||
-    die "$label: GET /nope returned $code, expected 404"
-  echo "bench: $label verified (26B /, 961B /json, echo round-trip, 404)" >&2
 }
 
 # wait_churn_settle: a real Connection: close churn run burns one client
@@ -256,7 +146,7 @@ measure_scenario() {
   echo "bench: $label / $scen" >&2
   start_server "$@"
   if [ "$verify" = yes ]; then
-    verify_server "$label"
+    verify_api "$label"
   fi
   if [ "$scen" = churn ]; then
     wait_churn_settle
@@ -355,10 +245,6 @@ measure_server() {
     measure_scenario "$label" "$verify" "$scen" "$@"
     verify=no
   done
-}
-
-skip() {
-  printf '| %s | %s |\n' "$1" "$2" >> "$SKIPPED"
 }
 
 build_nim() {

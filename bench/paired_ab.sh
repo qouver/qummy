@@ -34,10 +34,8 @@ CMD_A=
 CMD_B=
 OUT=
 
-die() {
-  echo "paired_ab: $*" >&2
-  exit 1
-}
+export BENCH_TAG=paired_ab
+. "$(dirname -- "$0")/lib.sh"
 
 usage() {
   sed -n '2,20p' "$0" >&2
@@ -100,75 +98,6 @@ if [ -z "$OUT" ]; then
   OUT=$ROOT/bench/results/paired-$SHA-$(date -u '+%Y%m%d')-$$.md
 fi
 
-rss_kb() {
-  ps -o rss= -p "$1" 2>/dev/null | awk '
-    NF && $1 ~ /^[0-9]+$/ { v = $1; exit }
-    END { print (v != "" ? v : 0) }'
-}
-
-wrk_percentile() {
-  printf '%s\n' "$2" | awk -v pct="$1" '
-    /Latency Distribution/ { in_dist = 1; next }
-    in_dist && $1 == pct { print $2; exit }
-    in_dist && NF != 2 { in_dist = 0 }'
-}
-
-port_open() {
-  if command -v nc >/dev/null 2>&1; then
-    nc -z 127.0.0.1 "$PORT" >/dev/null 2>&1
-  else
-    python3 -c "import socket,sys
-s=socket.socket(); s.settimeout(0.2)
-sys.exit(0 if s.connect_ex(('127.0.0.1',$PORT))==0 else 1)" 2>/dev/null
-  fi
-}
-
-wait_port_open() {
-  i=0
-  while [ "$i" -lt 150 ]; do
-    port_open && return 0
-    i=$((i+1))
-    sleep 0.2
-  done
-  return 1
-}
-
-wait_port_closed() {
-  i=0
-  while [ "$i" -lt 75 ]; do
-    port_open || return 0
-    i=$((i+1))
-    sleep 0.2
-  done
-  die "port $PORT still open, quitting"
-}
-
-stop_server() {
-  if [ -n "$SERVER_PID" ]; then
-    kill "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-    SERVER_PID=
-  fi
-  wait_port_closed
-}
-
-# verify_api: the byte-checks from bench/run_api.sh; a server that answers the
-# wrong body never reaches the table.
-verify_api() {
-  label=$1
-  hello=$(curl -sS "http://127.0.0.1:$PORT/") || die "$label: GET / failed"
-  [ "$hello" = "abcdefghijklmnopqrstuvwxyz" ] ||
-    die "$label: GET / body mismatch, expected the 26-byte alphabet"
-  json_len=$(curl -sS "http://127.0.0.1:$PORT/json" | wc -c | tr -d ' ')
-  [ "$json_len" = "961" ] ||
-    die "$label: GET /json returned $json_len bytes, expected 961"
-  big_len=$(head -c 4096 /dev/zero | tr '\000' 'e' | curl -sS -X POST \
-    -H 'Content-Type: application/json' --data-binary @- \
-    "http://127.0.0.1:$PORT/echo" | wc -c | tr -d ' ')
-  [ "$big_len" = "4096" ] ||
-    die "$label: POST /echo returned $big_len bytes for a 4096-byte body"
-}
-
 verify_hello() {
   label=$1
   hello=$(curl -sS "http://127.0.0.1:$PORT/") || die "$label: GET / failed"
@@ -206,7 +135,7 @@ run_side() {
     label=$LABEL_B
   fi
   LOG=$BIN/server_$side.log
-  PORT=$PORT sh -c "$cmd" >"$LOG" 2>&1 &
+  PORT=$PORT sh -c "exec $cmd" >"$LOG" 2>&1 &
   SERVER_PID=$!
   if ! wait_port_open; then
     cat "$LOG" >&2 || true
