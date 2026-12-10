@@ -97,6 +97,7 @@ proc requesterProc() =
     # retained entries, and the retained set is what this test bounds.
     for socket in sockets:
       socket.close()
+    sockets.setLen(0) # the finally block must not close these fds again
 
     # Teardown runs in the select loop; give it a moment to hit the queue.
     sleep(300)
