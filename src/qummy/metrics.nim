@@ -1,4 +1,4 @@
-## OPS-1: Prometheus text exposition format 0.0.4.
+## Prometheus text exposition format 0.0.4.
 ##
 ## Version 0.0.4, not OpenMetrics 1.0: the two differ in escaping, the `# EOF`
 ## terminator, and exemplars, and claiming the newer one would be wrong.
@@ -11,9 +11,7 @@ const metricsVersion* = "0.0.4"
 
 const qummyVersion* = "0.13.0"
   ## The library version, kept in one place. `prometheusMetrics` labels its
-  ## build-info gauge from it, `test_metrics` asserts that label, and the
-  ## release pre-flight compares it against the tag, so a stale copy fails a
-  ## test or the workflow instead of shipping.
+  ## build-info gauge from it.
 
 proc escapeLabelValue(value: string): string {.raises: [], gcsafe.} =
   ## Escapes `\`, `"`, and `\n` per Prometheus text exposition format 0.0.4.

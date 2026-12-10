@@ -1,4 +1,4 @@
-## SEC-3: a token-bucket rate limiter with an O(1) LRU bound.
+## A token-bucket rate limiter with an O(1) LRU bound.
 ##
 ## Every operation is hash lookup plus a fixed number of list-pointer updates:
 ## promoting a key to most-recently-used and evicting the least-recently-used

@@ -1,4 +1,4 @@
-## SEC-2: per-transport-peer connection cap.
+## Per-transport-peer connection cap.
 ##
 ## Sharded to keep the accept path lock-light: each shard owns one lock and one
 ## table, so two peers that hash apart never contend. IPv6 peers are counted by

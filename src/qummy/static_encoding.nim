@@ -1,8 +1,7 @@
 ## Content negotiation and conditional-request validators for static file
 ## serving: RFC 9110 `Accept-Encoding` q-value ranking for precompressed
 ## `.br`/`.gz` sidecars, encoding-scoped weak `ETag`s, and the IMF-fixdate
-## codec behind `Last-Modified`/`If-Modified-Since`. Split out of
-## `static_files.nim` so both stay under the 600-line module ceiling.
+## codec behind `Last-Modified`/`If-Modified-Since`.
 
 import ./http_parse
 import std/strutils

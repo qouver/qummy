@@ -337,8 +337,8 @@ proc parseRange(
         return (416, 0'i64, 0'i64)
       last = min(last, size - 1)
   except ValueError:
-    # PERF-6: an overflowing or non-numeric bound is not "the whole file"; the
-    # range is ignored exactly like a malformed one.
+    # An overflowing or non-numeric bound is not "the whole file"; the range
+    # is ignored exactly like a malformed one.
     return
   if first >= size:
     return (416, 0'i64, 0'i64)
@@ -349,7 +349,7 @@ when defined(posix) and not defined(nimdoc):
     request: Request,
     headers: sink HttpHeaders = emptyHttpHeaders()
   ) {.raises: [], gcsafe.} =
-    # PERF-3: out of descriptors is the server's condition, not a 404.
+    # Out of descriptors is the server's condition, not a 404.
     if request.impl.server != nil and request.impl.server.config.overloadRetryAfter > 0:
       headers["Retry-After"] = $request.impl.server.config.overloadRetryAfter
     request.respond(503, headers)
