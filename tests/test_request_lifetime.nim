@@ -1,9 +1,6 @@
-## A Request is valid only until its handler returns; retaining a Request (or a
-## copy of RequestObj) past handler return must be inert in both inline and
-## dispatched modes. Before the Request generation stamp, a retained copy in
-## inline mode still reached `dispatchEncoded`, read/wrote `inlineNeedsClose[]`,
-## and delivered stale bytes onto the connection; in dispatched mode, a retained
-## copy injected a stale response onto the next keep-alive request.
+## A Request is valid only until its handler returns. A retained Request (or a
+## copy of RequestObj) must be inert in both inline and dispatched modes: it
+## delivers no stale bytes and leaves the next keep-alive request untouched.
 
 import qummy, qummy/[response_io, server_types], ./raw_tcp
 import std/[atomics, nativesockets, strutils]
@@ -104,12 +101,15 @@ proc testMode(port: Port, mode: string) =
   finally:
     sock.close()
 
-let dispatchedServer = newServer(dispatchedHandler, config = serverConfig(
-  ioThreads = 1, workerThreads = 1
-))
-let inlineServer = newServer(inlineHandler, config = serverConfig(
-  ioThreads = 1, inlineHandler = true, workerThreads = 0
-))
+var dispatchedConfig = defaultServerConfig()
+dispatchedConfig.ioThreads = 1
+dispatchedConfig.workerThreads = 1
+var inlineConfig = defaultServerConfig()
+inlineConfig.ioThreads = 1
+inlineConfig.inlineHandler = true
+inlineConfig.workerThreads = 0
+let dispatchedServer = newServer(dispatchedHandler, config = dispatchedConfig)
+let inlineServer = newServer(inlineHandler, config = inlineConfig)
 
 var
   inlineServeThread: Thread[void]
