@@ -85,6 +85,34 @@ stop_server() {
   wait_port_closed
 }
 
+# wait_churn_settle: a real Connection: close churn run burns one client
+# port per request, and macOS holds the closed tuples in TIME_WAIT for 30 s;
+# back-to-back churn runs collapse once the 16k-port ephemeral range is spent
+# Wait for the table to drain so every churn run starts fresh. Darwin-only:
+# the Linux container's loopback reuses tuples without this.
+wait_churn_settle() {
+  [ "$(uname -s)" = Darwin ] || return 0
+  i=0
+  while [ "$i" -lt 90 ]; do
+    tw=$(netstat -an 2>/dev/null | grep -c TIME_WAIT || true)
+    [ "$tw" -lt 2000 ] && return 0
+    i=$((i+1))
+    sleep 1
+  done
+  echo "${BENCH_TAG:-bench}: TIME_WAIT still ${tw:-unknown} after 90s, running anyway" >&2
+}
+
+# reject_non2xx <wrk output> <die message>: wrk prints "Non-2xx or 3xx
+# responses: N" only when N > 0 and api_mix.lua reports "N non-2xx or 3xx
+# responses in scenario X" on stderr. Either line means the run measured an
+# error page, not the server, so stop the server and refuse to record it.
+reject_non2xx() {
+  if printf '%s\n' "$1" | grep -qiE 'non-2xx( or 3xx)? responses'; then
+    stop_server
+    die "$2"
+  fi
+}
+
 skip() {
   printf '| %s | %s |\n' "$1" "$2" >> "$SKIPPED"
 }

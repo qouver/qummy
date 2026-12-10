@@ -67,6 +67,7 @@ done
 
 [ -n "$CMD_A" ] || die "--a command is required"
 [ -n "$CMD_B" ] || die "--b command is required"
+[ -z "$LUA" ] || [ -f "$LUA" ] || die "--lua file not found: $LUA"
 case $VERIFY in api|hello|none) ;; *) die "--verify must be api, hello or none" ;; esac
 case $PAIRS in ''|*[!0-9]*) die "--pairs must be a positive integer" ;; esac
 [ "$PAIRS" -ge 1 ] || die "--pairs must be at least 1"
@@ -111,21 +112,11 @@ verify_hello() {
     die "$label: GET / body mismatch, expected the 26-byte alphabet"
 }
 
-# wait_churn_settle: same settle as bench/run_api.sh. Connection-close churn
-# exhausts the macOS ephemeral-port range between back-to-back runs (closed
-# tuples sit in TIME_WAIT for 30 s), so wait for the table to drain before
-# every churn run. Darwin-only: Linux loopback reuses tuples without this.
-wait_churn_settle() {
+# settle_if_churn: connection-close churn exhausts the macOS ephemeral-port
+# range between back-to-back runs, so drain TIME_WAIT before every churn run.
+settle_if_churn() {
   [ "$SCENARIO" = churn ] || return 0
-  [ "$(uname -s)" = Darwin ] || return 0
-  i=0
-  while [ "$i" -lt 90 ]; do
-    tw=$(netstat -an 2>/dev/null | grep -c TIME_WAIT || true)
-    [ "$tw" -lt 2000 ] && return 0
-    i=$((i+1))
-    sleep 1
-  done
-  echo "paired_ab: TIME_WAIT still ${tw:-unknown} after 90s, running anyway" >&2
+  wait_churn_settle
 }
 
 # run_side <pair> <side>: one fresh server, one warmup, one measured run.
@@ -155,14 +146,14 @@ run_side() {
   if [ -n "$LUA" ]; then
     lua_args="-s $LUA"
   fi
-  wait_churn_settle
+  settle_if_churn
   # shellcheck disable=SC2086
   if ! SCENARIO=$SCENARIO wrk -t"$THREADS" -c"$CONNS" -d"${WARMUP}s" \
        $lua_args "http://127.0.0.1:$PORT/" >"$BIN/warmup.out" 2>&1; then
     stop_server
     die "$label (pair $pair): wrk warmup failed"
   fi
-  wait_churn_settle
+  settle_if_churn
   # shellcheck disable=SC2086
   SCENARIO=$SCENARIO wrk -t"$THREADS" -c"$CONNS" -d"${DUR}s" --latency \
     $lua_args "http://127.0.0.1:$PORT/" >"$BIN/wrk.out" 2>&1 &
@@ -174,15 +165,9 @@ run_side() {
     sleep 0.2
   done
   wait "$WRK_PID" || { stop_server; die "$label (pair $pair): wrk failed"; }
-  wait_churn_settle
+  settle_if_churn
   raw=$(cat "$BIN/wrk.out")
-  # api_mix.lua reports "N non-2xx or 3xx responses in scenario X" on stderr;
-  # wrk itself prints "Non-2xx or 3xx responses: N" when N is non-zero. Either
-  # line means the run measured errors, not the server.
-  if printf '%s\n' "$raw" | grep -qiE 'non-2xx( or 3xx)? responses'; then
-    stop_server
-    die "$label (pair $pair): non-2xx responses; refusing to record numbers"
-  fi
+  reject_non2xx "$raw" "$label (pair $pair): non-2xx responses; refusing to record numbers"
   rps=$(printf '%s\n' "$raw" | awk '/Requests\/sec:/ {print $2}')
   [ -n "$rps" ] || { stop_server; die "$label (pair $pair): no Requests/sec"; }
   p50=$(wrk_percentile "50%" "$raw")

@@ -184,12 +184,7 @@ measure() {
     fi
     srv_cpu_after=$(cpu_seconds "$SERVER_PID")
     raw=$(cat "$BIN/wrk.out")
-    # wrk prints "Non-2xx or 3xx responses: N" only when N > 0; such a run
-    # measured an error page, not the server, so it is never recorded.
-    if printf '%s\n' "$raw" | grep -qiE 'non-2xx( or 3xx)? responses'; then
-      stop_server
-      die "$label: non-2xx responses; refusing to record numbers"
-    fi
+    reject_non2xx "$raw" "$label: non-2xx responses; refusing to record numbers"
     real=$(seconds real "$BIN/time.txt")
     wrk_cpu=$(awk -v u="$(seconds user "$BIN/time.txt")" \
                   -v s="$(seconds sys "$BIN/time.txt")" \

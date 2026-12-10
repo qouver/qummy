@@ -105,23 +105,6 @@ start_server() {
   die "server never opened port $PORT"
 }
 
-# wait_churn_settle: a real Connection: close churn run burns one client
-# port per request, and macOS holds the closed tuples in TIME_WAIT for 30 s;
-# back-to-back churn runs collapse once the 16k-port ephemeral range is spent
-# Wait for the table to drain so every churn run starts fresh. Darwin-only:
-# the Linux container's loopback reuses tuples without this.
-wait_churn_settle() {
-  [ "$(uname -s)" = Darwin ] || return 0
-  i=0
-  while [ "$i" -lt 90 ]; do
-    tw=$(netstat -an 2>/dev/null | grep -c TIME_WAIT || true)
-    [ "$tw" -lt 2000 ] && return 0
-    i=$((i+1))
-    sleep 1
-  done
-  echo "bench: TIME_WAIT still ${tw:-unknown} after 90s, running anyway" >&2
-}
-
 # measure_scenario <label> <verify:yes|no> <scenario> <command...>
 #
 # Starts the server once, warms it up with a discarded 2 s wrk run, then
@@ -166,10 +149,7 @@ measure_scenario() {
     fi
     stop_rss_sampler
     raw=$(cat "$BIN/wrk.out")
-    if printf '%s\n' "$raw" | grep -qiE 'non-2xx( or 3xx)? responses'; then
-      stop_server
-      die "non-2xx responses from $label ($scen); refusing to record numbers"
-    fi
+    reject_non2xx "$raw" "non-2xx responses from $label ($scen); refusing to record numbers"
     rps=$(printf '%s\n' "$raw" | awk '/Requests\/sec:/ {print $2}')
     [ -n "$rps" ] || { stop_server; die "wrk printed no Requests/sec for $label ($scen)"; }
     printf '%s\n' "$rps" > "$BIN/rps_$run"
@@ -245,8 +225,9 @@ measure_server() {
 build_nim() {
   src=$1
   name=$2
-  # Same flags as bench/run.sh: httpbeast 0.4.1 dies with SIGSEGV at startup
-  # under -d:useMalloc, so every benchmark build opts out explicitly.
+  # Same flags as bench/run.sh: every benchmark build opts out of
+  # -d:useMalloc explicitly so it measures Nim's per-thread TLSF allocator
+  # (see the allocator notes in docs/benchmarks.md).
   nim c --hints:off -d:release --undef:useMalloc --mm:orc \
     --threads:on -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
 }
@@ -373,7 +354,7 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
   echo "| cargo | $cargo_version |"
   echo "| zig | $zig_version |"
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"
-  echo "| command | PORT=$PORT WRK_RUNS=$WRK_RUNS BENCH_QUMMY_MODE=$QUMMY_MODE${BENCH_QUMMY_IO:+ BENCH_QUMMY_IO=$BENCH_QUMMY_IO} ./bench/run_api.sh |"
+  echo "| command | PORT=$PORT WRK_RUNS=$WRK_RUNS BENCH_QUMMY_MODE=$QUMMY_MODE${BENCH_QUMMY_IO:+ BENCH_QUMMY_IO=$BENCH_QUMMY_IO}${QUMMY_WORKERS:+ QUMMY_WORKERS=$QUMMY_WORKERS} ./bench/run_api.sh |"
   echo "| qummy mode | $QUMMY_MODE |"
   [ -z "${BENCH_QUMMY_IO:-}" ] || echo "| qummy io threads | $BENCH_QUMMY_IO |"
   [ -z "${QUMMY_WORKERS:-}" ] || echo "| qummy workers | $QUMMY_WORKERS |"
