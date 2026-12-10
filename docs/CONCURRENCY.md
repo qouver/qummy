@@ -28,8 +28,9 @@ All other locks are leaf locks and must never acquire another lock while held:
 Work stealing never holds two lane locks: a worker releases its own `lane.lock`
 before probing foreign lanes with `tryAcquire(victim.lock)`.
 
-`python3 tests/lock_order_lint.py` enforces the `responseQueueLock -> sendQueueLock`
-order and tracks acquisition site counts (6 `responseQueueLock`, 10 `sendQueueLock`).
+`python3 tests/lock_order_lint.py` enforces this order and pins the
+acquisition site count of each queue lock; its output prints the current
+counts.
 
 ## Invariants (I1 to I15)
 
