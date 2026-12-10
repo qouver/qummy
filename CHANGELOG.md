@@ -48,8 +48,8 @@ changes have upgrade recipes in
 ### Changed
 
 - The test suite is free of deprecation and unused-import warnings. Shared
-  helpers live in `tests/raw_tcp.nim` and `tests/raw_ws.nim`, and eight obsolete
-  test files were folded into their successors.
+  helpers live in `tests/raw_tcp.nim` and `tests/raw_ws.nim`, and obsolete test
+  files were removed or folded into their successors.
 - The benchmark harness shares its plumbing in `bench/lib.sh`. Result files
   without a committed run record were removed; the remaining results are not
   re-measured.
@@ -57,8 +57,9 @@ changes have upgrade recipes in
 ### Known gaps
 
 - Some audit items are partial. Test sleeps remain where they separate TCP
-  segments or simulate slow handlers. Two test-file merges were deferred.
-- The Rust, Zig, and Fastify benchmark sources were not rebuilt for this release.
+  segments or simulate slow handlers.
+- The Zig benchmark source was not built for this release. The Rust and Fastify
+  benchmark sources were checked on macOS only.
 
 ## 0.13.0 - 2026-12-06
 

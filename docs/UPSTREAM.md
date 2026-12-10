@@ -40,5 +40,5 @@ The other six predate the fork.
   receive buffer shifts" (2026-11-28, closed unmerged 2026-11-30) duplicates
   the fork's 0.4.9 fix; all eight guarded sites present and mutation-gated
   here. Decision: implemented (0.4.9), no action.
-- **0.13.0 release:** re-check due at tagging; record the date and the
+- **0.14.0 release:** re-check due at tagging; record the date and the
   `guzba/mummy` HEAD here when it is run.

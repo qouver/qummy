@@ -94,7 +94,8 @@ Every commit must carry a `Signed-off-by: Name <email>` trailer, added with
 `git commit -s`. The sign-off certifies the
 [Developer Certificate of Origin v1.1](https://developercertificate.org/):
 that you wrote the change or otherwise have the right to submit it under the
-project's MIT license. Reviewers check it; CI does not yet automate the check.
+project's MIT license. CI fails a pull request whose commits lack the trailer
+(`tests/commit_lint.sh`); it does not verify the certificate itself.
 
 ## Pull requests
 

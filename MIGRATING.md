@@ -320,8 +320,8 @@ remains as the atomic length mirror).
 ### Deprecated stream procs removed
 
 The `ResponseStream` procs deprecated in 0.13.0 are gone. Use the
-`qummy/stream_registry` procs instead. The replacement takes the same reactor
-and stream arguments; check its signature, because the argument lists differ.
+`qummy/stream_registry` procs instead. The replacements take the same arguments,
+except `unregisterStream`, which adds an optional `expectedGen` (default 0).
 
 | Removed | Use |
 | --- | --- |
