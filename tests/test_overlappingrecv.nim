@@ -52,11 +52,8 @@ proc handler(request: Request) {.gcsafe.} =
 
   # The path carries the expected body length, so a corrupted body is caught
   # rather than answered with a 200.
-  var expected = request.body.len
-  try:
-    expected = parseInt(request.path[1 ..^ 1])
-  except ValueError:
-    discard
+  # A path that is not a number raises here: a 500, never a silent 200.
+  let expected = parseInt(request.path[1 ..^ 1])
 
   if request.body == pattern(expected):
     request.respond(200, body = "ok")
