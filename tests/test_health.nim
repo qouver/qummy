@@ -1,12 +1,13 @@
 ## QW-2: Kubernetes-style probes. Liveness answers 200 for any serving
 ## process; readiness answers 200 only while the server is up, not draining,
 ## and every registered check passes. The drain flip is what lets a load
-## balancer stop routing before the listener closes, so it is pinned both over
-## the wire (flag stored, probe answers 503) and through `close()` itself
-## (`isDraining()` is true the moment the call begins the shutdown).
+## balancer stop routing before the listener closes, so it is pinned here over
+## the wire (flag stored, probe answers 503); test_close_drain pins it through
+## `close()` itself (`isDraining()` is true the moment the call begins the
+## shutdown).
 
 import qummy, qummy/server_types, ./raw_tcp
-import std/[atomics, monotimes, nativesockets, os, strutils]
+import std/[atomics, nativesockets, strutils]
 
 const port = Port(8181)
 
@@ -142,54 +143,5 @@ var clientThread: Thread[void]
 createThread(clientThread, clientProc)
 server.serve(port)
 joinThread(clientThread)
-
-# `close()` stores the drain flag before the drain wait: with an in-flight
-# request holding the drain open, isDraining() is already true while serve is
-# still running.
-const drainPort = Port(8182)
-
-var
-  drainServer: Server
-  drainServeFinished: Atomic[bool]
-  drainServeThread: Thread[void]
-
-proc slowHandler(request: Request) {.gcsafe.} =
-  if request.path == "/slow":
-    sleep(1000)
-  request.respond(200, body = "ok")
-
-proc drainServeProc() {.thread.} =
-  try:
-    drainServer.serve(drainPort)
-  except Exception:
-    discard # serve raising on shutdown is not what this block measures
-  drainServeFinished.store(true, moRelaxed)
-
-block closeFlipsIsDrainingImmediately:
-  drainServer = newServer(slowHandler)
-  drainServeFinished.store(false, moRelaxed)
-  createThread(drainServeThread, drainServeProc)
-  drainServer.waitUntilReady()
-
-  let client = openTcpSocket(drainPort)
-  client.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-  sleep(300) # The handler is inside its 1 s sleep: the drain will wait on it.
-  doAssert not drainServer.isDraining(), "draining before close() was called"
-  drainServer.close()
-  # The in-flight /slow holds the drain window open, so the flag must already
-  # be visible here, long before serve returns.
-  doAssert drainServer.isDraining(),
-    "isDraining() was false while close() held the drain window open"
-  let response = client.recvUntilClose()
-  client.close()
-  doAssert response.contains("HTTP/1.1 200"), response
-
-  let deadline = getMonoTime().ticks + 11_000_000_000'i64
-  while not drainServeFinished.load(moRelaxed) and
-    getMonoTime().ticks < deadline:
-    sleep(5)
-  doAssert drainServeFinished.load(moRelaxed),
-    "serve did not return after the in-flight request finished"
-  joinThread(drainServeThread)
 
 echo "test_health: PASS"
