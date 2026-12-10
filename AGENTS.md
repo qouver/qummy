@@ -1,4 +1,4 @@
-# Qummy — agent instructions
+# Qummy: agent instructions
 
 Nim HTTP/WebSocket server library. The repo enforces its own rules; run the
 checks, do not re-derive them from prose.

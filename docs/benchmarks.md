@@ -40,7 +40,7 @@ into the container so npm/cargo artifacts stay out of the working tree, and
 installs go, node with fastify, and a stable Rust toolchain inside, so every
 optional row runs. `BENCH_IMAGE` overrides the base image.
 
-## Cross-Language Rows
+## Cross-language rows
 
 `go` (stdlib `net/http`), `node` (stdlib `http`), `fastify`, and `axum`
 (`tokio`) serve the same 26-byte body on `GET /` under the same
@@ -70,7 +70,7 @@ no row pins cores; `wrk` shares the machine with the server.
 | axum | Rust + tokio (Rust 1.100.1 in both API-mix files) | multi-thread tokio runtime | ✓ | — | — | — |
 | zig | http.zig pinned per Zig release (0.17.1 in the API-mix table below) | non-blocking workers + dispatch thread pool | ✓ | — | — | — |
 
-## Workloads & Reading Rules
+## Workloads and reading rules
 
 - **`plain`** serves a 26-byte body immediately; measures receive, dispatch, and
   write overhead.
@@ -130,14 +130,10 @@ is quoted from
 Zig 0.17.1); the fastify row was skipped because no `fastify` module
 resolves from `bench/servers/` on that machine.
 
-Qummy appears as two rows, the two canonical configurations:
-
-- **`qummy (dispatched)`**: worker-pool handlers, blocking-safe. This run
-  used `ioThreads = 4` (the `BENCH_QUMMY_IO=4` in the file's command row);
-  the default at the time of the run was one reactor per core.
-- **`qummy (inline)`**: `inlineHandler = true` with `ioThreads = 4`.
-  Handlers run on the reactor threads, no dispatch handoff. Safe only for
-  non-blocking handlers.
+Qummy appears as two rows, `qummy (dispatched)` and `qummy (inline)`; see
+[Choosing a configuration](../README.md#choosing-a-configuration). This run
+used `ioThreads = 4` for both (`BENCH_QUMMY_IO=4` in the file's command row);
+the default at the time of the run was one reactor per core.
 
 | Server | Scenario | Median req/s | Min | Max | p50 | p99 | Peak RSS |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -258,7 +254,7 @@ of this comparison, so the +17-33% epoll figure remains unverified.
 ### Worker lanes: 0.11.2 vs 0.11.1 (paired, kqueue)
 
 The 0.11.2 changelog's headline number (worker lanes: hello +13.3% and mix
-+16.0% pair-delta median on the Linux epoll container, hello −0.6% on macOS)
++16.0% pair-delta median on the Linux epoll container, hello -0.6% on macOS)
 was recorded without committed result files. The macOS leg is now committed:
 `srv_api_qummy.nim` built at tag 0.11.1 (pre-lanes, single global task queue)
 against the same source built at tag 0.11.2, `QUMMY_IO_THREADS=8
@@ -271,8 +267,8 @@ alone. Both runs started at loadavg < 4:
 
 | Scenario | 0.11.1 median req/s | 0.11.2 median req/s | pair-Δ median (min..max) | Peak RSS (A / B) | File |
 | --- | ---: | ---: | --- | --- | --- |
-| hello | 102,660 | 104,123 | +1.19% (−2.27..+14.42) | 11.8 / 11.8 MB | `bench/results/paired-lanes-hello.md` |
-| mix | 97,738 | 96,093 | −0.82% (−10.33..+7.05) | 13.9 / 13.9 MB | `bench/results/paired-lanes-mix.md` |
+| hello | 102,660 | 104,123 | +1.19% (-2.27..+14.42) | 11.8 / 11.8 MB | `bench/results/paired-lanes-hello.md` |
+| mix | 97,738 | 96,093 | -0.82% (-10.33..+7.05) | 13.9 / 13.9 MB | `bench/results/paired-lanes-mix.md` |
 
 The paired run of tag 0.11.2 against the 0.12.0 pre-release tree
 (`paired-bb86136b3c2ba2468111d74c23db1041242f3c73-20261204-29082.md`, hello,
@@ -281,7 +277,7 @@ evidence for the 0.12.0 correctness wave.
 
 Both spreads straddle zero, so on this host the honest reading is the
 changelog's own macOS reading: lanes are throughput-neutral on kqueue at
-this configuration (its hello −0.6% sits inside both spreads), while the
+this configuration (its hello -0.6% sits inside both spreads), while the
 changelog's Linux container figures (+13.3% hello, +16.0% mix) remain the
 only evidence for a positive effect and have no committed artifact.
 Every pair passed the curl byte-checks and no run reported non-2xx
@@ -358,7 +354,7 @@ row's median with care); its other scenarios are tight. The container
 caveats stand: Go here is 1.19.8 against 1.27.4 on the host, Nim 2.2.14
 against 2.4.2, and `wrk` shares the VM's 4 vCPUs with every server.
 
-Peak RSS tells the same story as on macOS, amplified by epoll's higher
+Peak RSS shows the same pattern as on macOS, amplified by epoll's higher
 request rates: real 4 KiB bodies in flight push dispatched to 62.2 MB on
 echo (the 100-worker pool each holding a request) while inline stays at
 9.1 MB; axum peaks at 9.4 MB, zig at 13.4 MB, go at 15.2 MB, and node and
@@ -419,7 +415,7 @@ collect the ~6% and the memory. Per-cell data:
 sleep10 w64 attempt had a collapsed run and was superseded by the `-x`
 rerun; it is only in git history).
 
-## Linux glibc, Alpine musl, and Allocator Findings
+## Linux glibc, Alpine musl, and allocator findings
 
 Measured in 4-vCPU arm64 Linux containers (Linux 6.8, `wrk -t4 -c100 -d5s
 --latency`) on glibc (Ubuntu 24.04, Nim 2.4.2) and Alpine/musl
@@ -440,7 +436,7 @@ Nim's per-thread TLSF allocator, or preload `mimalloc2`
 (`LD_PRELOAD=libmimalloc.so.2`). Use `inlineHandler = true` only for fast,
 non-blocking handlers.
 
-## Compression Threshold (`2,048` bytes)
+## Compression threshold (`2,048` bytes)
 
 `respond()` compresses responses larger than `ServerConfig.compressionThreshold`
 (default 2,048 bytes; set `0` to disable) using `zippy` at `BestSpeed` when the
@@ -451,7 +447,7 @@ here had no committed result file and was removed. If a reverse proxy on the
 same host already handles response compression, disable double compression on
 one side (`compressionThreshold = 0`) to avoid wasted CPU.
 
-## Feature A/B Summary
+## Feature A/B summary
 
 Alternating A/B measurements on Apple M2 arm64 (Nim 2.4.2 `-d:release`) found
 no measurable throughput change from the modular split (`0.8.0` vs `0.7.1`)

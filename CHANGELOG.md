@@ -83,7 +83,7 @@ adds graceful SIGTERM/SIGHUP handling, and tightens the CI quality gates.
 - **SIGTERM/SIGHUP graceful shutdown (POSIX):** `serve` installs handlers
   that run the full `close()` drain when a supervisor stops the process,
   instead of the default hard terminate. In-flight requests complete within
-  `shutdownDrainTimeout`. See `docs/RUNBOOK.md` for the operations story.
+  `shutdownDrainTimeout`. See `docs/RUNBOOK.md` for operations guidance.
 - **`docs/RUNBOOK.md`:** sizing a deployment (file descriptors, memory,
   threads), the two canonical configurations, signal behavior, and the
   observability known-gaps list.
@@ -226,7 +226,7 @@ measured performance guidance.
   queue is now one lane per reactor (`min(ioThreads, workerThreads)`
   lanes): a reactor enqueues parsed requests into its own lane's
   lock+condvar queue, so on the common path a request's cache lines travel
-  reactor-core → its lane's worker cores and back instead of contending on
+  reactor-core -> its lane's worker cores and back instead of contending on
   one pool-wide queue. Blocking capacity stays global: a worker that finds
   its own lane empty steals from the other lanes before sleeping, and idle
   workers re-poll on a bounded 25 ms condvar timeout, so a request never
@@ -241,7 +241,7 @@ measured performance guidance.
   dispatched, c128): Linux epoll container (4 vCPU, ioThreads=4, default
   workers) hello +13.3% and mix +16.0% pair-delta median (8 pairs each,
   every pair positive); macOS kqueue (M2, ioThreads=8, 32 workers) hello
-  −0.6% median; ioThreads=1 control −0.1% median. Regression coverage in
+  -0.6% median; ioThreads=1 control -0.1% median. Regression coverage in
   `tests/test_worker_lanes.nim` (lane distribution across reactors, global
   shed bound with lanes) and `tests/test_sleep.nim` (blocking capacity is
   fungible across lanes).
@@ -281,11 +281,11 @@ Zero breaking API changes. Read-path fix and corrected benchmark data.
   an `init(args)` callback, not a global `arg`, so `bench/api_mix.lua`
   silently ran the hello workload for every scenario; `bench/run_api.sh`
   now exports `SCENARIO`, which the script reads as a fallback. Churn
-  runs additionally wait for the macOS TIME_WAIT table to drain (real
+  runs also wait for the macOS TIME_WAIT table to drain (real
   `Connection: close` churn exhausts the ephemeral-port range between
   back-to-back runs). The corrected result files
-  (`bench/results/api-0e8aaa80…-20261203.md` for macOS and
-  `bench/results/api-18a4ee1e…-20261203.md` for the Linux container)
+  (`bench/results/api-0e8aaa801105d34c48d5c47ec5a854822b3c791d-20261203.md` for macOS and
+  `bench/results/api-18a4ee1e9f6c358491749b54d1fb0159c937c9f2-20261203.md` for the Linux container)
   replace the invalid 2026-12-03 scenario rows; the morning files remain
   as history with only their hello rows valid.
 
@@ -331,9 +331,8 @@ changes.
 
 ## 0.10.1 - 2026-12-02
 
-Zero breaking API changes. Audit remediation: version truth, release gates,
-platform evidence, and documentation corrections from the 2026-12-02
-full-package audit.
+Zero breaking API changes. Version truth, release gates, platform evidence,
+and documentation corrections.
 
 ### Added
 
@@ -437,7 +436,7 @@ Zero breaking API changes.
 ## 0.9.1 - 2026-12-02
 
 Zero breaking API changes. Security, reliability, protocol, Windows, and CI
-hardening from a full six-sector adversarial audit of `0.9.0`.
+hardening of `0.9.0`.
 
 ### Security
 
@@ -530,7 +529,7 @@ hardening from a full six-sector adversarial audit of `0.9.0`.
 Zero breaking API changes. Kernel-assisted file transfer, a UNIX-domain
 listener, a portable UTF-8 fast path, opt-in per-peer limits, a rate limiter,
 Prometheus metrics, and a trusted-proxy resolver. Everything added is opt-in or
-additive; a 0.8.0 server keeps its behaviour unless it asks for a 0.9.0 feature.
+additive; a 0.8.0 server keeps its behavior unless it asks for a 0.9.0 feature.
 
 ### Added
 
@@ -612,7 +611,7 @@ additive; a 0.8.0 server keeps its behaviour unless it asks for a 0.9.0 feature.
 
 Core modularization, `ServerConfig`, response lifecycle safety, composable
 `Router` middleware and route groups, 8/8 ASan mutation coverage, and a
-deterministic CI quality gate. Includes three focused breaking API changes
+deterministic CI quality gate. Includes three breaking API changes
 (see `MIGRATING.md` for exact 1-line upgrades).
 
 ### Breaking changes
@@ -654,7 +653,7 @@ deterministic CI quality gate. Includes three focused breaking API changes
 
 ### Changed
 
-- Split the 4,523-line `src/qummy.nim` monolith into focused internal modules
+- Split the 4,523-line `src/qummy.nim` monolith into internal modules
   (`server_types`, `listener`, `response_io`, `workers`, `ws_conn`, `http_conn`,
   `reactor`) behind a 480-line public facade with verified zero throughput
   regression in alternating A/B `wrk` benchmarks vs `0.7.1` (`+0.37%` worker,

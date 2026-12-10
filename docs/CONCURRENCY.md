@@ -1,4 +1,4 @@
-# Concurrency Protocol and Invariants
+# Concurrency protocol and invariants
 
 Qummy combines thread-per-core IO reactors (`ReactorObj`), partitioned worker
 lanes with work stealing (`WorkerLaneObj`), and an opt-in `inlineHandler` mode

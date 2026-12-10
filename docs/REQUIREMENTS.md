@@ -3,8 +3,7 @@
 One canonical row per requirement ID cited anywhere in the repository: test
 file headers, inline test citations, and `CHANGELOG.md`. IDs are cited in
 tests and release notes; the definitions live here, so an ID resolves inside
-the repository that uses it (TRC-01). Seeded 2026-12-02 from the corrected
-traceability inventory.
+the repository that uses it.
 
 Counts are definition-dependent and not maintained by hand: run
 `python3 tests/requirements_lint.py` for the current resolvable-ID count. This
@@ -24,7 +23,7 @@ registry lists one row per requirement actually cited, in every family
   strings. `PERF-7` (serveUnix) and `AUD-PERF-07` (WebSocket unmask) are
   likewise different.
 - **ID-less tests are intentional.** Tests for planned work carry an ID;
-  opportunistic regression tests carry none (TRC-04). `TS-` markers such as
+  opportunistic regression tests carry none. `TS-` markers such as
   test_lane_stealing's are test-suite finding labels, not registry families.
 - **Enforcement is one-directional.** `tests/requirements_lint.py` fails when
   a test header cites an ID absent from this table (aliases resolve). It
@@ -61,8 +60,8 @@ registry lists one row per requirement actually cited, in every family
 | DX-2 | | `request.responseHeaders` merging with correct multi-value rules (`Set-Cookie` separate, `Vary` token-merged, explicit header wins). | 0.9.0 changelog | `tests/test_middlewares.nim` |
 | DX-3 | | Nested route groups with prefix normalization. | 0.8.0 changelog | `tests/test_router_middleware.nim` |
 | DX-4 | | Opt-in middleware suite: `corsMiddleware`, `securityHeadersMiddleware`, `requestIdMiddleware`, `recoveryMiddleware`. | 0.9.0 changelog | `tests/test_middlewares.nim` |
-| DX-5 | | `qummy/cookies`: RFC 6265 parsing and formatting with `__Host-`/`__Secure-` prefix enforcement. Test proves the claim but cites no ID (TRC-02). | 0.9.0 changelog | `tests/test_cookies.nim` |
-| DX-6 | | `qummy/helpers`: `respondText`/`respondHtml`/`respondJson`, `redirect`, SSE helpers. Test proves the claim but cites no ID (TRC-02). | 0.9.0 changelog | `tests/test_helpers.nim` |
+| DX-5 | | `qummy/cookies`: RFC 6265 parsing and formatting with `__Host-`/`__Secure-` prefix enforcement. | 0.9.0 changelog | `tests/test_cookies.nim` |
+| DX-6 | | `qummy/helpers`: `respondText`/`respondHtml`/`respondJson`, `redirect`, SSE helpers. | 0.9.0 changelog | `tests/test_helpers.nim` |
 | DX-7 | | `routeCount()`, prefix normalization, and RFC 9110 §15.5.6 `405 Allow` on the router surface. | Test header | `tests/test_router_middleware.nim` |
 
 ### PERF (performance)
@@ -80,9 +79,8 @@ registry lists one row per requirement actually cited, in every family
 
 ### QW (0.10.0 cross-language quick wins)
 
-The defining plan file was gitignored and never committed (TRC-05); the
-statements below are reconstructed from the 0.10.0 changelog and the proving
-files, which is the mapping TRC-05 asks this registry to carry.
+The defining plan file was never committed; the statements below are
+reconstructed from the 0.10.0 changelog and the proving files.
 
 | ID | Aliases | Statement | Source | Proving test |
 | --- | --- | --- | --- | --- |

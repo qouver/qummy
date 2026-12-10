@@ -79,9 +79,6 @@ lock file to update. The next tag of any of them is the trigger to look.
   in a release or benchmark build assuming it is free. Port to
   `beginStore`/`readRawData` only if a consumer asks.
 
-The audit behind those statements is not kept in the repository: it is a dated
-snapshot, and this section is the part that has to stay true.
-
 ## API reference
 
 `gh-pages` holds the generated reference, not a hand-written copy. It has no
@@ -166,5 +163,5 @@ tag is unusable.
 ## Consumers
 
 Projects depending on Qummy pin a tag, not a branch. Upgrading is a one-line
-change in their `.nimble` plus a rebuild; announce a tag that changes behaviour
+change in their `.nimble` plus a rebuild; announce a tag that changes behavior
 in `CHANGELOG.md` before it is cut.

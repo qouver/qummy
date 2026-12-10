@@ -1,13 +1,13 @@
 # Dependencies
 
-What a build of qummy resolves, what CI tested, and which licences apply.
+What a build of qummy resolves, what CI tested, and which licenses apply.
 Recorded 2026-12-02. Maintained by hand; the dep-drift workflow
 (`.github/workflows/dep-drift.yml`) opens an issue when an upstream tag moves
 past a floor.
 
 ## The five packages
 
-| Package | Floor in `qummy.nimble` | CI pin | Licence | Upstream |
+| Package | Floor in `qummy.nimble` | CI pin | License | Upstream |
 | --- | --- | --- | --- | --- |
 | zippy | >= 0.10.20 | 0.10.20 | MIT | https://github.com/guzba/zippy |
 | webby | >= 0.2.1 | 0.2.1 | MIT | https://github.com/treeform/webby |
@@ -15,7 +15,7 @@ past a floor.
 | whisky (test-only) | >= 0.1.3 | 0.1.3 | MIT | https://github.com/guzba/whisky |
 | jsony (test-only) | >= 1.1.6 | 1.1.6 | MIT | https://github.com/treeform/jsony |
 
-Licences verified 2026-12-02 via the GitHub licence API
+Licenses verified 2026-12-02 via the GitHub license API
 (`gh api repos/<owner>/<repo>/license`). Upstream URLs match the Nimble
 registry (`nim-lang/packages` `packages.json`), which is what a consumer's
 `nimble install` resolves. Note webby: the registry points at
@@ -40,8 +40,6 @@ The two columns answer different questions.
   control that notices.
 
 ## Not applicable
-
-Recorded so future audits do not re-flag these.
 
 - **CodeQL: not applicable.** CodeQL does not support Nim; a scan of this
   repository would analyze only the workflow YAML and produce no signal about
