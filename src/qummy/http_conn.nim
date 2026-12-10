@@ -629,29 +629,13 @@ proc afterRecvHttp*(
     false
 
 proc afterRecvHttp*(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry
-): bool {.raises: [], gcsafe.} =
-  ## Immediate-dispatch overload used by direct parser tests/fuzzers.
-  var parsedRequest: Request
-  case reactor.parseRequests(clientSocket, dataEntry, parsedRequest)
-  of prClose:
-    dataEntry.markClose(crParserClose)
-    true
-  of prDispatched:
-    if reactor.server.config.inlineHandler:
-      return reactor.executeInlineRequest(clientSocket, dataEntry, parsedRequest)
-    reactor.dispatch(clientSocket, dataEntry, parsedRequest)
-    false
-  of prWaitForData, prRejected:
-    false
-
-proc afterRecvHttp*(
   server: Server,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
 ): bool {.raises: [].} =
   ## Direct-test overload used by `tests/fuzz_recv.nim`.
-  server.impl.reactors[0].afterRecvHttp(clientSocket, dataEntry)
+  let reactor = server.impl.reactors[0]
+  var pendingTasks: seq[PendingRequest]
+  result = reactor.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
+  reactor.flushPendingTasks(pendingTasks)
 
