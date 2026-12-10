@@ -4,6 +4,62 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.14.0 - 2026-12-10
+
+Removes the APIs deprecated in 0.13.0, trims the internal surface that was
+exported by accident, and fixes defects found by the 0.14.0 audit. The breaking
+changes have upgrade recipes in
+[MIGRATING.md](MIGRATING.md#upgrading-from-013x-to-0140).
+
+### Breaking changes
+
+- **Deprecated 0.13.0 APIs removed:** `serverConfig()`, `request.responded`,
+  `RateLimiter.destroy()`, and the `PathParams` `toBase` converter. Use
+  `defaultServerConfig()` with field assignments, `request.isResponded`,
+  `limiter.close()`, and the `PathParams` accessors.
+- **Deprecated `ResponseStream` procs removed:** `clearActiveStream`,
+  `streamRegistered`, `isStreamAlive`, and `enqueueStreamBuffer`, with their
+  reactor hooks and types. Use the procs in `qummy/stream_registry`.
+- **`httpDateOf` removed:** use `formatHttpDate`, which takes the same Unix
+  seconds.
+- **Internal helpers unexported:** `waitCloseSignaling`, `stopStartedReactors`,
+  `acceptClientWindows`, `printCloseReasons`, `afterRecv`, `headIsSent`,
+  `sendCloseFrame`, `updateHandle2`, `noteClose`, and `unquoteEtag`.
+- **Signature changes:** `headerContainsToken` takes `HttpHeaders` by value, and
+  `rejectHttp` returns nothing.
+- **Internal removals that show in the API gate:** the 3-argument
+  `afterRecvHttp` overload, `rejectForCapacity`, and `DataEntry.closeFrameSent`.
+
+### Added
+
+- `httpDayNames` and `httpMonthNames` are exported from `qummy/http_parse`.
+
+### Deprecated
+
+- `lfJson` is marked deprecated and still works. Use `lfText` for plain lines or
+  `alfJson` for access logs.
+
+### Fixed
+
+- A failed signal install no longer starts the watcher thread it just rolled back.
+- The worker log reason for an expired retry deadline is correct.
+- The Linux `-d:nimdoc` build compiles again.
+
+### Changed
+
+- The test suite is free of deprecation and unused-import warnings. Shared
+  helpers live in `tests/raw_tcp.nim` and `tests/raw_ws.nim`, and eight obsolete
+  test files were folded into their successors.
+- The benchmark harness shares its plumbing in `bench/lib.sh`. Result files
+  without a committed run record were removed; the remaining results are not
+  re-measured.
+
+### Known gaps
+
+- Some audit items are partial. Test sleeps remain where they separate TCP
+  segments or simulate slow handlers. Two test-file merges were deferred.
+- The Rust, Zig, and Fastify benchmark sources were not rebuilt for this release.
+
 ## 0.13.0 - 2026-12-06
 
 Architectural cleanup, handle encapsulation, error-taxonomy unification, and
