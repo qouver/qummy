@@ -6,11 +6,11 @@ tests and release notes; the definitions live here, so an ID resolves inside
 the repository that uses it (TRC-01). Seeded 2026-12-02 from the corrected
 traceability inventory.
 
-Counts are definition-dependent. Under the plan-family whitelist
-(`SEC|DX|PERF|QW|QUM`), the corrected inventory counts 37 distinct IDs
-(SEC 14, PERF 10, DX 5, QW 4, QUM 4); counting every family tests cite adds
-`ARCH`, `BK`, `OPS`, `STB`, `SLOW`, `FAST`, `QG`, `X`, and `REL`. This
-registry lists one row per requirement actually cited, in every family.
+Counts are definition-dependent and not maintained by hand: run
+`python3 tests/requirements_lint.py` for the current resolvable-ID count. This
+registry lists one row per requirement actually cited, in every family
+(`SEC`, `PERF`, `DX`, `QW`, `QUM`, `ARCH`, `BK`, `OPS`, `STB`, `SLOW`, `FAST`,
+`QG`, `X`, `REL`).
 
 ## Rules
 
@@ -24,14 +24,8 @@ registry lists one row per requirement actually cited, in every family.
   strings. `PERF-7` (serveUnix) and `AUD-PERF-07` (WebSocket unmask) are
   likewise different.
 - **ID-less tests are intentional.** Tests for planned work carry an ID;
-  opportunistic regression tests carry none (TRC-04). Under the all-family
-  count, 37 of 108 `test_*.nim` files carry an ID and 71 carry none; under the
-  plan-family-only count the split is 24 and 84. Both figures are stated
-  because the totals are definition-dependent. (Re-derived 2026-12-06 for
-  0.13.0: `test_request_lifetime.nim`, `test_inline_stream_backpressure.nim`,
-  and `test_delivery_port.nim` added since 0.12.0 cite no registry ID, so the
-  ID-bearing counts remain 37 / 24; `TS-` markers such as
-  test_lane_stealing's are test-suite finding labels, not registry families.)
+  opportunistic regression tests carry none (TRC-04). `TS-` markers such as
+  test_lane_stealing's are test-suite finding labels, not registry families.
 - **Enforcement is one-directional.** `tests/requirements_lint.py` fails when
   a test header cites an ID absent from this table (aliases resolve). It
   never requires an ID on a test, and existing headers are not renamed.
@@ -128,7 +122,7 @@ every cited ID resolves.
 | ARCH-2 | | Narrow `RequestLocals` API with no seq-converter leak. | Test header | `tests/test_duplicate_respond.nim` |
 | ARCH-3 | | Explicit `ResponseState` transitions per the invariants contract. | Test header | `tests/test_duplicate_respond.nim` |
 | ARCH-4 | | Full `RequestObj` pool reset between requests. | Test header | `tests/test_duplicate_respond.nim` |
-| ARCH-5 | | `ServerConfig` defaults, `serverConfig()` constructor, fail-closed `validate()` bounds, unambiguous `newServer()`. | Test header | `tests/test_server_config.nim` |
+| ARCH-5 | | `ServerConfig` defaults, `serverConfig()` constructor (deprecated; construct `ServerConfig(...)` directly, removal planned for 0.14.0), fail-closed `validate()` bounds, unambiguous `newServer()`. | Test header | `tests/test_server_config.nim` |
 
 ### BK (breaking-change contracts, 0.8.0)
 
