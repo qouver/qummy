@@ -10,14 +10,12 @@ const jsonBody = '[{"id":1,"name":"Ada Lovelace","email":"ada.lovelace@example.c
 
 const app = Fastify({ logger: false })
 
-app.get('/', async (req, reply) => {
-  reply.header('Content-Type', 'text/plain')
-  return helloBody
+app.get('/', (req, reply) => {
+  reply.header('Content-Type', 'text/plain').send(helloBody)
 })
 
-app.get('/json', async (req, reply) => {
-  reply.header('Content-Type', 'application/json')
-  return jsonBody
+app.get('/json', (req, reply) => {
+  reply.header('Content-Type', 'application/json').send(jsonBody)
 })
 
 // The suite contract is a verbatim echo, like every other server: take the
@@ -26,14 +24,12 @@ app.get('/json', async (req, reply) => {
 app.addContentTypeParser('application/json', { parseAs: 'buffer' },
   function (req, body, done) { done(null, body) })
 
-app.post('/echo', async (req, reply) => {
-  reply.header('Content-Type', 'application/json')
-  return req.body
+app.post('/echo', (req, reply) => {
+  reply.header('Content-Type', 'application/json').send(req.body)
 })
 
-app.setNotFoundHandler(async (req, reply) => {
-  reply.code(404)
-  return ''
+app.setNotFoundHandler((req, reply) => {
+  reply.code(404).send('')
 })
 
 app.listen({ port: parseInt(process.env.PORT || "8090", 10), host: '127.0.0.1' })
