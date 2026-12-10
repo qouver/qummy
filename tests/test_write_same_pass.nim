@@ -29,8 +29,6 @@ proc handler(request: Request) {.gcsafe.} =
   if request.path == "/big":
     {.gcsafe.}:
       request.respond(200, body = body)
-  elif request.path == "/small":
-    request.respond(200, body = "small")
   else:
     request.respond(404)
 
