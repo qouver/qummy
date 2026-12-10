@@ -1,6 +1,6 @@
 ## Regression tests for P0-03, P1-10, P2-07:
 ## - 0-byte WebSocket frames charge `sizeof(WebSocketUpdate)` against `maxQueuedEventBytes`
-## - Post-Close and post-invalid-UTF-8 frames are never dispatched to handlers
+## - Post-Close frames are never dispatched to handlers
 ## - Non-minimal 16-bit and 64-bit WebSocket payload length encodings are rejected
 
 import qummy, ./raw_ws
@@ -94,10 +94,11 @@ try:
       "non-minimal length frame reached handler"
     echo "  non-minimal 16-bit and 64-bit lengths rejected: ok"
 
-  # 2. P1-10: post-Close and post-invalid-UTF-8 frames never dispatched.
+  # 2. P1-10: post-Close frames never dispatched. The post-invalid-UTF-8 case
+  # lives in test_rfc6455_5_6_utf8.nim, which also asserts the socket closes.
   block:
     let before = msgCount.load(moAcquire)
-    # (a) Close followed immediately by Text frames (coalesced + second segment).
+    # Close followed immediately by Text frames (coalesced + second segment).
     let s1 = openWebSocket(port)
     try:
       let closePayload = "\x03\xe8" # 1000
@@ -113,23 +114,10 @@ try:
     finally:
       s1.close()
 
-    # (b) Invalid UTF-8 Text frame followed immediately by valid Text frame.
-    let s2 = openWebSocket(port)
-    try:
-      s2.sendAll(clientFrame(0x1, "\xFF\xFE") & clientFrame(0x1, "after-bad-utf8"))
-      let raw = s2.readFor(500)
-      let parsed = frames(raw)
-      doAssert parsed.len >= 1 and parsed[0].opcode == 0x8 and
-        parsed[0].payload.len == 2 and
-        ((parsed[0].payload[0].uint8.int shl 8) or parsed[0].payload[1].uint8.int) == 1007,
-        "expected Close 1007, got " & repr(parsed)
-    finally:
-      s2.close()
-
     sleep(80)
     doAssert msgCount.load(moAcquire) == before,
       "post-close frame reached websocketHandler: " & $(msgCount.load(moAcquire) - before)
-    echo "  post-Close and post-invalid-UTF-8 reads halted: ok"
+    echo "  post-Close reads halted: ok"
 
   # 3. P0-03: 0-byte frames count against maxQueuedEventBytes and trigger 1013 close.
   block:
