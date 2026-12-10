@@ -1,11 +1,11 @@
-import qummy, qummy/routers
+import qummy, qummy/routers, qummy/helpers
 
 proc firstHandler(request: Request) =
   # Responds with a 302 redirect
-  request.respond(302, @[("Location", "/second")])
+  request.redirect("/second")
 
 proc secondHandler(request: Request) =
-  request.respond(200, @[("Content-Type", "text/plain")], "Hello, World!")
+  request.respondText(200, "Hello, World!")
 
 var router: Router
 router.get("/", firstHandler)

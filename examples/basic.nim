@@ -1,7 +1,7 @@
 import qummy
 
 proc handler(request: Request) =
-  case request.uri:
+  case request.path:
   of "/":
     if request.httpMethod == "GET":
       var headers: HttpHeaders

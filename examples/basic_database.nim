@@ -1,15 +1,18 @@
-import qummy, qummy/routers, std/strutils, waterpark/sqlite
+import qummy, qummy/routers, qummy/helpers, std/strutils, waterpark/sqlite
 
 ## This example demonstrates using a pool of SQLite connections to safely reuse
 ## connections in Qummy HTTP request handlers.
 ##
 ## See the Waterpark repo https://github.com/guzba/waterpark for more info about
-## connection pools.
+## connection pools. This example needs the optional `waterpark` package
+## (`nimble install waterpark`); the rest of Qummy needs nothing beyond the standard library.
 
 let db = newSqlitePool(10, "example.sqlite3")
 
 # For example purposes, set up a dummy table
+# WAL lets readers run beside the writer; it persists in the database file.
 db.withConnection conn:
+  conn.exec(sql"pragma journal_mode = wal")
   conn.exec(sql"create table if not exists table1(id primary key, count int)")
   conn.exec(sql"insert or replace into table1 values (0, 0)")
 
@@ -17,24 +20,22 @@ db.withConnection conn:
 proc getHandler(request: Request) =
   var count: int
   db.withConnection conn:
+    conn.exec(sql"pragma busy_timeout = 5000") # per connection, so set on each borrow
     count = parseInt(conn.getValue(sql"select count from table1 limit 1"))
 
-  var headers: HttpHeaders
-  headers["Content-Type"] = "text/plain"
-  request.respond(200, headers, "Count: " & $count & "\n")
+  request.respondText(200, "Count: " & $count & "\n")
 
-# A request to /inc will increase the count by 1
+# A POST to /inc will increase the count by 1. It changes state, so it is not a GET.
 proc incHandler(request: Request) =
   db.withConnection conn:
+    conn.exec(sql"pragma busy_timeout = 5000")
     conn.exec(sql"update table1 set count = count + 1")
 
-  var headers: HttpHeaders
-  headers["Content-Type"] = "text/plain"
-  request.respond(200, headers, "Done")
+  request.respondText(200, "Done")
 
 var router: Router
 router.get("/get", getHandler)
-router.get("/inc", incHandler)
+router.post("/inc", incHandler)
 
 let server = newServer(router)
 echo "Serving on http://localhost:8080"

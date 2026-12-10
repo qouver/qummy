@@ -3,11 +3,12 @@ import qummy, qummy/routers
 proc indexHandler(request: Request) =
   var headers: HttpHeaders
   headers["Content-Type"] = "text/html"
-  request.respond(200, headers, """
+  request.respond(200, headers, """<!DOCTYPE html>
+<meta charset="utf-8">
   <script>
     var ws = new WebSocket("ws://localhost:8080/ws");
     ws.onmessage = function (event) {
-      document.body.innerHTML = event.data;
+      document.body.textContent = event.data;
     };
   </script>
   """)
@@ -25,7 +26,7 @@ proc websocketHandler(
   of OpenEvent:
     discard
   of MessageEvent:
-    echo message.kind, ": ", message.data
+    discard # client payloads are untrusted; this example does not log them
   of ErrorEvent:
     discard
   of CloseEvent:

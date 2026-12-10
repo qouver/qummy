@@ -63,13 +63,17 @@ proc websocketHandler(
         clients.incl(websocket)
   of MessageEvent:
     echo "Message received from client"
-    # To broadcast this message to all clients, we need to lock the global
-    # set of connected clients so it does not get modified while we are
-    # iterating.
-    {.gcsafe.}:
-      withLock lock:
-        for client in clients:
-          client.send(message.data)
+    # Only data frames are chat messages; Ping and Pong belong to the protocol.
+    if message.kind in {TextMessage, BinaryMessage}:
+      # Copy the set under the lock and send after releasing it, so one slow
+      # client cannot hold up every other open, close, or broadcast.
+      var targets: seq[WebSocket]
+      {.gcsafe.}:
+        withLock lock:
+          for client in clients:
+            targets.add client
+      for client in targets:
+        client.send(message.data, message.kind)
   of ErrorEvent:
     discard
   of CloseEvent:

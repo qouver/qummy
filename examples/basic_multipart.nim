@@ -1,4 +1,4 @@
-import qummy, qummy/routers, qummy/multipart
+import qummy, qummy/routers, qummy/helpers, qummy/multipart, std/strutils
 
 ## This example shows how to handle a multipart/form-data POST body.
 
@@ -15,19 +15,18 @@ proc multipartHandler(request: Request) =
     # maps to a plain 400; catch it only to customize the answer.
     request.respond(400, body = "Malformed multipart body")
     return
+  # Describe each part in the response. Field names are client input, so they
+  # are returned to the client rather than printed from a worker thread.
+  var lines: seq[string]
   for entry in multipartEntries:
-    echo entry.name, ", has data? ", entry.data.isSome
-    # If the entry has data:
-    # if entry.data.isSome:
-    #   let (start, last) = entry.data.get
-    #   # You can copy out the data like this:
-    #   request.body[start .. last]
-    #   # Alternatively, you can use an openarray to avoid copying
-    #   request.body.toOpenArray(start, last)
+    if entry.data.isSome:
+      let (start, last) = entry.data.get
+      # request.body[start .. last] copies the bytes; toOpenArray avoids the copy.
+      lines.add entry.name & ": " & $(last - start + 1) & " bytes"
+    else:
+      lines.add entry.name & ": no data"
 
-  var headers: HttpHeaders
-  headers["Content-Type"] = "text/plain"
-  request.respond(200, headers, "Multipart POST response")
+  request.respondText(200, lines.join("\n"))
 
 var router: Router
 router.post("/multipart", multipartHandler)
