@@ -223,6 +223,9 @@ when defined(posix):
     block truncatedFileClosesConnection:
       # PERF-2: the promised Content-Length is longer than the file after it is
       # truncated mid-transfer. The server must close, not spin.
+      # shortcut: the request sends Connection: close and loopback buffers may
+      # hold all 512 KiB before the truncate, so this can pass without a
+      # mid-transfer cut; use a file larger than the socket buffers to force one.
       let socket = openTcpSocket(port)
       sendAll(socket,
         "GET /static/trunc.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
