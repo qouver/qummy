@@ -224,7 +224,6 @@ verify_server() {
 # wait_churn_settle: a real Connection: close churn run burns one client
 # port per request, and macOS holds the closed tuples in TIME_WAIT for 30 s;
 # back-to-back churn runs collapse once the 16k-port ephemeral range is spent
-# (the pre-fix suite never noticed: its churn rows were keep-alive hello).
 # Wait for the table to drain so every churn run starts fresh. Darwin-only:
 # the Linux container's loopback reuses tuples without this.
 wait_churn_settle() {
@@ -263,7 +262,7 @@ measure_scenario() {
     wait_churn_settle
   fi
   SCENARIO=$scen wrk -t4 -c"$conns" -d2s -s "$LUA" \
-    "http://127.0.0.1:$PORT/" -- "$scen" >"$BIN/warmup.out" 2>&1 ||
+    "http://127.0.0.1:$PORT/" >"$BIN/warmup.out" 2>&1 ||
     { stop_server; die "wrk warmup failed against $label ($scen)"; }
   run=1
   while [ "$run" -le "$WRK_RUNS" ]; do
@@ -276,13 +275,13 @@ measure_scenario() {
     sample_rss "$SERVER_PID" "$rss_file" "$rss_init" &
     RSS_SAMPLER_PID=$!
     if ! SCENARIO=$scen wrk -t4 -c"$conns" -d10s --latency -s "$LUA" \
-         "http://127.0.0.1:$PORT/" -- "$scen" >"$BIN/wrk.out" 2>&1; then
+         "http://127.0.0.1:$PORT/" >"$BIN/wrk.out" 2>&1; then
       stop_server
       die "wrk failed against $label ($scen)"
     fi
     stop_rss_sampler
     raw=$(cat "$BIN/wrk.out")
-    if printf '%s\n' "$raw" | grep -q 'non-2xx responses'; then
+    if printf '%s\n' "$raw" | grep -qiE 'non-2xx( or 3xx)? responses'; then
       stop_server
       die "non-2xx responses from $label ($scen); refusing to record numbers"
     fi
