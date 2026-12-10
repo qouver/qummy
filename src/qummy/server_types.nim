@@ -716,9 +716,6 @@ proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsaf
     ):
       return true
 
-proc noteClose*(reactor: Reactor, dataEntry: DataEntry) {.inline, gcsafe.} =
-  inc reactor.closeReasons[dataEntry.closeReason]
-
 proc loopNow*(reactor: Reactor): int64 {.inline, raises: [], gcsafe.} =
   if reactor != nil and reactor.passNow != 0:
     reactor.passNow
@@ -754,7 +751,7 @@ proc registerHandle2*(
   except ValueError:
     raise newException(IOSelectorsException, getCurrentExceptionMsg())
 
-proc updateHandle2*(
+proc updateHandle2(
   selector: Selector[DataEntry],
   socket: SocketHandle,
   events: set[Event]

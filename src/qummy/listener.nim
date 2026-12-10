@@ -231,7 +231,7 @@ proc createListenerSocket*(
     raise e
 
 when defined(windows) and not defined(nimdoc):
-  proc acceptClientWindows*(
+  proc acceptClientWindows(
     listenerSocket: SocketHandle
   ): tuple[socket: SocketHandle, remoteAddress: string] {.raises: [], gcsafe.} =
     ## Raw `winlean.accept` into `Sockaddr_storage` so IPv6 peer addresses are

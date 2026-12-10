@@ -22,7 +22,7 @@ proc noteCloseQueued*(
     dataEntry.closeDanceCounted = true
     inc reactor.closeDancesPending
 
-proc sendCloseFrame*(
+proc sendCloseFrame(
   reactor: Reactor,
   clientSocket: SocketHandle,
   dataEntry: DataEntry,

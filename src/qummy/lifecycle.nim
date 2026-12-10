@@ -64,7 +64,7 @@ proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
   else:
     discard # Unclean reactor exit: leak rather than risk use-after-free
 
-proc waitCloseSignaling*(server: Server) {.raises: [].} =
+proc waitCloseSignaling(server: Server) {.raises: [].} =
   ## Waits for a concurrent `close()` that won `ssServing -> ssClosing` to
   ## finish iterating `server.impl.reactors` before `destroy()` frees them.
   var expected = ssServing.uint8
@@ -83,7 +83,7 @@ proc beginServing*(server: Server) {.raises: [QummyError].} =
   ):
     raise newException(QummyError, "Server already serving or closed")
 
-proc stopStartedReactors*(server: Server) {.raises: [].} =
+proc stopStartedReactors(server: Server) {.raises: [].} =
   for i in 1 ..< server.impl.reactorThreadsStarted + 1:
     server.trigger(server.impl.reactors[i].shutdown)
   for i in 0 ..< server.impl.reactorThreadsStarted:

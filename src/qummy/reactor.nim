@@ -15,7 +15,10 @@ const acceptFailureBackoffMs = 100
   ## Pause after an fd-exhaustion accept failure (EMFILE/ENFILE/ENOMEM/
   ## ENOBUFS); without it every reactor spins a core until fds free up.
 
-proc printCloseReasons*(server: Server) {.raises: [].} =
+proc noteClose(reactor: Reactor, dataEntry: DataEntry) {.inline, gcsafe.} =
+  inc reactor.closeReasons[dataEntry.closeReason]
+
+proc printCloseReasons(server: Server) {.raises: [].} =
   ## One line per close reason at exit when `QUMMY_CLOSE_REASONS` is set in
   ## the environment; called once after all reactor loops have stopped.
   if server.impl.closeReasonsPrinted:
@@ -58,7 +61,7 @@ proc printCloseReasons*(server: Server) {.raises: [].} =
     discard # stderr is gone; there is nowhere left to report to
 
 
-proc afterRecv*(
+proc afterRecv(
   reactor: Reactor,
   clientSocket: SocketHandle,
   dataEntry: DataEntry,
@@ -70,7 +73,7 @@ proc afterRecv*(
     reactor.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
 
 
-proc headIsSent*(dataEntry: DataEntry): bool {.inline.} =
+proc headIsSent(dataEntry: DataEntry): bool {.inline.} =
   let outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
   outgoingBuffer.bytesSent == outgoingBuffer.buffer1.len +
     outgoingBuffer.buffer2.len and outgoingBuffer.fileRemaining <= 0
