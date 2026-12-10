@@ -19,7 +19,8 @@ which is incorporated by reference. The short form:
 ## Reporting
 
 Report conduct concerns through the same private channel as security reports:
-<https://github.com/qouver/qummy/security/advisories/new>. Do not open a
+<https://github.com/qouver/qummy/security/advisories/new>. (The CVE and
+package fields can be ignored.) Do not open a
 public issue about another person.
 
 ## Enforcement

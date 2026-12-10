@@ -4,7 +4,7 @@ Nim HTTP/WebSocket server library. The repo enforces its own rules; run the
 checks, do not re-derive them from prose.
 
 Verify before claiming done: `nimble test`, `python3 tests/quality_gate.py`,
-`python3 tests/api_surface_gate.py 0.12.0 HEAD`, and the lints
+`python3 tests/api_surface_gate.py 0.13.0 HEAD`, and the lints
 `tests/{requirements,port,docs,lock_order}_lint.py`. Concurrency changes
 also run `bash tests/tsan_suite.sh` and `python3 tests/soak.py --duration 30`.
 Never conclude "compiles" from one Nim version; CI tests 2.2.6 and 2.4.2.
@@ -22,7 +22,7 @@ Rules no check can enforce:
   (loadavg < 4); every published number cites a committed bench/results/ file.
 - Owner decisions, never start unprompted: api-gate waivers for moving
   symbols, WS dispatch redesign, DCO enforcement, macOS as required check,
-  enterprise scope (metrics/tracing/PROXY/reload), ServerObj decomposition.
+  enterprise scope (new metrics/tracing/PROXY/reload), ServerObj decomposition.
 
 Design context and the 0.13.0 plan: docs/internal/ (gitignored working
 notes; read EXECUTION-GUIDE.md there only when executing that plan).

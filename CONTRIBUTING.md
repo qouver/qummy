@@ -68,13 +68,7 @@ ASAN_OPTIONS=detect_leaks=0 nim c -r -d:useMalloc \
   tests/test_multipart_stream.nim
 ASAN_OPTIONS=detect_leaks=0 bash tests/mutation_overlappingrecv.sh
 
-for t in test_http test_websocket_never_reads test_max_connections \
-         test_router_middleware test_per_peer_limit test_rate_limit \
-         test_metrics; do
-  nim c -r -d:useMalloc \
-    --passC:-fsanitize=thread --passL:-fsanitize=thread \
-    "tests/$t.nim"
-done
+bash tests/tsan_suite.sh
 ```
 
 Run these on Linux or in Docker. For the mutation gate, a crash counts only
@@ -100,7 +94,7 @@ Every commit must carry a `Signed-off-by: Name <email>` trailer, added with
 `git commit -s`. The sign-off certifies the
 [Developer Certificate of Origin v1.1](https://developercertificate.org/):
 that you wrote the change or otherwise have the right to submit it under the
-project's MIT license. Commits without it are not merged.
+project's MIT license. Reviewers check it; CI does not yet automate the check.
 
 ## Pull requests
 
