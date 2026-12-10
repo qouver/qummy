@@ -83,12 +83,12 @@ block:
   block:
     request.body = "--123\r\nContent-Disposition: form-data; name=abc\r\n\r\n--123--"
     doAssertRaises QummyError:
-      echo request.decodeMultipart()
+      discard request.decodeMultipart()
 
   block:
     request.body = "--123\r\nContent-Disposition: form-data; \r\n\r\n--123--"
     doAssertRaises QummyError:
-      echo request.decodeMultipart()
+      discard request.decodeMultipart()
 
   block:
     request.body = "--123\r\nContent-Disposition: form-data; name=\"abc\"\r\n\r\ndef\r\n--123--"
