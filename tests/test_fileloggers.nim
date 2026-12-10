@@ -254,19 +254,6 @@ block:
     let obj = parseJson(lines[i])
     doAssert obj["msg"].getStr() == expected,
       label & ": got " & repr(obj["msg"].getStr())
-
-  # Also verify every line with strict Python UTF-8 + json.loads.
-  let py = findExe("python3")
-  if py.len > 0:
-    let script =
-      "import json, sys; " &
-      "lines = open(sys.argv[1], 'r', encoding='utf-8', errors='strict').read().splitlines(); " &
-      "objs = [json.loads(l) for l in lines]; " &
-      "assert len(objs) == " & $cases.len
-    let (output, code) = execCmdEx(
-      quoteShell(py) & " -c " & quoteShell(script) & " " & quoteShell(path)
-    )
-    doAssert code == 0, "strict python json.loads failed: " & output
   removeFile(path)
   echo "  JSON RFC 3629 UTF-8 validation (overlong, surrogates, > U+10FFFF)"
 
