@@ -269,7 +269,7 @@ proc requesterProc() =
   server.close()
 
 block:
-  # Item 8: compressBody wraps ZippyError into QummyError so ZippyError does
+  # compressBody wraps ZippyError into QummyError so ZippyError does
   # not leak into Qummy's public effect contract.
   let fn: proc(s: string): string {.raises: [QummyError], gcsafe.} =
     proc(s: string): string {.raises: [QummyError], gcsafe.} =
