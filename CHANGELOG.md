@@ -8,7 +8,7 @@ release.
 
 Architectural cleanup, handle encapsulation, error-taxonomy unification, and
 API quality improvements. Contains targeted breaking changes documented with
-exact upgrade recipes in [MIGRATING.md](MIGRATING.md#012x-to-0130).
+exact upgrade recipes in [MIGRATING.md](MIGRATING.md#upgrading-from-012x-to-0130).
 
 ### Breaking changes
 
@@ -75,9 +75,8 @@ exact upgrade recipes in [MIGRATING.md](MIGRATING.md#012x-to-0130).
 
 ## 0.12.0 - 2026-12-04
 
-Zero breaking API changes. Remediation of the 2026-12-04 audit
-(`docs/audits/`): concurrency shutdown semantics, log-escaping hardening,
-graceful signal handling, and gates that now gate.
+Zero breaking API changes. Fixes shutdown semantics, hardens log escaping,
+adds graceful SIGTERM/SIGHUP handling, and tightens the CI quality gates.
 
 ### Added
 
@@ -138,7 +137,6 @@ graceful signal handling, and gates that now gate.
   bytes through a stale connection entry. The handler-scoped lifetime is now
   documented on `ResponseStream` and `RequestHandler` and enforced through
   the shared stream registry in both worker and inline modes.
-
 - **Idle workers back off the steal poll instead of waking every 25 ms:** a
   worker whose lane stays empty while the global enqueue epoch is unchanged
   doubles its poll timeout toward a 250 ms ceiling; any enqueue bumps the
@@ -617,7 +615,7 @@ Core modularization, `ServerConfig`, response lifecycle safety, composable
 deterministic CI quality gate. Includes three focused breaking API changes
 (see `MIGRATING.md` for exact 1-line upgrades).
 
-### Breaking Changes
+### Breaking changes
 
 - **`ServerConfig` replaces 18 `newServer` tuning kwargs (`BK-01`):**
   `newServer` now takes `(handler, websocketHandler = nil, logHandler = nil,
@@ -1219,7 +1217,7 @@ No code change from 0.5.0.
 
 ## 0.5.0 - 2026-11-28
 
-### Changed (breaking)
+### Breaking changes
 
 - The module is renamed from `mummy` to `qummy`: `src/qummy.nim` and
   `src/qummy/*`. Every import changes, `MummyError` becomes `QummyError`, and
