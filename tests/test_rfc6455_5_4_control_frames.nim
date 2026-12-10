@@ -9,7 +9,7 @@
 ## answered. Each case asserts what came back on the wire, so a broken one is a
 ## clean failure on the frame count, never a hang.
 
-import qummy, ./raw_ws, ./corpus
+import qummy, ./raw_ws
 import std/nativesockets
 
 const port = Port(8108)
@@ -124,7 +124,6 @@ proc requesterProc() =
     finally:
       socket.close()
 
-  summarize()
   echo "Done, shut down the server"
   server.close()
 

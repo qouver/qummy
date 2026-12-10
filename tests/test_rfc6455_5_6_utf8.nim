@@ -4,7 +4,7 @@
 ## start in one fragment and end in the next, and per-fragment validation would
 ## reject text that is legal on the wire.
 
-import qummy, ./raw_ws, ./corpus
+import qummy, ./raw_ws
 import std/atomics, std/monotimes, std/nativesockets, std/os
 
 const port = Port(8122)

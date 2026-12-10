@@ -8,7 +8,7 @@
 ## 426 with the version the server speaks, and the accept half is the guard that
 ## the upgrade itself keeps working.
 
-import qummy, ./raw_ws, ./corpus
+import qummy, ./raw_ws
 import std/base64, std/nativesockets
 
 const port = Port(8106)
@@ -109,7 +109,6 @@ proc requesterProc() =
     finally:
       socket.close()
 
-  summarize()
   echo "Done, shut down the server"
   server.close()
 
