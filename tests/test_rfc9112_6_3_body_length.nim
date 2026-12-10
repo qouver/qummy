@@ -7,6 +7,7 @@
 ## own, and asserts exactly one answer and a closed connection.
 
 import qummy, ./raw_tcp
+import std/nativesockets
 
 const port = Port(8101)
 
@@ -108,6 +109,112 @@ proc requesterProc() =
     doAssert response.startsWith("HTTP/1.1 200"), repr(response)
     doAssert bodyOf(response) == "/a", repr(response)
     echo "  Transfer-Encoding: chunked -> 200, body intact"
+
+  block:
+    # The smuggling case: gzip is not a transfer coding we decode, so a body
+    # framed as gzip cannot be followed by more bytes on this connection.
+    let response = exchange(port,
+      "POST /a HTTP/1.1\r\n" &
+      "Host: localhost\r\n" &
+      "Transfer-Encoding: gzip\r\n" &
+      "\r\n" &
+      "GET /smuggled HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 400"), response.splitLines()[0]
+    doAssert responseCount(response) == 1, response
+    echo "  Transfer-Encoding: gzip alone: 400, no second response"
+
+  block:
+    # chunked that is not the final coding is equally undecodable.
+    let response = exchange(port,
+      "POST /a HTTP/1.1\r\n" &
+      "Host: localhost\r\n" &
+      "Transfer-Encoding: chunked, gzip\r\n" &
+      "\r\n" &
+      "0\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 400"), response.splitLines()[0]
+    doAssert responseCount(response) == 1, response
+    echo "  Transfer-Encoding: chunked, gzip: 400, no second response"
+
+  block:
+    # A list we cannot decode, written with casing and padding.
+    let response = exchange(port,
+      "POST /a HTTP/1.1\r\nHost: localhost\r\n" &
+      "Transfer-Encoding:  GZip \r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 400"), response.splitLines()[0]
+    echo "  Transfer-Encoding: GZip with padding: 400"
+
+  block:
+    # chunked, written with casing and padding, still decodes.
+    let response = exchange(port,
+      "POST /a HTTP/1.1\r\n" &
+      "Host: localhost\r\n" &
+      "Transfer-Encoding: Chunked \r\n" &
+      "Connection: close\r\n" &
+      "\r\n" &
+      "5\r\nhello\r\n0\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"), response.splitLines()[0]
+    doAssert responseCount(response) == 1, response
+    echo "  Transfer-Encoding: Chunked with padding: 200, one response"
+
+  block:
+    let socket = openTcpSocket(port)
+
+    let clte = "POST /search HTTP/1.1\r\nHost: vulnerable-website.com\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 49\r\nTransfer-Encoding: chunked\r\n\r\ne\r\nq=smuggling&x=\r\n0\r\n\r\nGET /404 HTTP/1.1\r\nFoo: x\r\n"
+
+    sendAll(socket, clte)
+
+    # The server must close without answering; the timeout turns a server
+    # that holds the connection open into a failed assertion, not a hung run.
+    var readable = @[socket]
+    doAssert selectRead(readable, readTimeoutMs) == 1,
+      "server did not close the connection within " & $readTimeoutMs & "ms"
+    var recvBuf = newString(4096)
+    let bytesReceived = socket.recv(
+      recvBuf[0].addr,
+      recvBuf.len.cint,
+      0
+    )
+
+    doAssert bytesReceived == 0
+
+    socket.close()
+
+  block:
+    let socket = openTcpSocket(port)
+
+    let tecl = "POST /search HTTP/1.1\r\nHost: vulnerable-website.com\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n7c\r\nGET /404 HTTP/1.1\r\nHost: vulnerable-website.com\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 144\r\n\r\nx=\r\n0\r\n"
+    sendAll(socket, tecl)
+
+    var readable = @[socket]
+    doAssert selectRead(readable, readTimeoutMs) == 1,
+      "server did not close the connection within " & $readTimeoutMs & "ms"
+    var recvBuf = newString(4096)
+    let bytesReceived = socket.recv(
+      recvBuf[0].addr,
+      recvBuf.len.cint,
+      0
+    )
+
+    doAssert bytesReceived == 0
+
+    socket.close()
+
+  block:
+    let response = exchange(port,
+      "POST / HTTP/1.1\r\n" &
+      "Host: localhost\r\n" &
+      "Content-Length: 05\r\n" &
+      "Connection: close\r\n" &
+      "\r\n" &
+      "hello"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"), response.splitLines()[0]
+    doAssert responseCount(response) == 1, response
+    echo "  Content-Length with leading zero (05): 200, one response"
 
   echo "Done, shut down the server"
   server.close()

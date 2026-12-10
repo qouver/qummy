@@ -4,7 +4,7 @@
 ## encoder drops the field. The tab is the one control character a value may
 ## carry as field content.
 
-import qummy, ./raw_tcp
+import qummy, qummy/internal, ./raw_tcp
 
 const port = Port(8103)
 
@@ -79,6 +79,19 @@ proc requesterProc() =
 
   echo "Done, shut down the server"
   server.close()
+
+block:
+  var headers: HttpHeaders
+  headers["X-Good"] = "value"
+  headers["X-Bare-LF"] = "a\nX-Injected: 1"
+  headers["X-Bare-CRLF"] = "a\r\nX-Injected: 1"
+  headers["X-Nul"] = "a" & '\0' & "b"
+  headers["Content-Length"] = "0"
+  let encoded = encodeHeaders(200, headers)
+  doAssert encoded ==
+    "HTTP/1.1 200 \r\nX-Good: value\r\nContent-Length: 0\r\n\r\n",
+    encoded
+  echo "  response encoder drops any field carrying a control character"
 
 createThread(requesterThread, requesterProc)
 
