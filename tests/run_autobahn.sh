@@ -22,7 +22,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 
-AUTOBAHN_IMAGE="${AUTOBAHN_IMAGE:-crossbario/autobahn-testsuite:25.10.1}"
+AUTOBAHN_IMAGE="${AUTOBAHN_IMAGE:-crossbario/autobahn-testsuite:25.10.1@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074}"
 AUTOBAHN_BIND="${AUTOBAHN_BIND:-0.0.0.0}"
 AUTOBAHN_HOST="${AUTOBAHN_HOST:-host.docker.internal}"
 AUTOBAHN_PORT="${AUTOBAHN_PORT:-}"

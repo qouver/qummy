@@ -278,8 +278,8 @@ evidence for the 0.12.0 correctness wave.
 Both spreads straddle zero, so on this host the honest reading is the
 changelog's own macOS reading: lanes are throughput-neutral on kqueue at
 this configuration (its hello -0.6% sits inside both spreads), while the
-changelog's Linux container figures (+13.3% hello, +16.0% mix) remain the
-only evidence for a positive effect and have no committed artifact.
+changelog's Linux container figures remain the only evidence for a positive
+effect and have no committed artifact.
 Every pair passed the curl byte-checks and no run reported non-2xx
 responses.
 
@@ -431,7 +431,7 @@ kept:
 
 **Alpine/musl production takeaway:** avoid shipping multithreaded Alpine/musl
 binaries with `-d:useMalloc` on stock `mallocng` (lock contention caps scaling
-around ~250k req/s and pushes p99 to 12-35 ms). Leave `-d:useMalloc` off to use
+and pushes p99 up). Leave `-d:useMalloc` off to use
 Nim's per-thread TLSF allocator, or preload `mimalloc2`
 (`LD_PRELOAD=libmimalloc.so.2`). Use `inlineHandler = true` only for fast,
 non-blocking handlers.
