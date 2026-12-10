@@ -235,9 +235,10 @@ proc clientProc() {.thread.} =
     discard selectRead(readable, 2000)
     discard socket.recv(buffer[0].addr, buffer.len.cint, 0)
     doAssert posix.truncate((testDir / "trunc.bin").cstring, 100.Off) == 0
-    let rest = recvUntilClose(socket)
+    let (rest, closed) = readUntilEof(socket, 2000)
     socket.close()
-    doAssert rest.len >= 0 # Reading returned: the connection did not hang.
+    doAssert closed, "the server did not close the truncated transfer"
+    doAssert rest.len < 512 * 1024, "the server sent more than the file had"
 
   block slowReaderGetsEveryByte:
     # PERF-1: a tiny receive window plus delayed reads makes macOS `sendfile`
