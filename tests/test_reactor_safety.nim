@@ -1,7 +1,6 @@
-## Regression tests for P0-06, P0-07, P0-08, P0-09:
+## Regression tests for reactor safety:
 ## - `afterSend` empty-queue guard & `{Read, Write}` co-occurrence under `inlineHandler = true`
 ## - `reactorFailed` aborts secondary reactor drain immediately instead of waiting for `shutdownDrainTimeout`
-## - `encodedResponses` skips `needClosing` sockets without leaking queued responses
 
 import qummy {.all.}, qummy/[reactor, server_types], ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, strutils]
