@@ -141,7 +141,7 @@ proc requesterProc() =
     # A list we cannot decode, written with casing and padding.
     let response = exchange(port,
       "POST /a HTTP/1.1\r\nHost: localhost\r\n" &
-      "Transfer-Encoding:  GZip \r\n\r\n"
+      "Transfer-Encoding:  GZip \r\nConnection: close\r\n\r\n"
     )
     doAssert response.startsWith("HTTP/1.1 400"), response.splitLines()[0]
     echo "  Transfer-Encoding: GZip with padding: 400"

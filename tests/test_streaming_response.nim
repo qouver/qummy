@@ -193,7 +193,7 @@ block:
   block:
     let raw1 = exchange(
       port,
-      "GET /forgot-finish HTTP/1.1\r\nHost: localhost\r\n\r\n"
+      "GET /forgot-finish HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     )
     let (head1, body1) = splitHeadBody(raw1)
     doAssert head1.startsWith("HTTP/1.1 200"), repr(head1)
@@ -201,7 +201,7 @@ block:
 
     let raw2 = exchange(
       port,
-      "GET /raise-mid-stream HTTP/1.1\r\nHost: localhost\r\n\r\n"
+      "GET /raise-mid-stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     )
     let (head2, body2) = splitHeadBody(raw2)
     doAssert head2.startsWith("HTTP/1.1 200"), repr(head2)

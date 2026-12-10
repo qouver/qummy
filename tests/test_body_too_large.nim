@@ -23,7 +23,7 @@ proc clientProc() {.thread.} =
     let response = exchange(
       port,
       "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: " &
-        $(bodyLimit + 1) & "\r\n\r\n"
+        $(bodyLimit + 1) & "\r\nConnection: close\r\n\r\n"
     )
     doAssert response.startsWith("HTTP/1.1 413"),
       "oversized Content-Length must get 413, got: " & response

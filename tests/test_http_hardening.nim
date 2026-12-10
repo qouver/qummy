@@ -87,16 +87,16 @@ try:
   # 3. P1-07: HTTP/1.0 duplicate Host & malformed Host rejected; 0 or 1 valid Host allowed.
   block:
     let dup = exchange(port,
-      "GET / HTTP/1.0\r\nHost: a\r\nHost: b\r\n\r\n"
+      "GET / HTTP/1.0\r\nHost: a\r\nHost: b\r\nConnection: close\r\n\r\n"
     )
     doAssert dup.startsWith("HTTP/1.1 400"), repr(dup)
     let bad = exchange(port,
-      "GET / HTTP/1.0\r\nHost: bad host\r\n\r\n"
+      "GET / HTTP/1.0\r\nHost: bad host\r\nConnection: close\r\n\r\n"
     )
     doAssert bad.startsWith("HTTP/1.1 400"), repr(bad)
-    let noHost = exchange(port, "GET / HTTP/1.0\r\n\r\n")
+    let noHost = exchange(port, "GET / HTTP/1.0\r\nConnection: close\r\n\r\n")
     doAssert noHost.startsWith("HTTP/1.1 200"), repr(noHost)
-    let oneHost = exchange(port, "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+    let oneHost = exchange(port, "GET / HTTP/1.0\r\nHost: example.com\r\nConnection: close\r\n\r\n")
     doAssert oneHost.startsWith("HTTP/1.1 200"), repr(oneHost)
   echo "  HTTP/1.0 Host validation: ok"
 

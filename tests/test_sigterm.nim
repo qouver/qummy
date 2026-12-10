@@ -34,7 +34,7 @@ when defined(posix):
   proc clientProc(sig: cint) {.thread.} =
     server.waitUntilReady()
 
-    let fast = exchange(port, "GET /fast HTTP/1.1\r\nHost: x\r\n\r\n")
+    let fast = exchange(port, "GET /fast HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     doAssert fast.contains("HTTP/1.1 200") and fast.contains("fast"), fast
 
     # Get /slow in flight, then signal the process: the default disposition
