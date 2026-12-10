@@ -79,12 +79,6 @@ mkdir -p "$BIN" "$ROOT/bench/results"
 : > "$SKIPPED"
 : > "$TABLE"
 
-# rss_kb <pid>: resident set size in KiB (`ps` reports KiB on macOS and Linux).
-# sample_rss <pid> <out> <initial_peak>: polls server RSS while alive and keeps
-# the highest KiB observed in <out>.
-# wrk_percentile <pct> <wrk_output>: extracts latency token (e.g. "1.23ms") for
-# <pct> ("50%" / "99%") from wrk's Latency Distribution block, or empty when
-# --latency was not passed.
 # start_server <command...>: starts the server and waits for the port. On a
 # collision or a failed start it retries once before giving up.
 start_server() {

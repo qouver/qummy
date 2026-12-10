@@ -78,8 +78,9 @@ docker run --rm \
     apt-get install -y -qq --no-install-recommends \
       git wrk nodejs npm golang-go curl ca-certificates xz-utils procps >/dev/null
     git config --global --add safe.directory /work
-    # rustup-init is checked against the sha256 published next to it on
-    # static.rust-lang.org, and the toolchain is pinned, not "stable".
+    # rustup-init is the 1.29.3 archive build, checked against the pinned sha256
+    # below (the unversioned path moves with each release). The toolchain is
+    # pinned, not "stable".
     case $(uname -m) in
       aarch64)
         rustarch=aarch64
@@ -94,7 +95,7 @@ docker run --rm \
         exit 1
         ;;
     esac
-    curl -sSfL "https://static.rust-lang.org/rustup/dist/$rustarch-unknown-linux-gnu/rustup-init" \
+    curl -sSfL "https://static.rust-lang.org/rustup/archive/1.29.3/$rustarch-unknown-linux-gnu/rustup-init" \
       -o /tmp/rustup-init
     echo "$rusthash  /tmp/rustup-init" | sha256sum -c - >/dev/null
     chmod +x /tmp/rustup-init

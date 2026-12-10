@@ -80,12 +80,6 @@ cpu_seconds() {
     END { if (!NF) printf "0" }'
 }
 
-# rss_kb <pid>: resident set size in KiB (`ps` reports KiB on macOS and Linux).
-# sample_rss <pid> <out> <initial_peak>: polls server RSS while alive and keeps
-# the highest KiB observed in <out>.
-# wrk_percentile <pct> <wrk_output>: extracts latency token (e.g. "1.23ms") for
-# <pct> ("50%" / "99%") from wrk's Latency Distribution block, or empty when
-# --latency was not passed.
 # median_latency <token...>: median of wrk latency tokens (us/ms/s/m/h) sorted
 # numerically in microseconds and formatted back, or "-" if none.
 median_latency() {
