@@ -44,14 +44,17 @@ proc requesterProc() =
 
   block:
     let client = newHttpClient()
+    defer: client.close()
     doAssert client.getContent("http://localhost:8081/") == "Hello, World!"
 
   block:
     let client = newHttpClient()
+    defer: client.close()
     doAssert client.post("http://localhost:8081/", "").status.strip() == "405"
 
   block:
     let client = newHttpClient()
+    defer: client.close()
     client.headers = newHttpHeaders({"Accept-Encoding": "gzip"})
     let response = client.request("http://localhost:8081/compressed")
     doAssert response.headers["Content-Encoding"] == "gzip"
@@ -59,6 +62,7 @@ proc requesterProc() =
 
   block:
     let client = newHttpClient()
+    defer: client.close()
     client.headers = newHttpHeaders({"Accept-Encoding": "deflate"})
     let response = client.request("http://localhost:8081/compressed")
     doAssert response.headers["Content-Encoding"] == "deflate"
@@ -66,6 +70,7 @@ proc requesterProc() =
 
   block:
     let client = newHttpClient()
+    defer: client.close()
     doAssert client.get("http://localhost:8081/raise").status.strip() == "500"
 
   echo "Done, shut down the server"

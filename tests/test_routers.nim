@@ -1,4 +1,4 @@
-import std/[atomics, strutils], qummy, qummy/routers, webby/urls
+import std/[atomics, strutils], qummy, qummy/routers, webby/urls, ./raw_tcp
 
 # Raised by the 404 handler so a site names the one miss it expects;
 # any other AssertionDefect from the router still fails the test.
@@ -45,7 +45,9 @@ block:
 
   let routerHandler = router.toHandler()
 
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = ""
@@ -156,8 +158,6 @@ block:
     request.path = url.path
     routerHandler(request)
 
-  deallocShared(request)
-
 block:
   var router: Router
   router.notFoundHandler = proc(request: Request) =
@@ -175,7 +175,9 @@ block:
 
   let routerHandler = router.toHandler()
 
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/"
@@ -206,7 +208,9 @@ block:
 
   let routerHandler = router.toHandler()
 
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/"
@@ -237,7 +241,9 @@ block:
 
   let routerHandler = router.toHandler()
 
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/"
@@ -307,7 +313,9 @@ block:
 
   let routerHandler = router.toHandler()
 
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/"
@@ -341,7 +349,9 @@ block:
 
   let routerHandler = router.toHandler()
 
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/a"
@@ -374,7 +384,9 @@ block:
 
   let routerHandler = router.toHandler()
 
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/something"
@@ -410,7 +422,9 @@ block:
 
   let routerHandler = router.toHandler()
 
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/a"
@@ -442,7 +456,9 @@ block:
 
   let routerHandler = router.toHandler()
 
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/a"
@@ -520,7 +536,9 @@ block:
 
   let routerHandler = router.toHandler()
 
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/123"
@@ -537,8 +555,6 @@ block:
 
   request.path = "/a/b/c/d/literal/bob"
   routerHandler(request)
-
-  deallocShared(request)
 
 proc testWildcardBeforeStatic() =
   # Wildcard / dynamic before static preserves registration-order precedence.
@@ -562,7 +578,8 @@ proc testWildcardBeforeStatic() =
   router.get("/deep/a/b", proc(request: Request) = hit = 7)
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/health"
@@ -585,8 +602,6 @@ proc testWildcardBeforeStatic() =
   request.path = "/api/data.txt"
   routerHandler(request)
   doAssert hit == 405
-
-  deallocShared(request)
 
 testWildcardBeforeStatic()
 
@@ -641,7 +656,8 @@ proc testMethodMismatchPrecedence() =
   )
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
 
   request.httpMethod = "GET"
   request.path = "/items/new"
@@ -704,8 +720,6 @@ proc testMethodMismatchPrecedence() =
   routerHandler(request)
   doAssert hit == 7 and captured == "hello"
 
-  deallocShared(request)
-
 testMethodMismatchPrecedence()
 
 proc testThousandStaticRoutes() =
@@ -729,7 +743,8 @@ proc testThousandStaticRoutes() =
     router.get("/api/v1/res/" & $i, makeHandler(i, addr hit))
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   for target in [1, 500, 1000]:
@@ -746,8 +761,6 @@ proc testThousandStaticRoutes() =
   request.path = "/api/v1/res/1001"
   routerHandler(request)
   doAssert hit == -404
-
-  deallocShared(request)
 
 testThousandStaticRoutes()
 
@@ -786,7 +799,8 @@ proc testDynamicEdgeCases() =
   )
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/@"
@@ -826,8 +840,6 @@ proc testDynamicEdgeCases() =
   routerHandler(request)
   doAssert hit == 7 and captured == "leaf"
 
-  deallocShared(request)
-
 testDynamicEdgeCases()
 
 proc testConcurrentDispatch() =
@@ -864,7 +876,8 @@ proc testConcurrentDispatch() =
   var routerHandler = router.toHandler()
 
   proc worker(arg: WorkerArg) {.thread.} =
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
     for iter in 0 ..< 200:
       request.httpMethod = "GET"
       request.path = "/static/" & $((iter mod 64) + 1)
@@ -883,7 +896,6 @@ proc testConcurrentDispatch() =
       request.httpMethod = "GET"
       request.path = "/missing/path"
       arg.handler[](request)
-    deallocShared(request)
 
   var threads: array[4, Thread[WorkerArg]]
   let arg = WorkerArg(handler: addr routerHandler, hits: hits)
@@ -922,7 +934,8 @@ proc testMultiWildcardAndParamReset() =
   )
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   # /**/a/b must not match /x/y/a (nor shadow the later static /x/y/a route)
@@ -984,8 +997,6 @@ proc testMultiWildcardAndParamReset() =
   routerHandler(request)
   doAssert hit == 404 and seenParamsLen == 0 and request.pathParams.len == 0
 
-  deallocShared(request)
-
 testMultiWildcardAndParamReset()
 
 proc testMultiWildcardBacktracking() =
@@ -1020,7 +1031,8 @@ proc testMultiWildcardBacktracking() =
   router.post("/**/m/n", proc(request: Request) = hit = 6)
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
 
   request.httpMethod = "GET"
   request.path = "/a/thing/thing"
@@ -1061,8 +1073,6 @@ proc testMultiWildcardBacktracking() =
   routerHandler(request)
   doAssert hit == 405 and seenAllow == "GET, POST",
     "expected 405 Allow: GET, POST, got hit=" & $hit & " allow=" & seenAllow
-
-  deallocShared(request)
 
 testMultiWildcardBacktracking()
 
@@ -1116,7 +1126,8 @@ proc testMount() =
   router.mount("/empty", empty)
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/users"
@@ -1147,8 +1158,6 @@ proc testMount() =
   routerHandler(request)
   doAssert hit == 405 and seenAllow == "GET, POST", seenAllow
 
-  deallocShared(request)
-
   # Prefix validation raises QummyError (unified with joinRoutePath / addRoute).
   var other: Router
   doAssertRaises QummyError:
@@ -1176,12 +1185,12 @@ proc testAutoHead() =
     router.post("/items", proc(request: Request) = hit = 2)
 
     let h = router.toHandler()
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
     request.httpMethod = "HEAD"
     request.path = "/items"
     h(request)
     doAssert hit == 405 # 0.9.x behavior preserved by default
-    deallocShared(request)
 
   block optIn:
     var router: Router
@@ -1206,7 +1215,8 @@ proc testAutoHead() =
     router.head("/explicit", proc(request: Request) = hit = 5)
 
     let h = router.toHandler()
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
 
     # Static route: HEAD is served by the GET handler.
     request.httpMethod = "HEAD"
@@ -1240,8 +1250,6 @@ proc testAutoHead() =
     h(request)
     doAssert hit == 1
 
-    deallocShared(request)
-
 testAutoHead()
 
 proc testAutoHeadShadowing() =
@@ -1260,7 +1268,8 @@ proc testAutoHeadShadowing() =
     router.head("/*", proc(request: Request) = hit = 2)
 
     let h = router.toHandler()
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
     request.httpMethod = "HEAD"
     request.path = "/x"
     h(request)
@@ -1269,7 +1278,6 @@ proc testAutoHeadShadowing() =
     request.httpMethod = "GET"
     h(request)
     doAssert hit == 1 # GET dispatch is unaffected
-    deallocShared(request)
 
   block dynamicHeadBeforeStaticGet:
     var router: Router
@@ -1283,12 +1291,12 @@ proc testAutoHeadShadowing() =
     router.get("/x", proc(request: Request) = hit = 1)
 
     let h = router.toHandler()
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
     request.httpMethod = "HEAD"
     request.path = "/x"
     h(request)
     doAssert hit == 2 # explicit HEAD registered first still wins
-    deallocShared(request)
 
   block autoHeadWhenFallbackCannotMatchHead:
     # A later fallback route matching the path but not HEAD must not stop
@@ -1308,7 +1316,8 @@ proc testAutoHeadShadowing() =
     router.post("/*", proc(request: Request) = hit = 3)
 
     let h = router.toHandler()
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
     request.httpMethod = "HEAD"
     request.path = "/x"
     h(request)
@@ -1317,6 +1326,5 @@ proc testAutoHeadShadowing() =
     request.httpMethod = "DELETE"
     h(request)
     doAssert hit == 405 and seenAllow == "GET, HEAD, POST", seenAllow
-    deallocShared(request)
 
 testAutoHeadShadowing()

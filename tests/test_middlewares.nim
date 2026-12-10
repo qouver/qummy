@@ -323,8 +323,8 @@ joinThread(corsEdgeThread)
 # P2-10: recoveryMiddleware with request.server == nil must not crash.
 block recoveryWithNilServerDoesNotCrash:
   let mw = recoveryMiddleware()
-  let req = cast[Request](allocShared0(sizeof(RequestObj)))
-  defer: deallocShared(req)
+  let req = newTestRequest()
+  defer: freeTestRequest(req)
   req.impl.server = nil
   req.impl.responseState = rsFresh
   mw(req, proc(r: Request) {.gcsafe.} =
@@ -498,8 +498,8 @@ joinThread(accessLogThread)
 # `next` must propagate after the (skipped) log attempt.
 block accessLogWithNilServerDoesNotCrash:
   let mw = accessLogMiddleware()
-  let req = cast[Request](allocShared0(sizeof(RequestObj)))
-  defer: deallocShared(req)
+  let req = newTestRequest()
+  defer: freeTestRequest(req)
   req.impl.server = nil
   mw(req, proc(r: Request) {.gcsafe.} = discard)
   doAssertRaises ValueError:

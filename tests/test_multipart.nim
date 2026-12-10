@@ -1,12 +1,14 @@
-import qummy, qummy/multipart, std/strutils
+import qummy, qummy/multipart, std/strutils, ./raw_tcp
 
 block:
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   doAssertRaises QummyError:
     discard request.decodeMultipart()
 
 block:
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.body = "--123--"
 
   request.headers["Content-Type"] = "multipart/form-data; boundary=123"
@@ -37,7 +39,8 @@ block:
   discard request.decodeMultipart()
 
 block:
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.headers["Content-Type"] = "multipart/form-data; boundary=123"
 
   block:
@@ -124,7 +127,8 @@ block:
     ]
 
 block: # Content-Disposition parameter parsing (AUD-SEC-07)
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.headers["Content-Type"] = "multipart/form-data; boundary=123"
 
   template partWith(disp: string): string =
@@ -233,7 +237,8 @@ block: # Content-Disposition parameter parsing (AUD-SEC-07)
         discard request.decodeMultipart()
 
 block: # Boundary search and per-part header bounds (AUD-SEC-13)
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.headers["Content-Type"] = "multipart/form-data; boundary=123"
 
   block: # Mid-line --boundary, leading --boundary, bare CR/LF, and NUL bytes inside binary payload
@@ -323,7 +328,8 @@ block: # Boundary search and per-part header bounds (AUD-SEC-13)
       discard request.decodeMultipart()
 
 block: # RFC 2046/7578 Content-Type boundary parameter parsing (P1-11)
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.body = "--abc123\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n--abc123--"
 
   for validCt in [

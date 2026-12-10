@@ -185,10 +185,8 @@ proc testInProcessDispatch() =
   router.patch("/mix", proc(request: Request) = request.responseStatus = 200)
 
   let h = router.toHandler()
-  let req = cast[Request](allocShared0(sizeof(RequestObj)))
-  defer:
-    `=destroy`(req[])
-    deallocShared(req)
+  let req = newTestRequest()
+  defer: freeTestRequest(req)
 
   template resetReq(meth, p: string) =
     trace.setLen(0)
@@ -594,10 +592,8 @@ proc testMountMiddlewareOrder() =
   )
 
   let h = router.toHandler()
-  let req = cast[Request](allocShared0(sizeof(RequestObj)))
-  defer:
-    `=destroy`(req[])
-    deallocShared(req)
+  let req = newTestRequest()
+  defer: freeTestRequest(req)
 
   req.httpMethod = "GET"
   req.path = "/api/v2/inner/thing"

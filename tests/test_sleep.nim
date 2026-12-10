@@ -25,6 +25,7 @@ server.waitUntilReady()
 for i in 0 ..< 10:
   block:
     let client = newHttpClient()
+    defer: client.close()
     discard client.getContent("http://localhost:8080/")
 
 doAssert requestCounter.exchange(0, moRelaxed) == 10
