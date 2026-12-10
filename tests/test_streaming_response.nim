@@ -93,7 +93,7 @@ proc serveProc() {.thread.} =
   try:
     activeServer.serve(port)
   except Exception as e:
-    stderr.writeLine("serveProc failed: ", e.msg)
+    raise e
 
 proc mrClientProc(id: int) {.thread.} =
   try:

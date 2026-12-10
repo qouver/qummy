@@ -45,7 +45,7 @@ proc serveProc(args: ServeArgs) {.thread.} =
   try:
     args.server.serve(port, args.address)
   except Exception as e:
-    stderr.writeLine("serveProc(", args.address, ") failed: ", e.msg)
+    raise e
 
 # 1. IPv6 loopback (::1): GET and POST + remoteAddress rendering.
 block:

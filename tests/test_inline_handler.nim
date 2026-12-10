@@ -60,7 +60,7 @@ proc serveProc() {.thread.} =
   try:
     activeServer.serve(port)
   except Exception as e:
-    stderr.writeLine("serveProc failed: ", e.msg)
+    raise e
 
 proc readUntilEof(sock: SocketHandle, ms: int): (string, bool) =
   var buf = newString(4096)

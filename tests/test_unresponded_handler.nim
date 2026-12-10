@@ -39,7 +39,7 @@ proc serveProc() {.thread.} =
   try:
     server.serve(port)
   except Exception as e:
-    stderr.writeLine("serveProc failed: ", e.msg)
+    raise e
 
 server = newServer(
   handler,

@@ -169,13 +169,13 @@ proc serveWorkerProc() {.thread.} =
   try:
     activeServer.serve(workerPort)
   except Exception as e:
-    stderr.writeLine("serveWorkerProc failed: ", e.msg)
+    raise e
 
 proc serveInlineProc() {.thread.} =
   try:
     activeServer.serve(inlinePort)
   except Exception as e:
-    stderr.writeLine("serveInlineProc failed: ", e.msg)
+    raise e
 
 proc readExactlyNResponses(sock: SocketHandle, expected: int): string =
   for _ in 0 ..< 40:
