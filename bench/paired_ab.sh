@@ -213,6 +213,16 @@ done
 # Per-pair delta: (B - A) / A * 100, A always the baseline side regardless of
 # run order. Median, min, max of the deltas; medians of each side's rps.
 stats=$(awk -F, '
+  # Sorts v[1..n] in place (insertion sort) and returns its median.
+  function median(v, n,    i, j, x, mid) {
+    for (i = 2; i <= n; i++) {
+      x = v[i]; j = i - 1
+      while (j >= 1 && v[j] > x) { v[j+1] = v[j]; j-- }
+      v[j+1] = x
+    }
+    mid = int((n + 1) / 2)
+    return (n % 2 == 1) ? v[mid] : (v[mid] + v[mid + 1]) / 2
+  }
   { if ($1 + 0 > max_p) max_p = $1 + 0
     if ($2 == "A") { a[$1] = $3; rssA[$1] = $6 } else { b[$1] = $3; rssB[$1] = $6 } }
   END {
@@ -226,35 +236,9 @@ stats=$(awk -F, '
       printf "pair %s: A=%.2f B=%.2f delta=%+.2f%%\n", p, a[p], b[p], d[n] > "/dev/stderr"
     }
     if (n == 0) { print "no complete pairs"; exit 1 }
-    # insertion sort
-    for (i = 2; i <= n; i++) {
-      v = d[i]; j = i - 1
-      while (j >= 1 && d[j] > v) { d[j+1] = d[j]; j-- }
-      d[j+1] = v
-    }
-    mid = int((n + 1) / 2)
-    if (n % 2 == 1) dmed = d[mid]; else dmed = (d[mid] + d[mid + 1]) / 2
-    for (i = 2; i <= n; i++) {
-      v = ra[i]; j = i - 1
-      while (j >= 1 && ra[j] > v) { ra[j+1] = ra[j]; j-- }
-      ra[j+1] = v
-      v = rb[i]; j = i - 1
-      while (j >= 1 && rb[j] > v) { rb[j+1] = rb[j]; j-- }
-      rb[j+1] = v
-      v = ma[i]; j = i - 1
-      while (j >= 1 && ma[j] > v) { ma[j+1] = ma[j]; j-- }
-      ma[j+1] = v
-      v = mb[i]; j = i - 1
-      while (j >= 1 && mb[j] > v) { mb[j+1] = mb[j]; j-- }
-      mb[j+1] = v
-    }
-    amid = int((n + 1) / 2)
-    if (n % 2 == 1) {
-      armed = ra[amid]; brmed = rb[amid]; amed = ma[amid]; bmed = mb[amid]
-    } else {
-      armed = (ra[amid] + ra[amid + 1]) / 2; brmed = (rb[amid] + rb[amid + 1]) / 2
-      amed = (ma[amid] + ma[amid + 1]) / 2; bmed = (mb[amid] + mb[amid + 1]) / 2
-    }
+    dmed = median(d, n)
+    armed = median(ra, n); brmed = median(rb, n)
+    amed = median(ma, n); bmed = median(mb, n)
     printf "%d|%+.2f|%+.2f|%+.2f|%.2f|%.2f|%.1f|%.1f", n, dmed, d[1], d[n], armed, brmed, amed / 1024.0, bmed / 1024.0
   }' "$CSV" 2>"$BIN/pairs.txt")
 
