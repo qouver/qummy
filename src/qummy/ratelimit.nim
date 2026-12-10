@@ -2,8 +2,8 @@
 ##
 ## Every operation is hash lookup plus a fixed number of list-pointer updates:
 ## promoting a key to most-recently-used and evicting the least-recently-used
-## key are both constant time. There is no sweep on insert, so a flood of new
-## keys costs one allocation and one eviction each, never a scan.
+## key are both constant time. Inserting a new key does not sweep the table:
+## it allocates one node and evicts from the LRU tail when its shard is full.
 
 import ./common, ./server_types, ./response_io, ./ip_limits,
   ./trusted_proxy, std/[

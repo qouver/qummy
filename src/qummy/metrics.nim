@@ -1,7 +1,7 @@
 ## Prometheus text exposition format 0.0.4.
 ##
 ## Version 0.0.4, not OpenMetrics 1.0: the two differ in escaping, the `# EOF`
-## terminator, and exemplars, and claiming the newer one would be wrong.
+## terminator, and exemplars.
 ## `metricsHandler` mounts the counters as a plain handler; that endpoint is
 ## unauthenticated, so it belongs behind a proxy or on an internal listener.
 
@@ -131,7 +131,7 @@ proc prometheusMetrics*(
   prefix = "qummy"
 ): string {.raises: [], gcsafe.} =
   ## `formatPrometheus` for a live server, reading one weak snapshot. The
-  ## build-info label is `qummyVersion`, the single source of truth.
+  ## build-info label comes from `qummyVersion`.
   formatPrometheus(server.metrics(), prefix, qummyVersion)
 
 proc metricsHandler*(
