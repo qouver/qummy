@@ -227,6 +227,7 @@ run_side() {
     stop_server
     die "$label (pair $pair): wrk warmup failed"
   fi
+  wait_churn_settle
   # shellcheck disable=SC2086
   SCENARIO=$SCENARIO wrk -t"$THREADS" -c"$CONNS" -d"${DUR}s" --latency \
     $lua_args "http://127.0.0.1:$PORT/" >"$BIN/wrk.out" 2>&1 &
@@ -238,10 +239,11 @@ run_side() {
     sleep 1
   done
   wait "$WRK_PID" || { stop_server; die "$label (pair $pair): wrk failed"; }
+  wait_churn_settle
   raw=$(cat "$BIN/wrk.out")
-  # api_mix.lua reports "N non-2xx responses in scenario X" on stderr; without
-  # a lua script wrk itself prints "Non-2xx or 3xx responses: N" (only when N
-  # is non-zero). Either line means the run measured errors, not the server.
+  # api_mix.lua reports "N non-2xx or 3xx responses in scenario X" on stderr;
+  # wrk itself prints "Non-2xx or 3xx responses: N" when N is non-zero. Either
+  # line means the run measured errors, not the server.
   if printf '%s\n' "$raw" | grep -qiE 'non-2xx( or 3xx)? responses'; then
     stop_server
     die "$label (pair $pair): non-2xx responses; refusing to record numbers"
@@ -275,10 +277,11 @@ done
 # Per-pair delta: (B - A) / A * 100, A always the baseline side regardless of
 # run order. Median, min, max of the deltas; medians of each side's rps.
 stats=$(awk -F, '
-  { if ($2 == "A") { a[$1] = $3; rssA[$1] = $6 } else { b[$1] = $3; rssB[$1] = $6 } }
+  { if ($1 + 0 > max_p) max_p = $1 + 0
+    if ($2 == "A") { a[$1] = $3; rssA[$1] = $6 } else { b[$1] = $3; rssB[$1] = $6 } }
   END {
     n = 0
-    for (p in a) {
+    for (p = 1; p <= max_p; p++) {
       if (!(p in b)) continue
       n++
       d[n] = (b[p] - a[p]) / a[p] * 100
