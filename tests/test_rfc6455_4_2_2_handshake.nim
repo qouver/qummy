@@ -1,12 +1,7 @@
 ## RFC 6455 4.2.2: the handshake names version 13 and nothing else. A server
 ## that does not support the offered version answers 426 with
-## `Sec-WebSocket-Version: 13`; a version 8 handshake is the shape every
-## pre-2012 client and some scanners still send.
-##
-## The reject half used to answer 500, because the raise from
-## upgradeToWebSocket reached the generic handler-exception path. It is now a
-## 426 with the version the server speaks, and the accept half is the guard that
-## the upgrade itself keeps working.
+## `Sec-WebSocket-Version: 13`, never 500. Version 13 still upgrades, and
+## malformed handshakes answer 400.
 
 import qummy, ./raw_ws
 import std/base64, std/nativesockets
@@ -53,9 +48,7 @@ proc requesterProc() =
       doAssert head.startsWith("HTTP/1.1 426"), repr(head)
       doAssert "Sec-WebSocket-Version: 13" in head, repr(head)
       doAssert "Connection: close" in head, repr(head)
-      doAssert not head.startsWith("HTTP/1.1 101"), repr(head)
-      doAssert not head.startsWith("HTTP/1.1 500"), repr(head)
-      echo "  version 8: 426 with Sec-WebSocket-Version: 13, no 101, no 500"
+      echo "  version 8: 426 with Sec-WebSocket-Version: 13"
     finally:
       socket.close()
 
