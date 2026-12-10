@@ -98,8 +98,8 @@ block statusCountersAndSnapshot:
   joinThread(clientThread)
 
 block metricsIsReadableFromAnotherThreadWhileServing:
-  # The point is that `metrics()` takes no lock; if it did, this would deadlock
-  # against the reactor holding `websocketQueuesLock`.
+  # The point is that `metrics()` can be read from another thread while the
+  # server handles HTTP traffic, without waiting on the reactors.
   let server = newServer(handler)
   var clientThread: Thread[void]
   var stopPolling {.global.}: Atomic[bool]
