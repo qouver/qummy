@@ -73,7 +73,7 @@ proc valueContainsToken*(v, token: string): bool {.inline, raises: [], gcsafe.} 
     if len > 0 and len == token.len:
       var matches = true
       for i in 0 ..< len:
-        if ord(toLowerAscii(v[first + i])) != ord(toLowerAscii(token[i])):
+        if toLowerAscii(v[first + i]) != toLowerAscii(token[i]):
           matches = false
           break
       if matches:
@@ -81,7 +81,7 @@ proc valueContainsToken*(v, token: string): bool {.inline, raises: [], gcsafe.} 
     first = comma + 1
 
 proc headerContainsToken*(
-  headers: var HttpHeaders,
+  headers: HttpHeaders,
   key, token: string
 ): bool {.raises: [], gcsafe.} =
   ## Case-insensitive check for a comma-delimited token inside header `key`

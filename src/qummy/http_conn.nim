@@ -94,7 +94,7 @@ proc parseRequestLine(
     return false
   let uriLen = space2 - (space1 + 1)
   var simplePath =
-    uriLen > 0 and dataEntry.recvBuf[space1 + 1] == '/' and
+    dataEntry.recvBuf[space1 + 1] == '/' and
     (uriLen == 1 or dataEntry.recvBuf[space1 + 2] != '/')
   for i in space1 + 1 ..< space2:
     let c = dataEntry.recvBuf[i]
