@@ -28,7 +28,8 @@ changes have upgrade recipes in
 - **Signature changes:** `headerContainsToken` takes `HttpHeaders` by value, and
   `rejectHttp` returns nothing.
 - **Internal removals that show in the API gate:** the 3-argument
-  `afterRecvHttp` overload, `rejectForCapacity`, and `DataEntry.closeFrameSent`.
+  `afterRecvHttp(Reactor, ...)` overload, `rejectForCapacity`, and
+  `DataEntry.closeFrameSent`.
 
 ### Added
 
@@ -42,7 +43,8 @@ changes have upgrade recipes in
 ### Fixed
 
 - A failed signal install no longer starts the watcher thread it just rolled back.
-- The worker log reason for an expired retry deadline is correct.
+- A WebSocket event dropped at the dispatch retry deadline is logged with that
+  reason, not as "too many awaiting dispatch".
 - The Linux `-d:nimdoc` build compiles again.
 
 ### Changed
