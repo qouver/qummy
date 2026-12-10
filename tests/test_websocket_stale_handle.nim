@@ -94,7 +94,7 @@ proc requesterProc() =
   # The live connection must be unaffected: its own frame still reaches the
   # application and the answer still comes back.
   liveSocket.sendAll(clientFrame(0x1, "ping"))
-  let bytes = liveSocket.readFor()
+  let bytes = liveSocket.recvFor()
   let frames = frames(bytes)
   doAssert frames.len == 1, "want exactly one frame, got " & $frames.len &
     ": " & repr(bytes)

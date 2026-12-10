@@ -49,7 +49,7 @@ proc requesterProc() =
         clientFrame(0x1, "Hel", fin = false) &
         clientFrame(0x0, "lo", fin = true)
       )
-      let bytes = socket.readFor()
+      let bytes = socket.recvFor()
       doAssert frames(bytes).len == 1, repr(bytes)
       doAssert frames(bytes)[0].payload == "Hello", repr(bytes)
       echo "  two fragments: one message, one echo"
@@ -66,7 +66,7 @@ proc requesterProc() =
         clientFrame(0x9, "ping") &
         clientFrame(0x0, "lo", fin = true)
       )
-      let bytes = socket.readFor()
+      let bytes = socket.recvFor()
       doAssert countFrames(bytes, 0xA) == 1, repr(bytes)
       doAssert countFrames(bytes, 0x1) == 1, repr(bytes)
       doAssert frames(bytes)[^1].payload == "Hello", repr(bytes)
@@ -84,7 +84,7 @@ proc requesterProc() =
         clientFrame(0xA, "pong") &
         clientFrame(0x0, "lo", fin = true)
       )
-      let bytes = socket.readFor()
+      let bytes = socket.recvFor()
       doAssert countFrames(bytes, 0x1) == 1, repr(bytes)
       doAssert frames(bytes)[^1].payload == "Hello", repr(bytes)
       echo "  Pong between fragments: message still completes"
@@ -96,7 +96,7 @@ proc requesterProc() =
     let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrame(0x9, "hi"))
-      let bytes = socket.readFor()
+      let bytes = socket.recvFor()
       doAssert countFrames(bytes, 0xA) == 1, repr(bytes)
       doAssert frames(bytes)[0].payload == "hi", repr(bytes)
       echo "  Ping on an idle connection: one Pong, payload intact"
@@ -108,7 +108,7 @@ proc requesterProc() =
     let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrame(0x8, ""))
-      let bytes = socket.readFor()
+      let bytes = socket.recvFor()
       doAssert countFrames(bytes, 0x8) == 1, repr(bytes)
       echo "  Close: answered with one Close"
     finally:

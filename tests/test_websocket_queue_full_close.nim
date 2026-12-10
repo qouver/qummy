@@ -82,7 +82,7 @@ proc requesterProc() =
       # and this connection has no worker draining it.
       websocketSocket.sendAll(clientFrame(0x1, "fills the queue"))
 
-      let bytes = websocketSocket.readFor()
+      let bytes = websocketSocket.recvFor()
       let frames = frames(bytes)
       var closePayload = ""
       var gotClose = false

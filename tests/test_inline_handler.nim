@@ -221,9 +221,9 @@ block:
     # Receive the welcome message sent inside the inline upgrade handler,
     # then send a frame and verify the worker-dispatched echo.
     sock.sendAll(clientFrame(0x1, "ping-inline"))
-    let raw = sock.readFor(300)
+    let raw = sock.recvFor(300)
     # The welcome frame can arrive in the same TCP segment as the 101, in which
-    # case `handshake` captured it and `readFor` cannot see it. Parse both.
+    # case `handshake` captured it and `recvFor` cannot see it. Parse both.
     var got = frames(head[head.find("\r\n\r\n") + 4 .. ^1])
     got.add frames(raw)
     var sawWelcome, sawEcho = false

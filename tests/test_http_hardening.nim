@@ -157,7 +157,7 @@ try:
     doAssert "Connection: Upgrade" in head, repr(head)
     doAssert "Connection: close" notin head, repr(head)
     sock.sendAll(clientFrame(0x1, "alive"))
-    let raw = sock.readFor(300)
+    let raw = sock.recvFor(300)
     let got = frames(raw)
     doAssert got.len >= 1 and got[0].opcode == 0x1 and got[0].payload == "echo:alive",
       "WebSocket dropped after 101 with Connection: Upgrade, close: " & repr(got)

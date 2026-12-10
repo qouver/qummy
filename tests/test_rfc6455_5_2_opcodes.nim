@@ -81,7 +81,7 @@ proc requesterProc() =
     try:
       doAssert socket.handshake().startsWith("HTTP/1.1 101")
       socket.sendAll(clientFrame(0x1, "test-outbound"))
-      let bytes = socket.readFor(500)
+      let bytes = socket.recvFor(500)
       let parsed = frames(bytes)
       doAssert parsed.len == 2, "expected 2 valid frames, got " & $parsed.len & " (" & repr(parsed) & ")"
       doAssert parsed[0].opcode == 0x9 and parsed[0].payload.len == 125, repr(parsed[0])

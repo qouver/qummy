@@ -63,7 +63,7 @@ proc requesterProc() =
       for i in 0 ..< 5:
         sleep(300)
         socket.sendAll(clientFrame(0x1, "ping" & $i))
-        let bytes = socket.readFor(300)
+        let bytes = socket.recvFor(300)
         let parsed = frames(bytes)
         doAssert parsed.len == 1 and parsed[0].payload == "ping" & $i,
           "active WebSocket closed prematurely: " & repr(bytes)
@@ -77,7 +77,7 @@ proc requesterProc() =
     try:
       sleep(50)
       server.close()
-      let bytes = socket.readFor(3000)
+      let bytes = socket.recvFor(3000)
       let code = closeCode(frames(bytes))
       doAssert code == 1001, "expected 1001 Going Away, got " & $code & " (" & repr(bytes) & ")"
       echo "  shutdown drain: live WebSocket received Close 1001 Going Away"

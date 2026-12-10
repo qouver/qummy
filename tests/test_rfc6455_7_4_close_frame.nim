@@ -35,7 +35,7 @@ proc sendCloseAndExpect(payload: string, expectedCode: int, label: string) =
   try:
     doAssert socket.handshake().startsWith("HTTP/1.1 101")
     socket.sendAll(clientFrame(0x8, payload))
-    let bytes = socket.readFor(2000)
+    let bytes = socket.recvFor(2000)
     let got = closeCode(frames(bytes))
     doAssert got == expectedCode,
       label & ": expected Close " & $expectedCode & ", got " & $got & " (" & repr(bytes) & ")"

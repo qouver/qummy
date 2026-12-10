@@ -36,7 +36,7 @@ proc expectInvalid(payload: string, name: string) =
   let socket = openWebSocket(port)
   try:
     socket.sendAll(clientFrame(0x1, payload))
-    let bytes = socket.readFor()
+    let bytes = socket.recvFor()
     doAssert closeCode(frames(bytes)) == 1007, name & ": " & repr(bytes)
     doAssert socket.closedWithin(2000), name & ": connection stayed open"
     doAssert messageEvents.load(moRelaxed) == before,
@@ -53,7 +53,7 @@ proc requesterProc() =
     let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrame(0x1, "\xC3\xA9"))
-      let bytes = socket.readFor()
+      let bytes = socket.recvFor()
       doAssert frames(bytes).len == 1, repr(bytes)
       doAssert frames(bytes)[0].payload == "\xC3\xA9", repr(bytes)
       echo "  2-byte UTF-8 text: echoed intact"
@@ -65,7 +65,7 @@ proc requesterProc() =
     let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrame(0x1, "\xE2\x82\xAC"))
-      let bytes = socket.readFor()
+      let bytes = socket.recvFor()
       doAssert frames(bytes)[0].payload == "\xE2\x82\xAC", repr(bytes)
       echo "  3-byte UTF-8 text: echoed intact"
     finally:
@@ -80,7 +80,7 @@ proc requesterProc() =
         clientFrame(0x1, "\xE2\x82", fin = false) &
         clientFrame(0x0, "\xAC", fin = true)
       )
-      let bytes = socket.readFor()
+      let bytes = socket.recvFor()
       doAssert frames(bytes).len == 1, repr(bytes)
       doAssert frames(bytes)[0].payload == "\xE2\x82\xAC", repr(bytes)
       echo "  a 3-byte character split across fragments: valid, echoed intact"
@@ -103,7 +103,7 @@ proc requesterProc() =
         clientFrame(0x1, "\xFF\xFE") &
         clientFrame(0x1, "SHOULD_NEVER_ARRIVE")
       )
-      let bytes = socket.readFor()
+      let bytes = socket.recvFor()
       doAssert closeCode(frames(bytes)) == 1007, repr(bytes)
       doAssert socket.closedWithin(2000), "coalesced invalid UTF-8 stayed open"
       doAssert messageEvents.load(moRelaxed) == before,

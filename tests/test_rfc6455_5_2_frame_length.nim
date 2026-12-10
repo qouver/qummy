@@ -42,7 +42,7 @@ var requesterThread: Thread[void]
 
 proc decodedLength(socket: SocketHandle): string =
   ## The payload of the first server frame after the handshake.
-  let bytes = socket.readFor()
+  let bytes = socket.recvFor()
   let parsed = frames(bytes)
   if parsed.len == 0:
     return ""

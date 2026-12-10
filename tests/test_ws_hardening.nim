@@ -108,7 +108,7 @@ try:
         s1.sendAll(clientFrame(0x1, "after-close-2"))
       except CatchableError:
         discard
-      let raw = s1.readFor(500)
+      let raw = s1.recvFor(500)
       let parsed = frames(raw)
       doAssert parsed.len >= 1 and parsed[0].opcode == 0x8, repr(parsed)
     finally:

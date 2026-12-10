@@ -25,10 +25,6 @@ proc handshakeRequest*(version = "13", extraHeaders = ""): string =
   extraHeaders &
   "\r\n"
 
-proc readFor*(socket: SocketHandle, ms = readTimeoutMs): string =
-  ## Calls `raw_tcp.recvFor` for existing callers.
-  recvFor(socket, ms)
-
 proc handshake*(socket: SocketHandle, version = "13",
   extraHeaders = ""): string =
   ## Sends one handshake and returns the response head.
