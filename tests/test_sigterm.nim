@@ -3,7 +3,9 @@
 ## the process. Each round sends one signal to its own process while a slow
 ## request is in flight and asserts the response still completes, `serve`
 ## returns cleanly, and the whole shutdown stays inside
-## `shutdownDrainTimeout` plus margin.
+## `shutdownDrainTimeout` plus margin. Two more rounds cover the process-wide
+## reach of one SIGTERM (two concurrent servers both close) and `serveUnix`,
+## which installs the same watch and removes its owned socket file.
 
 import qummy
 
@@ -13,6 +15,7 @@ when defined(posix):
 
   const
     port = Port(8197)
+    multiPorts = [Port(8283), Port(8284)]
     drainTimeoutSec = 5.0
     # Drain (the in-flight /slow below takes ~400 ms) must finish long
     # before the deadline; the margin absorbs a loaded CI machine.
@@ -76,8 +79,67 @@ when defined(posix):
     echo label & " drained in-flight request and exited in " &
       $shutdownMs & " ms"
 
+  var multiReturned: array[2, Atomic[bool]]
+
+  proc okHandler(request: Request) {.gcsafe.} =
+    request.respond(200, body = "ok")
+
+  proc smallConfig(): ServerConfig =
+    result = defaultServerConfig()
+    result.ioThreads = 1
+    result.workerThreads = 2
+
+  proc serveOne(arg: tuple[server: Server, port: Port, idx: int]) {.thread.} =
+    arg.server.serve(arg.port)
+    multiReturned[arg.idx].store(true, moRelease)
+
+  proc multiServerRound() =
+    ## Signals are process-wide: one SIGTERM must run both drains and return
+    ## both concurrent `serve` calls.
+    var servers: array[2, Server]
+    var threads: array[2, Thread[tuple[server: Server, port: Port, idx: int]]]
+    for i in 0 ..< 2:
+      servers[i] = newServer(okHandler, nil, nil, smallConfig())
+      createThread(threads[i], serveOne, (servers[i], multiPorts[i], i))
+    for server in servers:
+      server.waitUntilReady()
+
+    doAssert kill(getpid(), SIGTERM) == 0
+    var waitedMs = 0
+    while waitedMs < 10_000 and not (multiReturned[0].load(moAcquire) and
+        multiReturned[1].load(moAcquire)):
+      sleep(25)
+      inc waitedMs, 25
+    doAssert multiReturned[0].load(moAcquire),
+      "first server did not close on the shared SIGTERM"
+    doAssert multiReturned[1].load(moAcquire),
+      "second server did not close on the shared SIGTERM"
+    for i in 0 ..< threads.len:
+      joinThread(threads[i])
+    echo "one SIGTERM closed both concurrent servers"
+
+  proc serveUnixThread(arg: tuple[server: Server, path: string]) {.thread.} =
+    arg.server.serveUnix(arg.path)
+
+  proc unixRound() =
+    ## `serveUnix` installs the same watch as `serve`; the owned socket file
+    ## is removed on the way out.
+    let socketPath =
+      "/tmp/qummy_test_unix_sigterm_" & $getCurrentProcessId() & ".sock"
+    let server = newServer(okHandler, nil, nil, smallConfig())
+    var serverThread: Thread[tuple[server: Server, path: string]]
+    createThread(serverThread, serveUnixThread, (server, socketPath))
+    server.waitUntilReady()
+    doAssert kill(getpid(), SIGTERM) == 0
+    joinThread(serverThread)
+    doAssert not fileExists(socketPath),
+      "owned socket file left behind after the signal-driven drain"
+    echo "serveUnix drained on SIGTERM and removed its socket file"
+
   round(SIGTERM, "SIGTERM")
   round(SIGHUP, "SIGHUP")
+  multiServerRound()
+  unixRound()
 else:
   echo "SIGTERM handling is POSIX-only (SetConsoleCtrlHandler is out of " &
     "scope); skipping on this target"
