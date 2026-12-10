@@ -158,9 +158,10 @@ proc requesterProc() =
   block:
     # AUD-SEC-14: RFC 9112 7.1.1 permits BWS strictly before `;`, while bare
     # trailing whitespace without `;` remains rejected above.
-    let response = post("5 ;ext=1\r\nhello\r\n0\t;last\r\n\r\n")
-    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-    doAssert bodyOf(response) == "hello", repr(response)
+    for lastChunk in ["0\t;last", "0\t ;last"]:
+      let response = post("5 ;ext=1\r\nhello\r\n" & lastChunk & "\r\n\r\n")
+      doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+      doAssert bodyOf(response) == "hello", repr(response)
     echo "  BWS before ';' in chunk-ext: 200, body intact"
 
   block:
