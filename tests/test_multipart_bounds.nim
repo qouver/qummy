@@ -19,7 +19,9 @@ proc handler(request: Request) =
 
 # The 8,192-character boundary only reaches the multipart decoder if the header
 # parser is allowed to hold the header line first; the default is 8 KB total.
-let server = newServer(handler, config = serverConfig(maxHeadersLen = 16 * 1024))
+var cfg = defaultServerConfig()
+cfg.maxHeadersLen = 16 * 1024
+let server = newServer(handler, config = cfg)
 
 var requesterThread: Thread[void]
 

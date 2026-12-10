@@ -24,9 +24,10 @@ proc handler(request: Request) =
     request.respond(200, body = "ok")
 
 block retryAfterAppearsOnEveryOverloadRejection:
-  let server = newServer(handler, config = serverConfig(
-    maxConnections = 1, overloadRetryAfter = 5
-  ))
+  var cfg = defaultServerConfig()
+  cfg.maxConnections = 1
+  cfg.overloadRetryAfter = 5
+  let server = newServer(handler, config = cfg)
   var clientThread: Thread[void]
   proc clientProc() {.thread.} =
     server.waitUntilReady()
@@ -49,9 +50,10 @@ block retryAfterAppearsOnEveryOverloadRejection:
   joinThread(clientThread)
 
 block retryAfterCanBeDisabled:
-  let server = newServer(handler, config = serverConfig(
-    maxConnections = 1, overloadRetryAfter = 0
-  ))
+  var cfg = defaultServerConfig()
+  cfg.maxConnections = 1
+  cfg.overloadRetryAfter = 0
+  let server = newServer(handler, config = cfg)
   var clientThread: Thread[void]
   proc clientProc() {.thread.} =
     server.waitUntilReady()
@@ -69,12 +71,10 @@ block retryAfterCanBeDisabled:
   joinThread(clientThread)
 
 block negativeRetryAfterIsRejected:
-  var raised = false
-  try:
-    discard newServer(handler, config = serverConfig(overloadRetryAfter = -1))
-  except QummyError:
-    raised = true
-  doAssert raised
+  var cfg = defaultServerConfig()
+  cfg.overloadRetryAfter = -1
+  doAssertRaises QummyError:
+    discard newServer(handler, config = cfg)
 
 block statusCountersAndSnapshot:
   let server = newServer(handler)

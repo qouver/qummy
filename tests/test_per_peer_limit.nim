@@ -99,18 +99,15 @@ const port = Port(8157)
 proc handler(request: Request) =
   request.respond(200, body = "ok")
 
-let server = newServer(
-  handler,
-  config = serverConfig(maxConnectionsPerPeer = 2)
-)
+var peerConfig = defaultServerConfig()
+peerConfig.maxConnectionsPerPeer = 2
+let server = newServer(handler, config = peerConfig)
 
 block negativeCapIsRejected:
-  var raised = false
-  try:
-    discard newServer(handler, config = serverConfig(maxConnectionsPerPeer = -1))
-  except QummyError:
-    raised = true
-  doAssert raised
+  var cfg = defaultServerConfig()
+  cfg.maxConnectionsPerPeer = -1
+  doAssertRaises QummyError:
+    discard newServer(handler, config = cfg)
 
 proc assertRejected(r: string, label: string) =
   when defined(windows):
@@ -150,7 +147,10 @@ proc clientProc() {.thread.} =
 
   # Releasing one held connection frees the slot for a new one.
   first.close()
-  sleep(200)
+  for _ in 0 ..< 200:
+    if server.activeConnections() <= 1:
+      break
+    sleep(10)
   let fourth = openTcpSocket(port)
   sendAll(fourth, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   let allowed = recvUntilClose(fourth)
@@ -174,11 +174,14 @@ proc clientProc() {.thread.} =
 # locked out after `maxConnectionsPerPeer` connections ever.
 block slotSurvivesMultiReactorHandoff:
   const handoffPort = Port(8165)
+  var handoffConfig = defaultServerConfig()
+  handoffConfig.ioThreads = 2
+  handoffConfig.maxConnectionsPerPeer = 1
   var handoffServer: Server
   handoffServer = newServer(
     proc(request: Request) =
       request.respond(200, body = "ok"),
-    config = serverConfig(ioThreads = 2, maxConnectionsPerPeer = 1)
+    config = handoffConfig
   )
   var clientThread: Thread[void]
   proc handoffClient() {.thread.} =
