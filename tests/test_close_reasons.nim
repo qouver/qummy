@@ -73,11 +73,14 @@ when defined(posix):
       doAssert parts.len == 3, "a histogram line is 'Qummy: <reason> <count>': " & repr(line)
       found.add parts[1]
       total += parseInt(parts[2])
-    # Two of the three requests close through a named path; the third (no HTTP
-    # version in the request line) is the parser. The total must cover all three
-    # plus anything the server closes on its own, and nothing may be unnamed.
-    doAssert "after-send-close" in found or "parser-close" in found,
+    # The 200 and the 400 both carry Connection: close, so the response closes
+    # them (after-send-close); the third (no HTTP version in the request line)
+    # is closed by the parser. The total must cover all three plus anything the
+    # server closes on its own, and nothing may be unnamed.
+    doAssert "after-send-close" in found,
       "the clean request's close is not attributed: " & repr(found)
+    doAssert "parser-close" in found,
+      "the versionless request's close is not attributed: " & repr(found)
     doAssert total >= 3, "every closed connection must be counted, got " & $total &
       ": " & repr(found)
     for line in reasons:

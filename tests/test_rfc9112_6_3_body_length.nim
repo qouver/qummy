@@ -108,7 +108,7 @@ proc requesterProc() =
     )
     doAssert response.startsWith("HTTP/1.1 200"), repr(response)
     doAssert bodyOf(response) == "/a", repr(response)
-    echo "  Transfer-Encoding: chunked -> 200, body intact"
+    echo "  Transfer-Encoding: chunked -> 200, /a served"
 
   block:
     # The smuggling case: gzip is not a transfer coding we decode, so a body
