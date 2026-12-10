@@ -8,18 +8,27 @@ by starting from `defaultServerConfig()` and setting fields.
 
 ### Threads
 
-`ioThreads` defaults to one reactor per core; each reactor
-costs ~3 fds at startup (listener, shutdown pair). `workerThreads` defaults
-to `10 x cores`, sized for handlers that block: throughput is capped at
+`ioThreads` defaults to one reactor per core. `workerThreads` defaults to
+`10 x cores`, sized for handlers that block: throughput is capped at
 `workers / handler-latency`. If no handler blocks, ~32 workers is enough
-(measured: +6% throughput, -6 MB RSS at 32 workers vs the default of 80
-workers on an 8-core host; see docs/benchmarks.md). Worker
-stacks dominate idle RSS: budget roughly `workerThreads x ~160 KB` plus
-in-flight body buffers. Lanes = `min(ioThreads, workerThreads)`.
+(+6% throughput and about 6 MB less RSS than 80 workers on an 8-core host;
+see [Worker count](benchmarks.md#worker-count-throughput-vs-memory)). In
+those runs each extra worker added about 125 KB of peak RSS; budget for that
+plus in-flight body buffers. Lanes = `min(ioThreads, workerThreads)`.
+
+Handlers run on the blocking-safe worker pool by default;
+`inlineHandler = true` runs them on the reactor threads and suits only
+non-blocking handlers.
+See [Choosing a configuration](../README.md#choosing-a-configuration).
 
 ### File descriptors
 
-`ulimit -n >= maxConnections + 3 x ioThreads + 10`.
+Each reactor opens a listener, a selector, and three or four wakeup events
+at startup. A wakeup event is one eventfd on Linux and a pipe pair on
+macOS/BSD, so a reactor holds about 6 fds on Linux (from the code) and 10 on
+macOS (measured 2026-12-11: 9, 19, 39, 79 fds for 1, 2, 4, 8 reactors). Size
+`ulimit -n >= maxConnections + 10 x ioThreads + 10` to cover both.
+
 Startup fails fast with "Too many open files" below that; sustained
 exhaustion at runtime shows up as rising `qummy_accept_failures_total`
 plus rate-limited error lines. After an accept failure the reactor
@@ -38,10 +47,6 @@ maxConnections x maxBodyLen        (in-flight request bodies, RAM)
 At defaults, `4096 x 1 MiB` bodies (~4 GiB) is the number to check first:
 lower `maxBodyLen`, or put a reverse proxy in front of upload routes.
 `request.body` is always buffered in RAM before dispatch.
-
-Handlers run on the blocking-safe worker pool by default; `inlineHandler = true`
-runs them on the reactor threads and must only be used for non-blocking handlers.
-See [Choosing a configuration](../README.md#choosing-a-configuration).
 
 ## Running behind a reverse proxy
 
@@ -77,8 +82,7 @@ must configure for:
 
 ### Error taxonomy
 
-What a client sees when something fails before or
-inside the handler:
+What a client sees when something fails before or inside the handler:
 
 | Failure | Client sees |
 | --- | --- |
@@ -96,12 +100,12 @@ at Debug log level, not in status-code metrics.
 
 ## Signals and shutdown
 
-On POSIX, `serve` and `serveUnix` install SIGTERM and SIGHUP handlers: either signal runs
-the full `close()` drain: in-flight handlers finish, readiness flips to
-503 the moment the drain begins, connections still open after
-`shutdownDrainTimeout` are closed, and workers stuck past a further 1 s
-grace are logged (count only) and left allocated to avoid use-after-free rather than hanging the process.
-The previously installed handlers are restored when `serve` returns.
+On POSIX, `serve` and `serveUnix` install SIGTERM and SIGHUP handlers, and
+either signal runs the full `close()` drain: in-flight handlers finish,
+readiness answers 503 (see [Probes](#probes)), connections still open after
+`shutdownDrainTimeout` are closed, and workers stuck past a further 1 s grace
+are logged (count only) and left allocated rather than hanging the process.
+The previous handlers are restored when `serve` or `serveUnix` returns.
 
 There is no config reload: restart is the reload. SIGHUP therefore
 means "shut down gracefully", not "reload". On Windows the library installs
