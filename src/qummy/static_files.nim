@@ -10,7 +10,7 @@ import ./common, ./server_types, ./response_io, std/[
 ], webby/httpheaders
 
 when defined(posix) and not defined(nimdoc):
-  import ./static_encoding, posix
+  import ./http_parse, ./static_encoding, posix
 
 const
   maxResolvedPathLen = 4096
@@ -382,7 +382,7 @@ when defined(posix) and not defined(nimdoc):
     if enableEtag:
       etag = weakEtag(size, mtime, etagVariant)
       headers["ETag"] = etag
-      headers["Last-Modified"] = httpDateOf(mtime)
+      headers["Last-Modified"] = formatHttpDate(mtime)
 
     # RFC 9110 13.1.2 / 13.1.3: If-None-Match takes precedence over
     # If-Modified-Since; evaluate If-Modified-Since whenever If-None-Match is absent.

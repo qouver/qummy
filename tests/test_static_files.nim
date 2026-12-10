@@ -1,6 +1,6 @@
 ## Regression tests for `static_files.nim` (0.9.1 security & reliability fixes).
 
-import qummy, qummy/static_files {.all.}, qummy/static_encoding {.all.}, ./raw_tcp
+import qummy, qummy/http_parse, qummy/static_files {.all.}, qummy/static_encoding {.all.}, ./raw_tcp
 import std/[os, strutils]
 when defined(posix):
   import std/posix
@@ -61,9 +61,9 @@ block parseHttpDateEdgeCases:
   doAssert parseHttpDate("Tue, 29 Feb 2000 00:00:00 GMT") == 951_782_400'i64
   doAssert parseHttpDate("Wed, 01 Mar 2000 00:00:00 GMT") == 951_868_800'i64
   doAssert parseHttpDate("Fri, 31 Dec 9999 23:59:59 GMT") == 253_402_300_799'i64
-  # Round-trip with httpDateOf across representative timestamps.
+  # Round-trip with formatHttpDate across representative timestamps.
   for ts in [0'i64, 86_400'i64, 951_782_400'i64, 1_700_000_000'i64, 1_900_000_000'i64]:
-    doAssert parseHttpDate(httpDateOf(ts)) == ts
+    doAssert parseHttpDate(formatHttpDate(ts)) == ts
 
   # Malformed, truncated, out-of-range, non-leap, and overflow inputs must return -1.
   for bad in [

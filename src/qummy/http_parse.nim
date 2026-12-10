@@ -14,6 +14,13 @@ const
     'a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~', '!', '$', '&', '\'',
     '(', ')', '*', '+', ',', ';', '=', '%'
   }
+  # IMF-fixdate tokens (RFC 9110 5.6.7): `formatHttpDate` writes them and
+  # `static_encoding.parseHttpDate` matches them.
+  httpDayNames* = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+  httpMonthNames* = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+  ]
 
 proc findHeaderEnd*(s: string, last: int): int {.inline, raises: [], gcsafe.} =
   ## Equivalent to `s.find("\r\n\r\n", 0, last)` without strutils's 256-byte
@@ -341,18 +348,12 @@ proc validHost*(v: string): bool {.raises: [], gcsafe.} =
 proc formatHttpDate*(sec: int64): string {.raises: [], gcsafe.} =
   ## The IMF-fixdate of RFC 9110 5.6.7 for `sec` seconds since the Unix
   ## epoch: always 29 bytes, the year zero-padded to 4 digits. Shared by
-  ## `httpDate` (Date response header) and `static_encoding.httpDateOf`
-  ## (Last-Modified), so the two formatters cannot drift apart.
-  const
-    weekDays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-    months = [
-      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-    ]
+  ## `httpDate` (Date response header) and static files' Last-Modified, so
+  ## the two cannot drift apart.
   let
     dt = fromUnix(sec).utc
-    wd = weekDays[(ord(dt.weekday) + 1) mod 7]
-    mo = months[ord(dt.month) - 1]
+    wd = httpDayNames[(ord(dt.weekday) + 1) mod 7]
+    mo = httpMonthNames[ord(dt.month) - 1]
     yr = dt.year
     day = dt.monthday
     hr = dt.hour

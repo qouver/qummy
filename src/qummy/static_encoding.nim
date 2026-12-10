@@ -6,15 +6,6 @@
 import ./http_parse
 import std/strutils
 
-const
-  # The parser's tables (`parseHttpDate` matches these tokens). The formatter
-  # deliberately has no tables here: it delegates to `http_parse.formatHttpDate`.
-  httpDayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-  httpMonthNames = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-  ]
-
 proc negotiateEncodings*(
   acceptEncoding: string,
   allowBrotli, allowGzip: bool
@@ -48,12 +39,6 @@ proc negotiateEncodings*(
   elif qGzip > 0:
     result = ["gzip", if qBr > 0: "br" else: ""]
 
-
-proc httpDateOf*(epochSeconds: int64): string {.raises: [], gcsafe.} =
-  ## Formats an RFC 9110 IMF-fixdate `Last-Modified` timestamp. Delegates to
-  ## `http_parse.formatHttpDate` so the Date header and Last-Modified share
-  ## one formatter, including its always-4-digit zero-padded year.
-  formatHttpDate(epochSeconds)
 
 proc parseTwoDigits(s: string, i: int): int {.inline, raises: [], gcsafe.} =
   if s[i] notin {'0'..'9'} or s[i + 1] notin {'0'..'9'}:
@@ -127,7 +112,7 @@ proc weakEtag*(size, mtime: int64, variant = ""): string {.raises: [], gcsafe.} 
   "W/\"" & toHex(mtime, 16) & "-" & toHex(size, 16) &
     (if variant.len > 0: "-" & variant else: "") & "\""
 
-proc unquoteEtag*(value: string): string {.raises: [], gcsafe.} =
+proc unquoteEtag(value: string): string {.raises: [], gcsafe.} =
   if value.startsWith("W/"):
     value[2 .. ^1]
   else:

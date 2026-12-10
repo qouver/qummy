@@ -1,9 +1,8 @@
 ## Tests for the shared IMF-fixdate formatter: `http_parse.formatHttpDate`
 ## is the single core behind both `http_parse.httpDate` (Date response
-## header, per-second cached) and `static_encoding.httpDateOf`
-## (Last-Modified). Golden RFC 9110 vectors, cross-entry-point equality for
-## the same instant, the always-4-digit zero-padded year, and the parser
-## round trip.
+## header, per-second cached) and static files' Last-Modified. Golden RFC
+## 9110 vectors, cache equality for the same instant, the always-4-digit
+## zero-padded year, and the parser round trip.
 
 import qummy/http_parse, qummy/static_encoding
 import std/times
@@ -18,25 +17,21 @@ const golden = [
   (4102444800'i64, "Fri, 01 Jan 2100 00:00:00 GMT"),
 ]
 
-block goldenVectorsMatchBothEntryPoints:
+block goldenVectors:
   for (sec, expected) in golden:
     doAssert formatHttpDate(sec) == expected,
       $sec & ": " & formatHttpDate(sec) & " != " & expected
-    doAssert httpDateOf(sec) == expected,
-      $sec & ": " & httpDateOf(sec) & " != " & expected
-    doAssert httpDateOf(sec) == formatHttpDate(sec)
     doAssert parseHttpDate(expected) == sec, expected
     echo "  golden ", expected
 
 block yearIsAlwaysFourDigitsZeroPadded:
   # The pre-dedup static_encoding formatter emitted `$t.year` unpadded, so a
   # year < 1000 produced a 28-char non-fixdate. Unreachable for real mtimes,
-  # pinned now so the two entry points cannot drift back apart.
+  # pinned so the shared formatter cannot regress.
   let sec = dateTime(999, mJan, 2, 3, 4, 5).toTime.toUnix
   let formatted = formatHttpDate(sec)
   doAssert formatted.len == 29, formatted
   doAssert formatted[11 .. 15] == " 0999", formatted
-  doAssert httpDateOf(sec) == formatted
 
 block cachedHttpDateMatchesTheCore:
   # httpDate() reads the clock itself, so compare against formatHttpDate at
