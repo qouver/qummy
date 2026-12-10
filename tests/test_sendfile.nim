@@ -50,14 +50,6 @@ when defined(posix):
 
   setupFiles()
 
-  proc countOpenFds(): int =
-    ## Open descriptors of this process. Linux and macOS both expose the live
-    ## descriptor set as a directory; the count includes the enumeration itself,
-    ## which is why the assertion allows a small constant slack.
-    let dir = if dirExists("/proc/self/fd"): "/proc/self/fd" else: "/dev/fd"
-    for _, _ in walkDir(dir):
-      inc result
-
   let server = newServer(staticDirHandler(testDir(), "/static"))
 
   proc clientProc() {.thread.} =

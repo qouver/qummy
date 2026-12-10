@@ -99,6 +99,14 @@ proc exchange*(port: Port, request: string): string =
   finally:
     socket.close()
 
+proc countOpenFds*(): int =
+  ## Open descriptors of this process. Linux and macOS both expose the live
+  ## descriptor set as a directory; the count includes the enumeration itself,
+  ## which is why callers allow a small constant slack.
+  let dir = if dirExists("/proc/self/fd"): "/proc/self/fd" else: "/dev/fd"
+  for _, _ in walkDir(dir):
+    inc result
+
 proc responseCount*(responses: string): int =
   ## Number of HTTP responses in a capture, by status line.
   var offset = 0

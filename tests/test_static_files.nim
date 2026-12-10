@@ -54,11 +54,6 @@ proc setupFixture() =
     discard symlink("/etc/hosts".cstring, (testDir / "escape.txt.br").cstring)
     discard symlink(".env".cstring, (testDir / "dotlink.txt.br").cstring)
 
-proc countOpenFds(): int =
-  let dir = if dirExists("/proc/self/fd"): "/proc/self/fd" else: "/dev/fd"
-  for _, _ in walkDir(dir):
-    inc result
-
 block parseHttpDateEdgeCases:
   # Valid epoch and leap-year boundary dates.
   doAssert parseHttpDate("Thu, 01 Jan 1970 00:00:00 GMT") == 0'i64
