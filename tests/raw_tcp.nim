@@ -205,7 +205,8 @@ proc newTestRequest*(httpMethod = "", path = "", body = ""): Request =
 proc freeTestRequest*(req: Request) =
   ## Destroys owned fields and frees a `Request` from `newTestRequest`.
   if req != nil:
-    `=destroy`(req[])
+    {.gcsafe.}:
+      `=destroy`(req[])
     deallocShared(req)
 
 when defined(posix):
