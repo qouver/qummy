@@ -14,6 +14,19 @@ var
   mrClients: array[4, Thread[int]]
   mrFailed: Atomic[bool]
 
+proc exchangeAndClose(
+  port: Port,
+  request: string
+): tuple[data: string, closed: bool] =
+  ## Sends `request` without asking for a close, then reports whether the
+  ## server closed the connection itself within the read timeout.
+  let socket = openTcpSocket(port)
+  try:
+    sendAll(socket, request)
+    result = readUntilEof(socket)
+  finally:
+    socket.close()
+
 proc decodeChunked(rawBody: string): string =
   var pos = 0
   while true:
@@ -191,18 +204,20 @@ block:
 
   # 4. Forgotten finish() auto-closes and releases requestCounter cleanly.
   block:
-    let raw1 = exchange(
+    let (raw1, closed1) = exchangeAndClose(
       port,
       "GET /forgot-finish HTTP/1.1\r\nHost: localhost\r\n\r\n"
     )
+    doAssert closed1, "the fallback must close after a forgotten finish()"
     let (head1, body1) = splitHeadBody(raw1)
     doAssert head1.startsWith("HTTP/1.1 200"), repr(head1)
     doAssert decodeChunked(body1) == "auto-closed-payload"
 
-    let raw2 = exchange(
+    let (raw2, closed2) = exchangeAndClose(
       port,
       "GET /raise-mid-stream HTTP/1.1\r\nHost: localhost\r\n\r\n"
     )
+    doAssert closed2, "the server must close after a mid-stream exception"
     let (head2, body2) = splitHeadBody(raw2)
     doAssert head2.startsWith("HTTP/1.1 200"), repr(head2)
     doAssert decodeChunked(body2) == "partial-before-raise"
