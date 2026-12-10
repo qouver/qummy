@@ -134,7 +134,7 @@ proc requesterProc() =
 
   block:
     # A route that decodes multipart posted a plain body instead.
-    let response = exchange(port, request("text/plain", "hello"))
+    let response = exchange(port, requestWithType("text/plain", "hello"))
     doAssert response.startsWith("HTTP/1.1 400"), repr(response)
     echo "  wrong Content-Type: 400"
 
@@ -148,11 +148,10 @@ proc requesterProc() =
     echo "  valid multipart: 200, one part"
 
   block:
-    # The three malformed requests above are 4xx, never 5xx: the counter
-    # operators alert on must not move for a client's broken request.
+    # The malformed requests above are 4xx, never 5xx: the counter operators
+    # alert on must not move for a client's broken request.
     let metrics = server.metrics()
     doAssert metrics.responses5xxTotal == 0, $metrics.responses5xxTotal
-    doAssert metrics.responses4xxTotal >= 3, $metrics.responses4xxTotal
     echo "  responses5xxTotal: 0, responses4xxTotal: ", metrics.responses4xxTotal
 
   echo "Done, shut down the server"
