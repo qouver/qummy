@@ -179,7 +179,6 @@ proc afterSend*(
       # The dance is "we sent Close, the peer has to answer", timed from
       # when the frame went out; it counts as pending from when the frame was
       # queued (noteCloseQueued) so the sweep fires even if it never leaves.
-      dataEntry.closeFrameSent = true
       dataEntry.closeFrameSentAt = float64(reactor.loopNow()) / 1e9
     if closeConnection:
       dataEntry.markClose(crAfterSendClose)
@@ -491,7 +490,7 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
     try:
       let dataEntry = reactor.selector.getData(clientSocket)
       if dataEntry.upgradedToWebSocket and dataEntry.closeFrameQueuedAt == 0 and
-        not dataEntry.closeFrameSent:
+        dataEntry.closeFrameSentAt == 0:
         let ws = reactor.wsHandle(clientSocket, dataEntry.clientId)
         withLock reactor.sendQueueLock:
           reactor.closingWebSockets.incl(ws)
@@ -885,7 +884,7 @@ proc closeMarkedConnections(
           key notin server.impl.websocketGoneSince:
           server.impl.websocketGoneSince[key] = float64(passNow) / 1e9
           inc reactor.goneEventQueuesPending
-      if not dataEntry.closeFrameSent:
+      if dataEntry.closeFrameSentAt == 0:
         var error = WebSocketUpdate(event: ErrorEvent)
         key.postWebSocketUpdate(error)
       var close = WebSocketUpdate(event: CloseEvent)

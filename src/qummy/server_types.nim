@@ -493,9 +493,9 @@ type
       frameState*: IncomingFrameState
       outgoingBuffers*: Deque[OutgoingBuffer]
       closeFrameQueuedAt*: float64
-      upgradedToWebSocket*, closeFrameSent*, closeDanceCounted*: bool
+      upgradedToWebSocket*, closeDanceCounted*: bool
       wsClosingRead*: bool # Close reply queued with closeConnection; halt further WS reads
-      closeFrameSentAt*: float64
+      closeFrameSentAt*: float64 # 0 until the close frame has been sent
       closeReason*: CloseReason
       httpRejected*: bool # A 400 is queued, discard further input
       readClosed*: bool
