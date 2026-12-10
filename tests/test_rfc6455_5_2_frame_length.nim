@@ -69,7 +69,8 @@ proc requesterProc() =
     let socket = openWebSocket()
     try:
       socket.sendAll(clientFrame(0x1, "hello"))
-      doAssert socket.decodedLength() == "5", repr(socket.decodedLength())
+      let got = socket.decodedLength()
+      doAssert got == "5", repr(got)
       echo "  7-bit length 5: decoded 5"
     finally:
       socket.close()
@@ -79,7 +80,8 @@ proc requesterProc() =
     let socket = openWebSocket()
     try:
       socket.sendAll(clientFrame(0x1, newString(300)))
-      doAssert socket.decodedLength() == "300", repr(socket.decodedLength())
+      let got = socket.decodedLength()
+      doAssert got == "300", repr(got)
       echo "  16-bit length 300: decoded 300"
     finally:
       socket.close()
@@ -89,8 +91,8 @@ proc requesterProc() =
     let socket = openWebSocket()
     try:
       socket.sendAll(clientFrame(0x2, newString(maxMessageLen)))
-      doAssert socket.decodedLength() == $maxMessageLen,
-        repr(socket.decodedLength())
+      let got = socket.decodedLength()
+      doAssert got == $maxMessageLen, repr(got)
       echo "  64-bit length ", maxMessageLen, ": decoded ", maxMessageLen
     finally:
       socket.close()
@@ -101,7 +103,9 @@ proc requesterProc() =
     try:
       socket.sendAll(clientFrameDeclaring(0x2,
         0x0000_0000_0001_0001'u64, newString(maxMessageLen + 1)))
-      doAssert socket.decodedLength() == "", repr(socket.decodedLength())
+      let got = socket.decodedLength()
+      doAssert got == "", repr(got)
+      doAssert socket.closedWithin(3000), "connection stayed open past the cap"
       echo "  length past the cap: no message, connection closed"
     finally:
       socket.close()
