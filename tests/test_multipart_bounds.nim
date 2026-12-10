@@ -40,6 +40,16 @@ proc safeBody(boundary: string, parts: int): string =
     result &= "v" & $i & "\r\n"
   result &= "--" & boundary & "--\r\n"
 
+proc requestWithType(contentType, body: string): string =
+  "POST /upload HTTP/1.1\r\n" &
+  "Host: localhost\r\n" &
+  "Connection: close\r\n" &
+  "Content-Type: " & contentType & "\r\n" &
+  "Content-Length: " & $body.len & "\r\n" &
+  "\r\n" &
+  body
+
+
 proc requesterProc() =
   server.waitUntilReady()
 
@@ -99,6 +109,49 @@ proc requesterProc() =
     doAssert response.startsWith("HTTP/1.1 200"), repr(response)
     doAssert bodyOf(response) == "p0,p1,p2", repr(response)
     echo "  a 3-part form: 200, parts intact"
+
+  # A structurally malformed multipart body (truncated, mis-delimited, or posted
+  # with the wrong Content-Type) is the client's error: a quiet 400, never a 500.
+  let multipartType = "multipart/form-data; boundary=B"
+
+  block:
+    # The part never reaches its closing boundary: truncated body.
+    let body = "--B\r\nContent-Disposition: form-data; name=\"p\"\r\n\r\nv\r\n"
+    let response = exchange(port, requestWithType(multipartType, body))
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    doAssert "Connection: close" in response, repr(response)
+    echo "  truncated multipart body: 400, Connection: close"
+
+  block:
+    # A Content-Disposition that is not form-data is a client error too.
+    let body =
+      "--B\r\nContent-Disposition: attachment; name=\"p\"\r\n\r\nv\r\n--B--\r\n"
+    let response = exchange(port, requestWithType(multipartType, body))
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    echo "  non-form-data Content-Disposition: 400"
+
+  block:
+    # A route that decodes multipart posted a plain body instead.
+    let response = exchange(port, request("text/plain", "hello"))
+    doAssert response.startsWith("HTTP/1.1 400"), repr(response)
+    echo "  wrong Content-Type: 400"
+
+  block:
+    # A well-formed form is unaffected.
+    let body =
+      "--B\r\nContent-Disposition: form-data; name=\"p\"\r\n\r\nv\r\n--B--\r\n"
+    let response = exchange(port, requestWithType(multipartType, body))
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert bodyOf(response) == "p", repr(response)
+    echo "  valid multipart: 200, one part"
+
+  block:
+    # The three malformed requests above are 4xx, never 5xx: the counter
+    # operators alert on must not move for a client's broken request.
+    let metrics = server.metrics()
+    doAssert metrics.responses5xxTotal == 0, $metrics.responses5xxTotal
+    doAssert metrics.responses4xxTotal >= 3, $metrics.responses4xxTotal
+    echo "  responses5xxTotal: 0, responses4xxTotal: ", metrics.responses4xxTotal
 
   echo "Done, shut down the server"
   server.close()
