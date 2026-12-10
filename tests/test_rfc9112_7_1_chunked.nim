@@ -4,16 +4,10 @@
 ## is the desync half of CVE-2019-20372 and CVE-2025-22871.
 ##
 ## The last two cases are guards: an invalid chunk-size line is refused, and a
-## truncated chunk never becomes a request. The chosen answer for both is a
-## close with no response, which the plan states.
+## truncated chunk never becomes a request. Both close with no response.
 
 import qummy, ./raw_tcp
 import std/[nativesockets, os, strutils]
-
-when defined(windows):
-  import winlean
-elif defined(posix):
-  import posix
 
 const port = Port(8105)
 

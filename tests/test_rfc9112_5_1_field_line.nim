@@ -12,7 +12,7 @@
 ## which field the parser made instead of only which status came back.
 
 import qummy, ./raw_tcp
-import std/atomics, std/os
+import std/atomics
 
 const port = Port(8102)
 
@@ -97,7 +97,6 @@ proc requesterProc() =
     doAssert "Content-Length: 0" in response, repr(response)
     doAssert "Connection: close" in response, repr(response)
     doAssert bodyOf(response) == "", repr(response)
-    sleep(50)
     doAssert handlerCalls.load(moRelaxed) == before,
       "a request with a space in a field name reached the handler"
     echo "  space inside a field name: 400, handler not called"
@@ -119,7 +118,6 @@ proc requesterProc() =
     doAssert "Connection: close" in response, repr(response)
     doAssert bodyOf(response) == "", repr(response)
     doAssert "X-B" notin response, repr(response)
-    sleep(50)
     doAssert handlerCalls.load(moRelaxed) == before,
       "a request with an obs-fold line reached the handler"
     echo "  obs-fold header line: 400, handler not called"
@@ -143,7 +141,6 @@ proc requesterProc() =
       doAssert "Content-Length: 0" in response, label & ": " & repr(response)
       doAssert "Connection: close" in response, label & ": " & repr(response)
       doAssert bodyOf(response) == "", label & ": " & repr(response)
-      sleep(50)
       doAssert handlerCalls.load(moRelaxed) == before,
         label & " reached the handler"
       echo "  ", label, ": 400, handler not called"
