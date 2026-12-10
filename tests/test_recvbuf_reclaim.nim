@@ -1,10 +1,7 @@
-## Plan-performance row 5: `recvBuf` doubles whenever it is full and used to be
-## reset to its initial length only on a new connection, so a keep-alive
-## connection that carried one 200 KB POST kept the grown buffer for its whole
-## life. This is the row's own probe: 50 connections, a 200 KB POST plus one
-## pipelined byte each, and the resident bytes each connection holds afterwards.
-## RSS is read from the process itself with `ps`, the same way the row measured
-## 300.8 KB per connection, so the before and after numbers are comparable.
+## `recvBuf` doubles whenever it is full and must shrink back once the request
+## is parsed. 50 keep-alive connections each carry a 200 KB POST plus one
+## pipelined byte, then the resident bytes per connection are checked against a
+## budget. RSS is read from the process itself with `ps`.
 
 import qummy, ./raw_tcp
 import std/[nativesockets, os, strutils]
@@ -35,19 +32,6 @@ proc rssKb(): int =
     let (output, _) = execCmdEx("ps -o rss= -p " & $getCurrentProcessId())
     parseInt(output.strip())
 
-proc recvResponse(socket: SocketHandle): string =
-  ## Reads one keep-alive HTTP response (`\r\n\r\nok`) without waiting for the
-  ## server to close the connection or hit `headerTimeout`.
-  var buffer = newString(4096)
-  while "\r\n\r\nok" notin result:
-    var readable = @[socket]
-    if selectRead(readable, 3000) == 0:
-      break
-    let bytesReceived = socket.recv(buffer[0].addr, buffer.len.cint, 0)
-    if bytesReceived <= 0:
-      break
-    result.add buffer[0 ..< bytesReceived]
-
 proc requesterProc() {.thread.} =
   let server = activeServer
   server.waitUntilReady()
@@ -69,17 +53,13 @@ proc requesterProc() {.thread.} =
         $bodyLen & "\r\n\r\n"
       # The body, then one byte that cannot complete a request: that tail is
       # what kept the grown buffer while the connection waited for the rest.
-      doAssert socket.send(head.cstring, head.len.cint, 0) == head.len.cint
-      var sent = 0
-      while sent < body.len:
-        let n = socket.send(body[sent].addr, (body.len - sent).cint, 0)
-        doAssert n > 0, "send failed"
-        sent += n
-      doAssert socket.send("G".cstring, 1.cint, 0) == 1
+      sendAll(socket, head)
+      sendAll(socket, body)
+      sendAll(socket, "G")
       # Wait for the 200 response before moving on so every buffer has been
       # reclaimed while all connections remain open on keep-alive, and glibc
       # can reuse freed 256 KB chunks rather than inflating the heap concurrently.
-      let response = recvResponse(socket)
+      let response = readUntil(socket, "\r\n\r\nok")
       doAssert "HTTP/1.1 200" in response, repr(response)
       held.add socket
 
@@ -97,7 +77,9 @@ proc requesterProc() {.thread.} =
     server.close()
 
 body = repeat('x', bodyLen)
-let server = newServer(handler, config = serverConfig(workerThreads = 2))
+var cfg = defaultServerConfig()
+cfg.workerThreads = 2
+let server = newServer(handler, config = cfg)
 activeServer = server
 var requesterThread: Thread[void]
 createThread(requesterThread, requesterProc)
