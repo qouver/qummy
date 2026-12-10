@@ -188,7 +188,5 @@ Security reports go through [SECURITY.md](SECURITY.md), never a public issue.
 ## License
 
 MIT. Qummy is a fork of [Mummy](https://github.com/guzba/mummy) by Ryan
-Oldenburg; [LICENSE](LICENSE) keeps his copyright byte-identical and
-[NOTICE](NOTICE) records the fork point and the first changes after it. The
-full post-fork change record is [CHANGELOG.md](CHANGELOG.md) and the git
-history.
+Oldenburg; [LICENSE](LICENSE) keeps his copyright byte-identical. Fork point
+and attribution: [NOTICE](NOTICE).
