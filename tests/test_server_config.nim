@@ -1,7 +1,7 @@
 ## BK-01 / ARCH-5: verifies ServerConfig defaults, field overrides on
 ## defaultServerConfig(), fail-closed validate() bounds, and non-ambiguous newServer().
 
-import qummy, qummy/fileloggers, std/cpuinfo
+import qummy, qummy/fileloggers, qummy/static_files, std/cpuinfo
 
 proc noopHandler(request: Request) {.gcsafe.} =
   request.respond(200, body = "ok")
@@ -40,6 +40,21 @@ block:
   doAssert cfg.compressionThreshold == 2048
   cfg.validate()
   echo "  defaultServerConfig(): ok"
+
+# 1b. CONS-002: the zero value carries the declared defaults. Only the two
+# CPU-dependent thread counts stay 0 (Nim evaluates field defaults at compile
+# time), so ServerConfig() alone fails validate on ioThreads.
+block:
+  var zero = ServerConfig()
+  doAssert zero.workerThreads == 0 and zero.ioThreads == 0
+  doAssertRaises(QummyError): zero.validate()
+  let cfg = defaultServerConfig()
+  zero.workerThreads = cfg.workerThreads
+  zero.ioThreads = cfg.ioThreads
+  doAssert zero == cfg
+  zero.validate()
+  doAssert StaticDirConfig() == defaultStaticDirConfig()
+  echo "  ServerConfig() / StaticDirConfig() zero values: ok"
 
 # 2. Field overrides on defaultServerConfig(), the only constructor left.
 block:

@@ -18,11 +18,12 @@ const
 
 type
   StaticDirConfig* = object
-    indexFile*: string
-    allowDotfiles*: bool
-    cacheControl*: string
-    enableEtag*: bool
-    enableRange*: bool
+    ## `StaticDirConfig()` equals `defaultStaticDirConfig()`.
+    indexFile*: string = "index.html"
+    allowDotfiles*: bool = false
+    cacheControl*: string = defaultCacheControl
+    enableEtag*: bool = true
+    enableRange*: bool = true
     precompressedGzip*: bool = false
       ## Serve a `<path>.gz` sidecar when the client accepts `gzip`.
     precompressedBrotli*: bool = false
@@ -31,15 +32,7 @@ type
 proc defaultStaticDirConfig*(): StaticDirConfig {.raises: [], gcsafe.} =
   ## Returns the defaults `staticDirHandler` uses: no dotfiles, one hour of
   ## caching, and both `ETag` and `Range` handling on.
-  StaticDirConfig(
-    indexFile: "index.html",
-    allowDotfiles: false,
-    cacheControl: defaultCacheControl,
-    enableEtag: true,
-    enableRange: true,
-    precompressedGzip: false,
-    precompressedBrotli: false
-  )
+  StaticDirConfig()
 
 proc mimeTypeForExt*(ext: string): string {.raises: [], gcsafe.} =
   ## Returns the content type for a lower-case extension including the dot, or

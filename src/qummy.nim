@@ -171,30 +171,11 @@ proc serveUnix*(
 
 proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
   ## Returns the default `ServerConfig` with production bounds and deadlines.
+  ## Only the two CPU-dependent thread counts are set here; every other
+  ## field takes the default declared on `ServerConfig`.
   ServerConfig(
     workerThreads: max(countProcessors() * 10, 1),
-    ioThreads: max(countProcessors(), 1),
-    inlineHandler: false,
-    tcpNoDelay: true,
-    maxHeadersLen: 8 * 1024,
-    maxBodyLen: 1024 * 1024,
-    maxMessageLen: 64 * 1024,
-    maxConnections: 4096,
-    maxQueuedTasks: 4096,
-    maxQueuedBytes: 4 * 1024 * 1024,
-    maxQueuedEventBytes: defaultMaxQueuedEventBytes,
-    maxAwaitingDispatch: defaultMaxAwaitingDispatch,
-    headerTimeout: 10.0,
-    bodyTimeout: 60.0,
-    idleTimeout: 10.0,
-    writeTimeout: 30.0,
-    websocketIdleTimeout: 0.0,
-    shutdownDrainTimeout: 10.0,
-    fileTransferTimeout: 300.0,
-    trustedProxies: @[],
-    maxConnectionsPerPeer: 0,
-    overloadRetryAfter: 1,
-    compressionThreshold: responseCompressionThreshold
+    ioThreads: max(countProcessors(), 1)
   )
 
 proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsafe.} =
@@ -262,9 +243,10 @@ proc newServer*(
 ): Server {.raises: [QummyError].} =
   ## Creates a new HTTP/1.1 and WebSocket server.
   ##
-  ## Start from `defaultServerConfig()` and override fields, or construct
-  ## `ServerConfig(...)` directly. `validate(config)` rejects invalid bounds
-  ## and negative timeouts with `QummyError`.
+  ## Start from `defaultServerConfig()` and override fields. `ServerConfig()`
+  ## carries the same defaults except `workerThreads` and `ioThreads` (0),
+  ## which `validate(config)` rejects along with invalid bounds and negative
+  ## timeouts, raising `QummyError`.
   ##
   ## Handlers execute on worker threads unless `config.inlineHandler` is
   ## `true` (opt-in for fast, non-blocking handlers only; blocking I/O in an

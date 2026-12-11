@@ -203,38 +203,42 @@ type
     v6Net*, v6Mask*: array[16, uint8]
 
   ServerConfig* = object
-    ## Configuration options for `newServer`. Start from `defaultServerConfig()`
-    ## and override fields, or construct `ServerConfig(...)` directly.
+    ## Configuration options for `newServer`. Every field except
+    ## `workerThreads` and `ioThreads` declares its default, so `ServerConfig()`
+    ## matches `defaultServerConfig()` apart from those two, which depend on
+    ## the CPU count; start from `defaultServerConfig()` and override fields.
     ## Call `validate(config)` to check bounds and timeouts.
     workerThreads*: int
+      ## Default `max(countProcessors() * 10, 1)`, set by `defaultServerConfig`.
     ioThreads*: int
-    inlineHandler*: bool
+      ## Default `max(countProcessors(), 1)`, set by `defaultServerConfig`.
+    inlineHandler*: bool = false
       ## Runs handlers on the reactor threads instead of the worker pool.
       ## Any blocking call inside an inline handler stalls every connection
       ## on that reactor until it returns; if a handler can block, keep the
       ## default (`false`).
-    tcpNoDelay*: bool
-    maxHeadersLen*: int
-    maxBodyLen*: int
-    maxMessageLen*: int
-    maxConnections*: int
-    maxQueuedTasks*: int
-    maxQueuedBytes*: int
+    tcpNoDelay*: bool = true
+    maxHeadersLen*: int = 8 * 1024
+    maxBodyLen*: int = 1024 * 1024
+    maxMessageLen*: int = 64 * 1024
+    maxConnections*: int = 4096
+    maxQueuedTasks*: int = 4096
+    maxQueuedBytes*: int = 4 * 1024 * 1024
       ## Cap on one connection's queued send bytes (WS frames, stream chunks).
-    maxQueuedEventBytes*: int
-    maxAwaitingDispatch*: int
-    headerTimeout*: float64
-    bodyTimeout*: float64
-    idleTimeout*: float64
-    writeTimeout*: float64
-    websocketIdleTimeout*: float64
-    shutdownDrainTimeout*: float64
-    fileTransferTimeout*: float64
-    trustedProxies*: seq[string]
+    maxQueuedEventBytes*: int = defaultMaxQueuedEventBytes
+    maxAwaitingDispatch*: int = defaultMaxAwaitingDispatch
+    headerTimeout*: float64 = 10.0
+    bodyTimeout*: float64 = 60.0
+    idleTimeout*: float64 = 10.0
+    writeTimeout*: float64 = 30.0
+    websocketIdleTimeout*: float64 = 0.0
+    shutdownDrainTimeout*: float64 = 10.0
+    fileTransferTimeout*: float64 = 300.0
+    trustedProxies*: seq[string] = @[]
       ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
-    maxConnectionsPerPeer*: int
+    maxConnectionsPerPeer*: int = 0
       ## Cap on simultaneous connections from one transport peer (0 = no cap).
-    overloadRetryAfter*: int
+    overloadRetryAfter*: int = 1
       ## `Retry-After` delay-seconds on every 503 the server answers (0 omits it).
     compressionThreshold*: int = responseCompressionThreshold
       ## Minimum response body length in bytes eligible for automatic
