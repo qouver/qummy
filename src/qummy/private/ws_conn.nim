@@ -341,10 +341,23 @@ proc dispatchPendingWebSockets*(reactor: Reactor) {.raises: [], gcsafe.} =
       # closed: nothing will ever dispatch them, and a task queue that stays
       # full under churn would otherwise retain one dead entry per connection.
       server.forgetAwaitingDispatch(websocket)
-    elif server.postTask(WorkerTask(websocket: websocket)):
+    else:
+      # Claim before posting, as postWebSocketUpdate does. Already claimed
+      # means a later event posted a task that will deliver these events.
+      var claimed: bool
       withLock server.impl.websocketQueuesLock:
-        server.impl.websocketsAwaitingDispatch.del(websocket)
-        server.impl.awaitingDispatchPending.store(
-          server.impl.websocketsAwaitingDispatch.len, moRelaxed
-        )
+        claimed = not server.impl.websocketClaimed.getOrDefault(websocket, true)
+        if claimed:
+          server.impl.websocketClaimed[websocket] = true
+      let posted = claimed and server.postTask(WorkerTask(websocket: websocket))
+      withLock server.impl.websocketQueuesLock:
+        if claimed and not posted:
+          # Still waiting: release the claim so the next retry can post.
+          if websocket in server.impl.websocketClaimed:
+            server.impl.websocketClaimed[websocket] = false
+        else:
+          server.impl.websocketsAwaitingDispatch.del(websocket)
+          server.impl.awaitingDispatchPending.store(
+            server.impl.websocketsAwaitingDispatch.len, moRelaxed
+          )
 

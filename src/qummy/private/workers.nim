@@ -257,12 +257,11 @@ proc workerProc*(server: Server) {.raises: [].} =
         `=destroy`(task.request[])
       return task.request
     else: # WebSocket
+      # The claim was taken when this task was posted, so this task is the
+      # socket's only one. A socket no longer in the table was closed: skip.
       withLock server.impl.websocketQueuesLock:
-        if server.impl.websocketClaimed.getOrDefault(task.websocket, true):
-          # If this websocket has been claimed or if it is not present in
-          # the table (which indicates it has been closed), skip this task
+        if task.websocket notin server.impl.websocketClaimed:
           return
-        server.impl.websocketClaimed[task.websocket] = true
 
       var handled = 0
       while true:
@@ -273,8 +272,7 @@ proc workerProc*(server: Server) {.raises: [].} =
           try:
             if handled >= websocketEventsPerClaim and
                 server.impl.websocketQueues[task.websocket].len > 0:
-              server.impl.websocketClaimed[task.websocket] = false
-              yielded = true
+              yielded = true # The claim stays: the re-posted task owns it.
             elif server.impl.websocketQueues[task.websocket].len > 0:
               update = some(server.impl.websocketQueues[task.websocket].popFirst())
               server.subtractQueuedEventBytes(
@@ -292,18 +290,12 @@ proc workerProc*(server: Server) {.raises: [].} =
             discard
 
         if yielded:
-          # Back in line behind other work; the claim flag keeps per-socket
-          # order. With the task queue full, reclaim it and keep going rather
-          # than strand the queued events.
+          # Back in line behind other work, still holding the claim, so no
+          # other task can start on this socket. With the task queue full,
+          # keep going rather than strand the queued events; a socket closed
+          # meanwhile ends the loop at the KeyError above.
           if server.postTask(WorkerTask(websocket: task.websocket)):
             break
-          var reclaimed = false
-          withLock server.impl.websocketQueuesLock:
-            if not server.impl.websocketClaimed.getOrDefault(task.websocket, true):
-              server.impl.websocketClaimed[task.websocket] = true
-              reclaimed = true
-          if not reclaimed:
-            break # Claimed by another worker, or closed.
           handled = 0
           continue
 
@@ -514,6 +506,9 @@ proc postWebSocketUpdate*(
             server.impl.queuedEventBytes.getOrDefault(websocket) + bytes
           discard server.impl.retainedEventBytes.fetchAdd(bytes, moRelaxed)
         if not server.impl.websocketClaimed[websocket]:
+          # Claimed now, not when the task runs: frames landing while it
+          # waits in the queue must not post tasks of their own (REL-008).
+          server.impl.websocketClaimed[websocket] = true
           needsTask = true
       except KeyError:
         # The connection left the tables between the check above and this add
@@ -548,6 +543,9 @@ proc postWebSocketUpdate*(
       retained: bool
       droppedBytes: int
     withLock server.impl.websocketQueuesLock:
+      # No task owns the socket, so the next event or the retry may post one.
+      if websocket in server.impl.websocketClaimed:
+        server.impl.websocketClaimed[websocket] = false
       if websocket in server.impl.websocketsAwaitingDispatch or
         server.impl.websocketsAwaitingDispatch.len <
           server.config.maxAwaitingDispatch:
