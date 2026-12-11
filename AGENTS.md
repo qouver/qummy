@@ -24,6 +24,3 @@ Rules no check can enforce:
   symbols, WS dispatch redesign, DCO enforcement beyond the sign-off trailer that `commit_lint` already checks,
   macOS as required check,
   enterprise scope (new metrics/tracing/PROXY/reload), ServerObj decomposition.
-
-Design context and the 0.13.0 plan: docs/internal/ (gitignored working
-notes; read EXECUTION-GUIDE.md there only when executing that plan).
