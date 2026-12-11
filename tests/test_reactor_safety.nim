@@ -2,7 +2,7 @@
 ## - `afterSend` empty-queue guard & `{Read, Write}` co-occurrence under `inlineHandler = true`
 ## - `reactorFailed` aborts secondary reactor drain immediately instead of waiting for `shutdownDrainTimeout`
 
-import qummy {.all.}, qummy/private/[reactor, server_types], ./raw_tcp
+import qummy {.all.}, qummy/private/[listener, reactor, server_types], ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, strutils]
 
 const
@@ -118,6 +118,14 @@ block:
     doAssert elapsedMs < 2000, "reactorFailed stalled in drain: " & $elapsedMs & "ms"
     doAssert "Reactor loop failed" in failedMsg, repr(failedMsg)
     echo "  reactorFailed immediate shutdown abort (" & $elapsedMs & "ms): ok"
+    # Every reactor exited, so the failure path must close the client
+    # sockets and release the port instead of leaking them.
+    doAssert sock1.closedWithin(2000), "client socket left open after reactor failure"
+    try:
+      createListenerSocket("localhost", abortPort, reusePort = false).close()
+    except OSError as e:
+      doAssert false, "port still bound after reactor failure: " & e.msg
+    echo "  reactorFailed closes listener and client sockets: ok"
   finally:
     sock1.close()
     sock2.close()

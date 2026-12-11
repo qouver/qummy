@@ -61,8 +61,10 @@ proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
       # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
       `=destroy`(server[])
     deallocShared(server)
-  else:
-    discard # Unclean reactor exit: leak rather than risk use-after-free
+  elif server.impl.exitedReactors.load(moAcquire) == server.impl.reactorThreadsStarted:
+    # Reactor failure, but every reactor thread exited: close the listener
+    # and client fds. Memory stays allocated since workers may still run.
+    server.closeReactorResources()
 
 proc waitCloseSignaling(server: Server) {.raises: [].} =
   ## Waits for a concurrent `close()` that won `ssServing -> ssClosing` to
