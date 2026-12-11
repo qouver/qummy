@@ -74,13 +74,13 @@ iterator items*(pathParams: PathParams): (string, string) {.raises: [], gcsafe.}
 proc clear*(pathParams: var PathParams) {.inline, raises: [], gcsafe.} =
   pathParams.distinctBase.setLen(0)
 
-proc `[]`*(pathParams: PathParams, key: string): string =
+proc `[]`*(pathParams: PathParams, key: string): string {.raises: [], gcsafe.} =
   ## Returns the value for key, or an empty string if the key is not present.
   for (k, v) in pathParams.distinctBase:
     if k == key:
       return v
 
-proc `[]=`*(pathParams: var PathParams, key, value: string) =
+proc `[]=`*(pathParams: var PathParams, key, value: string) {.raises: [], gcsafe.} =
   ## Sets the value for the key. If the key is not present, this
   ## appends a new key-value pair to the end.
   for pair in pathParams.distinctBase.mitems:
@@ -89,18 +89,18 @@ proc `[]=`*(pathParams: var PathParams, key, value: string) =
       return
   pathParams.distinctBase.add((key, value))
 
-proc contains*(pathParams: PathParams, key: string): bool =
+proc contains*(pathParams: PathParams, key: string): bool {.raises: [], gcsafe.} =
   for pair in pathParams.distinctBase:
     if pair[0] == key:
       return true
 
-proc getOrDefault*(pathParams: PathParams, key, default: string): string =
+proc getOrDefault*(pathParams: PathParams, key, default: string): string {.raises: [], gcsafe.} =
   for (k, v) in pathParams.distinctBase:
     if k == key:
       return v
   default
 
-proc echoLogger*(level: LogLevel, args: varargs[string]) =
+proc echoLogger*(level: LogLevel, args: varargs[string]) {.raises: [], gcsafe.} =
   ## The default `logHandler`: a synchronous write to stdout on whatever
   ## reactor or worker thread is logging. A stalled stdout (a blocked log
   ## collector, `docker logs` backpressure) stalls that IO thread mid-pass,
