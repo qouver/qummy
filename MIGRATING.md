@@ -380,7 +380,7 @@ outside the library should call `close()` and `serve` instead.
 ### `lfJson` is deprecated
 
 `lfJson` still works in 0.14.0 and is marked `{.deprecated.}`. For plain log
-lines use `lfText`. For access logs use `accessLogMiddleware(format = alfJson)`.
+lines use `lfText`. For access logs use `accessLogMiddleware(AccessLogConfig(format: alfJson))`.
 Pairing `lfJson` with `alfJson` double-encodes the message.
 
 ## One release at a time
