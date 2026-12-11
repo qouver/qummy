@@ -364,9 +364,9 @@ procs behind them have no stability promise.
 
 | Removed | Public replacement |
 | --- | --- |
-| `clearActiveStream` | `finish` (or let the handler return) |
-| `streamRegistered` | none needed: check the response you own |
-| `isStreamAlive` | none needed: `writeChunk` reports a closed stream |
+| `clearActiveStream` | `finish`. Returning from the handler without it also finishes and closes the stream |
+| `streamRegistered` | none needed: `writeChunk` returns `false` once the stream is unusable |
+| `isStreamAlive` | the result of `writeChunk`: `false` when the stream is closed, `HEAD`, or the peer is gone |
 | `enqueueStreamBuffer` | `writeChunk` |
 
 The reactor hook fields and the `ClearStreamProc`, `EnqueueStreamProc` and
