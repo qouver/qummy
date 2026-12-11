@@ -422,6 +422,28 @@ The single-counter procs on `Server` are removed. `server.metrics()` returns a
 lines use `lfText`. For access logs use `accessLogMiddleware(AccessLogConfig(format: alfJson))`.
 Pairing `lfJson` with `alfJson` double-encodes the message.
 
+### Cookies are Secure by default
+
+`newCookie`, `deleteCookie` and a bare `Cookie(...)` now default `secure` to
+true, so every `Set-Cookie` carries `Secure` unless you opt out. Browsers drop
+`Secure` cookies over plain HTTP, so a plain-HTTP setup (local development
+without TLS) must restore the old behaviour explicitly:
+
+```nim
+request.setCookie(newCookie("session", id, secure = false))
+```
+
+### Config objects for multipart and request IDs
+
+`decodeMultipartToDir` and `requestIdMiddleware` gain overloads that take
+`MultipartConfig` and `RequestIdConfig`. The parameter forms still work; no
+change is required.
+
+```nim
+let entries = request.decodeMultipartToDir(MultipartConfig(tempDir: dir))
+router.use(requestIdMiddleware(RequestIdConfig(headerName: "X-Trace-Id")))
+```
+
 ## One release at a time
 
 Nothing in the public API broke between 0.4.8 and 0.7.x beyond the 0.5.0 rename

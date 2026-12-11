@@ -41,10 +41,16 @@ changes have upgrade recipes in
 - **Internal removals that show in the API gate:** the 3-argument
   `afterRecvHttp(Reactor, ...)` overload, `rejectForCapacity`, and
   `DataEntry.closeFrameSent`.
+- **Cookies default to `Secure`:** `newCookie`, `deleteCookie` and the
+  `Cookie` object default `secure` to true. Pass `secure = false` for
+  plain-HTTP use.
 
 ### Added
 
 - `httpDayNames` and `httpMonthNames` are exported from `qummy/http_parse`.
+- `MultipartConfig` and `RequestIdConfig`, with `decodeMultipartToDir` and
+  `requestIdMiddleware` overloads that take them. The parameter forms are
+  unchanged.
 
 ### Deprecated
 

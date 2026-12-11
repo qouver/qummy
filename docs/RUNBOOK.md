@@ -75,7 +75,7 @@ must configure for:
 - **Scheme-dependent behavior.** Qummy never sees TLS, so it cannot infer
   the external scheme: build absolute redirect URLs in handlers
   (`helpers.redirect` deliberately ignores `X-Forwarded-Proto`/`-Host`),
-  set the `Secure` cookie attribute explicitly, and deliver
+  keep the default `Secure` cookie attribute (on since 0.14.0), and deliver
   `Strict-Transport-Security` either from the proxy or via
   `securityHeadersMiddleware`; browsers ignore it over plaintext, so it
   only takes effect once the proxy serves HTTPS.
