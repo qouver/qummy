@@ -1,7 +1,7 @@
 ## Socket-free checks on what `respond` puts on the wire, through the internal
 ## `deliverResponse` delivery port: framing headers (RFC 9112 6.1) and
 ## field-name / status-code validity (RFC 9110 5.1, 15), and the WebSocket
-## switch (RFC 6455 4.2.2).
+## switch (RFC 6455 4.2.2), and 1xx to HTTP/1.0 (RFC 9110 15.2).
 
 import qummy/private/common, qummy/private/response_io,
   qummy/private/server_types, std/strutils, webby/httpheaders
@@ -92,5 +92,21 @@ block upgradeHeaderDoesNotSwitchProtocols:
   doAssert captured.len == 1
   doAssert not captured[0].isWebSocketUpgrade
   doAssert wire(0).startsWith("HTTP/1.1 500 \r\n"), wire(0)
+
+block earlyHintsSkipHttp10:
+  # RFC 9110 15.2: no 1xx to an HTTP/1.0 client; HTTP/1.1 gets the interim.
+  var hints: HttpHeaders
+  hints["Link"] = "</app.css>; rel=preload; as=style"
+  for (version, expected) in [(Http11, 2), (Http10, 1)]:
+    captured.setLen(0)
+    let req = newTestRequest(version)
+    defer: freeTestRequest(req)
+    req.respond(103, hints)
+    req.respond(200, body = "final")
+    doAssert captured.len == expected, $version & " " & $captured.len
+    if expected == 2:
+      doAssert wire(0).startsWith("HTTP/1.1 103 \r\n"), wire(0)
+    doAssert wire(captured.len - 1).startsWith("HTTP/1.1 200 \r\n")
+    doAssert req.responseStatus == 200
 
 echo "test_response_framing: OK"

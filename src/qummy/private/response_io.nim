@@ -493,6 +493,9 @@ proc respond*(
     isInformational = statusCode >= 100 and statusCode < 200
     isInformationalNonUpgrade = isInformational and statusCode != 101
     isBodylessStatus = isInformational or statusCode == 204 or statusCode == 304
+  if isInformationalNonUpgrade and request.httpVersion == Http10:
+    # RFC 9110 15.2: a server must not send a 1xx response to an HTTP/1.0 client.
+    return
 
   if not isInformational and request.responseHeaders.len > 0:
     mergeResponseHeaders(headers, request.responseHeaders)
