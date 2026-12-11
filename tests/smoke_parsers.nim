@@ -27,7 +27,7 @@ proc randomBytes(maxLen: int): string =
 
 proc randomToken(): string =
   ## Printable bytes plus the delimiters each parser cares about, so the
-  ## interesting cases are actually reached.
+  ## parsers reach the interesting cases.
   const alphabet = "abcdef0123456789:/.-_%\\\r\n\t ;,=\"'@[]{}|<>?&*!#$()+~`^"
   let n = rng.rand(40)
   result = newStringOfCap(n)
