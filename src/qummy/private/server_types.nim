@@ -210,8 +210,10 @@ type
     ## Call `validate(config)` to check bounds and timeouts.
     workerThreads*: int
       ## Default `max(countProcessors() * 10, 1)`, set by `defaultServerConfig`.
+      ## 0 = no worker pool; valid only with `inlineHandler`.
     ioThreads*: int
       ## Default `max(countProcessors(), 1)`, set by `defaultServerConfig`.
+      ## 0 is invalid (`validate` requires 1..65535).
     inlineHandler*: bool = false
       ## Runs handlers on the reactor threads instead of the worker pool.
       ## Any blocking call inside an inline handler stalls every connection
@@ -219,20 +221,30 @@ type
       ## default (`false`).
     tcpNoDelay*: bool = true
     maxHeadersLen*: int = 8 * 1024
+      ## 0 is invalid.
     maxBodyLen*: int = 1024 * 1024
+      ## 0 = no request body accepted (any non-empty body is refused).
     maxMessageLen*: int = 64 * 1024
+      ## 0 is invalid.
     maxConnections*: int = 4096
+      ## 0 = no cap.
     maxQueuedTasks*: int = 4096
+      ## 0 = no cap.
     maxQueuedBytes*: int = 4 * 1024 * 1024
       ## Cap on one connection's queued send bytes (WS frames, stream chunks).
+      ## 0 = no cap.
     maxQueuedEventBytes*: int = defaultMaxQueuedEventBytes
+      ## 0 = no cap.
     maxAwaitingDispatch*: int = defaultMaxAwaitingDispatch
+      ## 0 = none retained: an undispatchable WebSocket is dropped at once.
     headerTimeout*: float64 = 10.0
+      ## Seconds; 0.0 disables it, as for every `*Timeout` field here.
     bodyTimeout*: float64 = 60.0
     idleTimeout*: float64 = 10.0
     writeTimeout*: float64 = 30.0
     websocketIdleTimeout*: float64 = 0.0
     shutdownDrainTimeout*: float64 = 10.0
+      ## 0.0 skips the drain: `close()` tears connections down at once.
     fileTransferTimeout*: float64 = 300.0
     trustedProxies*: seq[string] = @[]
       ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
