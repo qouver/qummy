@@ -106,7 +106,10 @@ proc echoLogger*(level: LogLevel, args: varargs[string]) =
   ## collector, `docker logs` backpressure) stalls that IO thread mid-pass,
   ## and no timeout covers it. Production deployments should pass
   ## `newFileLogger(...).logHandler()` (a queued writer thread) or an async
-  ## custom handler.
+  ## custom handler. DebugLevel lines (peer-driven, one per bad request or
+  ## idle close) are dropped; pass a custom handler to see them.
+  if level == DebugLevel:
+    return
   if args.len == 1:
     echo args[0]
   else:

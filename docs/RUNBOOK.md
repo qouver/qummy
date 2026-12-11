@@ -142,7 +142,8 @@ it on an internal listener only). The first-read signals:
   see the `LogFormat` doc comment).
 - The default `logHandler` (`echoLogger`) writes to stdout synchronously
   on reactor and worker threads; a stalled stdout stalls the server
-  mid-pass. Production deployments should use `newFileLogger` or an async
+  mid-pass. It drops `DebugLevel` lines; pass a custom handler to see
+  them. Production deployments should use `newFileLogger` or an async
   custom handler.
 - Set `QUMMY_CLOSE_REASONS=1` to get a per-reactor close-reason tally on
   stderr at exit.

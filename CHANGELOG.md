@@ -66,6 +66,9 @@ changes have upgrade recipes in
 
 ### Changed
 
+- The default `echoLogger` drops `DebugLevel` lines, so a client sending bad
+  requests no longer drives stdout writes. Pass a custom `logHandler` to see
+  them.
 - The test suite is free of deprecation and unused-import warnings. Shared
   helpers live in `tests/raw_tcp.nim` and `tests/raw_ws.nim`, and obsolete test
   files were removed or folded into their successors.

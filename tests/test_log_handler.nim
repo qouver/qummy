@@ -80,6 +80,25 @@ when defined(posix):
     doAssert "Handler exception" in collecting[0], repr(collecting)
     echo "  working log handler: still receives its lines"
 
+  block: # The default echoLogger drops peer-driven DebugLevel lines.
+    let path = getTempDir() / "qummy-echo-logger-" & $getCurrentProcessId() & ".txt"
+    let saved = dup(STDOUT_FILENO)
+    let fd = open(path.cstring, O_WRONLY or O_CREAT or O_TRUNC, 0o600)
+    doAssert saved >= 0 and fd >= 0
+    flushFile(stdout)
+    doAssert dup2(fd, STDOUT_FILENO) >= 0, "dup2 failed"
+    discard close(fd)
+    echoLogger(DebugLevel, "debug-line")
+    echoLogger(InfoLevel, "info-line")
+    flushFile(stdout)
+    discard dup2(saved, STDOUT_FILENO)
+    discard close(saved)
+    let written = readFile(path)
+    removeFile(path)
+    doAssert "debug-line" notin written, "default logger wrote a debug line: " & written
+    doAssert "info-line" in written, "default logger dropped an info line: " & written
+    echo "  default echoLogger: debug lines dropped, info kept"
+
   echo "Done"
 else:
   echo "test_log_handler: skipped, needs POSIX"
