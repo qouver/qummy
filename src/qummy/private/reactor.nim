@@ -15,6 +15,8 @@ const acceptFailureBackoffMs = 100
   ## Pause after an fd-exhaustion accept failure (EMFILE/ENFILE/ENOMEM/
   ## ENOBUFS); without it every reactor spins a core until fds free up.
 
+const maxPipelinedParsesPerPass = 4096 # Safety cap across connections; leftovers wait in order
+
 proc noteClose(reactor: Reactor, dataEntry: DataEntry) {.inline, gcsafe.} =
   inc reactor.closeReasons[dataEntry.closeReason]
 
@@ -257,7 +259,7 @@ proc schedulePipelinedParse*(
     dataEntry.requestCounter == 0 and dataEntry.bytesReceived > 0 and
     not dataEntry.httpRejected and not dataEntry.upgradedToWebSocket:
     dataEntry.pipelinedQueued = true
-    reactor.pipelinedPending.add(
+    reactor.pipelinedPending.addLast(
       (clientSocket: clientSocket, clientId: dataEntry.clientId)
     )
 
@@ -267,37 +269,42 @@ proc drainPipelinedParse*(
   pendingTasks: var seq[PendingRequest]
 ) {.raises: [IOSelectorsException], gcsafe.} =
   ## Parses requests that were already in `recvBuf` when their connection's
-  ## previous response got queued. Bounded by `maxRequestsPerRecvEvent` per
-  ## pass, one in flight per connection, oldest first: a starved connection
-  ## has no new Read event coming for bytes already received.
+  ## previous response got queued, oldest first: a starved connection has no
+  ## new Read event coming for bytes already received. Each round takes only
+  ## the entries queued when it starts, so a connection re-queued by its own
+  ## response waits one round: every connection parses up to
+  ## `maxRequestsPerRecvEvent` per pass, one per round, interleaved with the
+  ## others. `maxPipelinedParsesPerPass` bounds the whole pass.
   var parsed = 0
-  while reactor.pipelinedPending.len > 0 and parsed < maxRequestsPerRecvEvent:
-    let (clientSocket, clientId) = reactor.pipelinedPending[0]
-    reactor.pipelinedPending.delete(0)
-    if clientSocket in needClosing or clientSocket notin reactor.selector:
-      continue
-    let dataEntry = reactor.selector.getData(clientSocket)
-    # The fd can have been reused by a later accept while this entry waited for
-    # its pass; the response queue compares clientId for the same reason, and a
-    # stale entry that parsed here would read another connection's bytes.
-    if dataEntry.clientId != clientId:
-      continue
-    dataEntry.pipelinedQueued = false
-    if dataEntry.upgradedToWebSocket or dataEntry.httpRejected or
-      dataEntry.requestCounter > 0 or dataEntry.bytesReceived == 0:
-      continue
-    # Only an entry that reaches the parse spends the per-pass budget.
-    inc parsed
-    let shouldClose =
-      if dataEntry.readClosed:
-        reactor.closeReadClosedOrParse(clientSocket, dataEntry)
+  for _ in 0 ..< maxRequestsPerRecvEvent:
+    var roundLen = reactor.pipelinedPending.len
+    while roundLen > 0 and parsed < maxPipelinedParsesPerPass:
+      dec roundLen
+      let (clientSocket, clientId) = reactor.pipelinedPending.popFirst()
+      if clientSocket in needClosing or clientSocket notin reactor.selector:
+        continue
+      let dataEntry = reactor.selector.getData(clientSocket)
+      # The fd can have been reused by a later accept while this entry waited
+      # for its pass; the response queue compares clientId for the same
+      # reason, and a stale entry would read another connection's bytes.
+      if dataEntry.clientId != clientId:
+        continue
+      dataEntry.pipelinedQueued = false
+      if dataEntry.upgradedToWebSocket or dataEntry.httpRejected or
+        dataEntry.requestCounter > 0 or dataEntry.bytesReceived == 0:
+        continue
+      # Only an entry that reaches the parse spends the pass budget.
+      inc parsed
+      let shouldClose =
+        if dataEntry.readClosed:
+          reactor.closeReadClosedOrParse(clientSocket, dataEntry)
+        else:
+          reactor.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
+      if shouldClose:
+        needClosing.incl(clientSocket)
       else:
-        reactor.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
-    if shouldClose:
-      needClosing.incl(clientSocket)
-    else:
-      reactor.releaseRecvBuf(dataEntry)
-      reactor.syncReadableEvents(clientSocket, dataEntry)
+        reactor.releaseRecvBuf(dataEntry)
+        reactor.syncReadableEvents(clientSocket, dataEntry)
 
 
 proc deliverResponse*(

@@ -333,7 +333,7 @@ type
     acceptRetryAt*: int64 # Monotonic ticks; nonzero while the accept backoff has the listener deregistered
     draining*: bool # Select loop only
     drainDeadlineAt*: float64 # Monotonic seconds, valid while draining
-    pipelinedPending*: seq[tuple[clientSocket: SocketHandle, clientId: uint64]]
+    pipelinedPending*: Deque[tuple[clientSocket: SocketHandle, clientId: uint64]]
     closeReasons*: array[CloseReason, int]
     preDrainCloseReasons*: array[CloseReason, int]
     preDrainCaptured*: bool
