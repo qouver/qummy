@@ -194,37 +194,37 @@ proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
 
 proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsafe.} =
   if value < 0.0 or value != value or value == Inf:
-    raise newException(QummyError, name & " must be finite and >= 0.0 (0.0 disables it)")
+    raise newException(QummyError, "ServerConfig." & name & " must be finite and >= 0.0 (0.0 disables it)")
 
 proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
   ## Strictly validates a `ServerConfig`, failing closed with `QummyError`
   ## on any negative timeout or invalid bound; `0.0` disables a timeout.
   if config.maxHeadersLen <= 0:
-    raise newException(QummyError, "maxHeadersLen must be > 0")
+    raise newException(QummyError, "ServerConfig.maxHeadersLen must be > 0")
   if config.maxBodyLen < 0:
-    raise newException(QummyError, "maxBodyLen must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxBodyLen must be >= 0")
   if config.maxMessageLen <= 0:
-    raise newException(QummyError, "maxMessageLen must be > 0")
+    raise newException(QummyError, "ServerConfig.maxMessageLen must be > 0")
   if config.ioThreads < 1 or config.ioThreads > int(high(uint16)):
-    raise newException(QummyError, "ioThreads must be between 1 and 65535")
+    raise newException(QummyError, "ServerConfig.ioThreads must be between 1 and 65535")
   if config.workerThreads < 0:
-    raise newException(QummyError, "workerThreads must be >= 0")
+    raise newException(QummyError, "ServerConfig.workerThreads must be >= 0")
   when not defined(qummyNoWorkers):
     if config.workerThreads == 0 and not config.inlineHandler:
       raise newException(
         QummyError,
-        "workerThreads must be >= 1 unless inlineHandler is true"
+        "ServerConfig.workerThreads must be >= 1 unless inlineHandler is true"
       )
   if config.maxConnections < 0:
-    raise newException(QummyError, "maxConnections must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxConnections must be >= 0")
   if config.maxQueuedTasks < 0:
-    raise newException(QummyError, "maxQueuedTasks must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxQueuedTasks must be >= 0")
   if config.maxQueuedBytes < 0:
-    raise newException(QummyError, "maxQueuedBytes must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxQueuedBytes must be >= 0")
   if config.maxQueuedEventBytes < 0:
-    raise newException(QummyError, "maxQueuedEventBytes must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxQueuedEventBytes must be >= 0")
   if config.maxAwaitingDispatch < 0:
-    raise newException(QummyError, "maxAwaitingDispatch must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxAwaitingDispatch must be >= 0")
   validateTimeout("headerTimeout", config.headerTimeout)
   validateTimeout("bodyTimeout", config.bodyTimeout)
   validateTimeout("idleTimeout", config.idleTimeout)
@@ -233,20 +233,20 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
   validateTimeout("shutdownDrainTimeout", config.shutdownDrainTimeout)
   validateTimeout("fileTransferTimeout", config.fileTransferTimeout)
   if config.maxConnectionsPerPeer < 0:
-    raise newException(QummyError, "maxConnectionsPerPeer must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxConnectionsPerPeer must be >= 0")
   if config.overloadRetryAfter < 0:
-    raise newException(QummyError, "overloadRetryAfter must be >= 0")
+    raise newException(QummyError, "ServerConfig.overloadRetryAfter must be >= 0")
   if config.compressionThreshold < 0:
-    raise newException(QummyError, "compressionThreshold must be >= 0")
+    raise newException(QummyError, "ServerConfig.compressionThreshold must be >= 0")
   for proxy in config.trustedProxies:
     if proxy.len == 0:
-      raise newException(QummyError, "trustedProxies entries must not be empty")
+      raise newException(QummyError, "ServerConfig.trustedProxies entries must not be empty")
     if proxy != "unix":
       try:
         discard parseCidr(proxy)
       except ValueError:
         raise newException(
-          QummyError, "Invalid trustedProxies CIDR: " & proxy
+          QummyError, "ServerConfig.trustedProxies entry is not a valid CIDR: " & proxy
         )
 
 proc newServer*(

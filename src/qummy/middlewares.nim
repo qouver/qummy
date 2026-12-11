@@ -91,7 +91,7 @@ proc corsMiddleware*(
   if config.allowCredentials and "*" in config.allowOrigins:
     raise newException(
       QummyError,
-      "CORS: allowCredentials cannot be combined with a \"*\" origin"
+      "CorsConfig.allowCredentials cannot be combined with a \"*\" origin"
     )
   if config.allowOrigins.len == 0:
     return proc(request: Request, next: RequestHandler) {.gcsafe.} =
