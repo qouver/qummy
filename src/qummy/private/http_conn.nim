@@ -20,6 +20,20 @@ proc consumeRecvBuf*(
     )
   dataEntry.bytesReceived = bytesRemaining
 
+proc growCapped*(
+  buf: var string,
+  used, need, cap: int
+) {.inline, raises: [], gcsafe.} =
+  ## Grows `buf` to hold `need` bytes, keeping its first `used` bytes. Doubles
+  ## for amortisation but clamps at `cap` into an exact allocation: setLen adds
+  ## its own geometric slack, which let a buffer reach 2x the cap.
+  if buf.len >= need:
+    return
+  var grown = newString(min(max(buf.len * 2, need), cap))
+  if used > 0:
+    copyMem(grown[0].addr, buf[0].addr, used)
+  buf = move grown
+
 proc popRequest*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -517,9 +531,8 @@ proc parseChunkedBody(
       return prClose
 
     let newContentLength = dataEntry.requestState.contentLength + chunkLen
-    if dataEntry.requestState.body.len < newContentLength:
-      let newLen = max(dataEntry.requestState.body.len * 2, newContentLength)
-      dataEntry.requestState.body.setLen(newLen)
+    dataEntry.requestState.body.growCapped(dataEntry.requestState.contentLength,
+      newContentLength, server.config.maxBodyLen)
 
     copyMem(
       dataEntry.requestState.body[dataEntry.requestState.contentLength].addr,

@@ -5,7 +5,7 @@ import common, internal, response_io, server_types, workers, ws_frames, std/[
   atomics, deques, locks, nativesockets, selectors, sets, tables
 ]
 
-from http_conn import consumeRecvBuf
+from http_conn import consumeRecvBuf, growCapped
 
 proc noteCloseQueued*(
   reactor: Reactor,
@@ -204,9 +204,8 @@ proc afterRecvWebSocket*(
       dataEntry.frameState.opcode = opcode
 
     let newFrameLen = dataEntry.frameState.frameLen + payloadLen
-    if dataEntry.frameState.buffer.len < newFrameLen:
-      let newBufferLen = max(dataEntry.frameState.buffer.len * 2, newFrameLen)
-      dataEntry.frameState.buffer.setLen(newBufferLen)
+    dataEntry.frameState.buffer.growCapped(dataEntry.frameState.frameLen,
+      newFrameLen, server.config.maxMessageLen)
 
     if payloadLen > 0:
       copyMem(

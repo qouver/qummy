@@ -9,7 +9,8 @@ const
   bodyLimit = 64
 
 proc handler(request: Request) =
-  request.respond(200, body = "ok")
+  # The body's capacity is the memory the server committed for it (SEC-002).
+  request.respond(200, body = $request.body.capacity)
 
 var cfg = defaultServerConfig()
 cfg.maxBodyLen = bodyLimit
@@ -38,6 +39,20 @@ proc clientProc() {.thread.} =
     )
     doAssert response.startsWith("HTTP/1.1 413"),
       "oversized chunked body must get 413, got: " & response
+
+  block chunkedBodyAtLimitStaysUnderCap:
+    # Chunks [limit-1, 1]: doubling the buffer used to commit 2x the limit.
+    let response = exchange(
+      port,
+      "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n" &
+        "Connection: close\r\n\r\n" &
+        toHex(bodyLimit - 1, 2) & "\r\n" & repeat('a', bodyLimit - 1) & "\r\n" &
+        "1\r\nb\r\n0\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"),
+      "chunked body at the limit must be accepted, got: " & response
+    doAssert parseInt(bodyOf(response)) <= bodyLimit,
+      "body buffer capacity past maxBodyLen: " & bodyOf(response)
 
   block bodyAtLimitIsAccepted:
     let response = exchange(

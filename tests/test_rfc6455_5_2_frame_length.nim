@@ -1,5 +1,6 @@
 ## RFC 6455 5.2: 7-bit, 7+16 and 7+64 bit payload lengths parse correctly; a set bit 63
-## or a length over the cap is rejected before any buffer growth.
+## or a length over the cap is rejected before any buffer growth, and a
+## fragmented message never grows its buffer past the cap.
 
 import qummy, ./raw_ws
 import std/atomics, std/nativesockets
@@ -24,8 +25,12 @@ proc websocketHandler(
   if event == MessageEvent:
     discard messageEvents.fetchAdd(1, moRelaxed)
     # Echo the decoded length, so a case asserts what the server actually
-    # decoded instead of only that the connection is still open.
-    websocket.send($message.data.len)
+    # decoded instead of only that the connection is still open. A buffer
+    # whose capacity passed the cap is reported instead (SEC-002).
+    if message.data.capacity > maxMessageLen:
+      websocket.send("capacity " & $message.data.capacity)
+    else:
+      websocket.send($message.data.len)
 
 var cfg = defaultServerConfig()
 cfg.maxMessageLen = maxMessageLen
@@ -74,6 +79,18 @@ proc requesterProc() =
       let got = socket.decodedLength()
       doAssert got == $maxMessageLen, repr(got)
       echo "  64-bit length ", maxMessageLen, ": decoded ", maxMessageLen
+    finally:
+      socket.close()
+
+  block:
+    # Fragments [cap-1, 1]: doubling the buffer used to commit 2x the cap.
+    let socket = openWebSocket(port)
+    try:
+      socket.sendAll(clientFrame(0x2, newString(maxMessageLen - 1), fin = false))
+      socket.sendAll(clientFrame(0x0, "x"))
+      let got = socket.decodedLength()
+      doAssert got == $maxMessageLen, repr(got)
+      echo "  fragments [cap-1, 1]: decoded ", maxMessageLen, " within the cap"
     finally:
       socket.close()
 
