@@ -19,7 +19,8 @@ type
     domain*: string
     maxAge*: int = -1
     httpOnly*: bool
-    secure*: bool
+    secure*: bool = true
+      ## Defaults to true since 0.14.0; set false only for plain-HTTP use.
     sameSite*: SameSite
 
 proc isCookieOctet(c: char): bool {.inline, raises: [].} =
@@ -177,13 +178,14 @@ proc newCookie*(
   value: string,
   path = "/",
   httpOnly = true,
-  secure = false,
+  secure = true,
   sameSite = ssLax,
   maxAge = -1,
   domain = ""
 ): Cookie {.raises: [], gcsafe.} =
-  ## Convenience constructor: `formatSetCookie` rejects an invalid combination
-  ## at the point the header is written, not here.
+  ## Convenience constructor; `secure` defaults to true since 0.14.0.
+  ## `formatSetCookie` rejects an invalid combination at the point the header
+  ## is written, not here.
   Cookie(
     name: name,
     value: value,
@@ -200,11 +202,11 @@ proc deleteCookie*(
   name: string,
   path = "/",
   domain = "",
-  secure = false
+  secure = true
 ) {.raises: [ValueError], gcsafe.} =
   ## Expires a cookie immediately: `Max-Age=0` plus the epoch `Expires` from
-  ## RFC 6265 5.3. Automatically enables `Secure` for `__Host-` and `__Secure-`
-  ## cookie prefixes so deleting them satisfies RFC 6265bis.
+  ## RFC 6265 5.3. `secure` defaults to true since 0.14.0; `__Host-` and
+  ## `__Secure-` cookies get `Secure` even when it is false (RFC 6265bis).
   let needsSecure =
     secure or
     (name.len >= hostPrefix.len and
