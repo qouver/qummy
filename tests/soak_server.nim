@@ -103,7 +103,13 @@ if noTimeouts > 0:
   cfg.headerTimeout = 0.0
   cfg.bodyTimeout = 0.0
   cfg.idleTimeout = 0.0
-server = newServer(handler, wsHandler, config = cfg)
+# Per-refusal 503 lines are DebugLevel, and the default logger drops them
+# (BP-003). The accept-cap probe sets QSOAK_DEBUG_LOG=1 to count them.
+proc printAllLevels(level: LogLevel, args: varargs[string]) {.gcsafe.} =
+  echo $level, ": ", args.join("")
+
+let logHandler = if getEnv("QSOAK_DEBUG_LOG") == "1": printAllLevels else: nil
+server = newServer(handler, wsHandler, config = cfg, logHandler = logHandler)
 if getEnv("QSOAK_ARM_MS") != "":
   createThread(watcher, watchForArm)
 server.serve(Port(parseInt(paramStr(1))), "127.0.0.1")

@@ -452,7 +452,9 @@ def _accept_cap_connection_bound(binary, workdir):
     served, the rest get 503. The rejection is logged too, once per interval,
     which is the only record a client that never reads sees.
     """
-    with Probe(binary, workdir, workers=4, max_conn=ACCEPT_MAX_CONN) as probe:
+    # DebugLevel logging is what counts the 503 refusals (see soak_server.nim).
+    with Probe(binary, workdir, env={"QSOAK_DEBUG_LOG": "1"}, workers=4,
+               max_conn=ACCEPT_MAX_CONN) as probe:
         socks = []
         answered_200 = answered_503 = no_answer = 0
         try:
