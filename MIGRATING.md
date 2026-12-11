@@ -321,6 +321,21 @@ remains as the atomic length mirror).
 
 ## Upgrading from 0.13.x to 0.14.0
 
+### Internal modules moved to `qummy/private/`
+
+The public API is `qummy` plus `qummy/cookies`, `fileloggers`, `health`,
+`helpers`, `metrics`, `middlewares`, `multipart`, `ratelimit`, `routers`,
+`static_files` and `trusted_proxy`, which keep their paths. Every other module
+moved under `qummy/private/` and is internal: it can change in any release.
+
+| 0.13.x import | 0.14.0 |
+| --- | --- |
+| `qummy/common` | `qummy` (re-exports the whole module) |
+| `qummy/server_types` | `qummy` (`Request`, `Server`, `ServerConfig`, `WebSocket`, `Message`, handler types) |
+| `qummy/response_io` | `qummy` (`respond`, `send`, `close`, `startStream`, `writeChunk`, `finish`, `upgradeToWebSocket`, `mergeResponseHeaders`) |
+| `qummy/ip_limits` | `qummy` (`normalizePeerKey`) |
+| any other moved module | `qummy/private/<name>` (internal, no stability promise) |
+
 ### Deprecated APIs from 0.13.0 removed
 
 - `serverConfig(...)` is removed. Start from `defaultServerConfig()` and set the
@@ -343,7 +358,7 @@ remains as the atomic length mirror).
 ### Deprecated stream procs removed
 
 The `ResponseStream` procs deprecated in 0.13.0 are gone. Use the
-`qummy/stream_registry` procs instead. The replacements take the same arguments,
+`qummy/private/stream_registry` procs instead. The replacements take the same arguments,
 except `unregisterStream`, which adds an optional `expectedGen` (default 0).
 
 | Removed | Use |
@@ -375,7 +390,7 @@ outside the library should call `close()` and `serve` instead.
 - `rejectHttp` returns nothing, and the 3-argument `afterRecvHttp(Reactor, ...)`
   overload and `rejectForCapacity` are removed.
 - `DataEntry.closeFrameSent` is removed; `closeFrameSentAt > 0` says the same.
-- `httpDayNames` and `httpMonthNames` are new exports of `qummy/http_parse`.
+- `httpDayNames` and `httpMonthNames` are new exports of `qummy/private/http_parse`.
 
 ### `lfJson` is deprecated
 

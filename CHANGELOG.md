@@ -13,13 +13,21 @@ changes have upgrade recipes in
 
 ### Breaking changes
 
+- **Internal modules moved to `qummy/private/`:** `common`, `compression`,
+  `http_conn`, `http_parse`, `internal`, `ip_limits`, `lifecycle`, `listener`,
+  `log_escape`, `reactor`, `response_io`, `server_types`, `shutdown_signals`,
+  `static_encoding`, `stream_registry`, `workers`, `ws_conn` and `ws_frames`.
+  Import `qummy` instead; it re-exports the public symbols of these modules.
+  The public modules (`cookies`, `fileloggers`, `health`, `helpers`, `metrics`,
+  `middlewares`, `multipart`, `ratelimit`, `routers`, `static_files`,
+  `trusted_proxy`) keep their paths.
 - **Deprecated 0.13.0 APIs removed:** `serverConfig()`, `request.responded`,
   `RateLimiter.destroy()`, and the `PathParams` `toBase` converter. Use
   `defaultServerConfig()` with field assignments, `request.isResponded`,
   `limiter.close()`, and the `PathParams` accessors.
 - **Deprecated `ResponseStream` procs removed:** `clearActiveStream`,
   `streamRegistered`, `isStreamAlive`, and `enqueueStreamBuffer`, with their
-  reactor hooks and types. Use the procs in `qummy/stream_registry`.
+  reactor hooks and types. Use the procs in `qummy/private/stream_registry`.
 - **`httpDateOf` removed:** use `formatHttpDate`, which takes the same Unix
   seconds.
 - **Internal helpers unexported:** `waitCloseSignaling`, `stopStartedReactors`,

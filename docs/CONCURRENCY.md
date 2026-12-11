@@ -15,7 +15,7 @@ Only one nested lock acquisition is permitted across the library:
 reactor.responseQueueLock -> reactor.sendQueueLock
 ```
 
-That single nesting lives in `dispatchStream` (`src/qummy/stream_registry.nim`).
+That single nesting lives in `dispatchStream` (`src/qummy/private/stream_registry.nim`).
 All other locks are leaf locks and must never acquire another lock while held:
 
 - `reactor.sendQueueLock`
@@ -38,7 +38,7 @@ counts.
 Only the owning reactor thread accesses its `selector`, `clientSockets`,
 `DataEntry` state, `outgoingBuffers`, `ioRequestPool`, `recvBufPool`,
 `pipelinedPending`, `liveWebSocketCount`, `closeDancesPending`, and
-`goneEventQueuesPending` (`src/qummy/reactor.nim`). Cross-thread traffic enters
+`goneEventQueuesPending` (`src/qummy/private/reactor.nim`). Cross-thread traffic enters
 a reactor only through its locked MPSC queues (`responseQueue`, `sendQueue`,
 `incomingQueue`).
 
@@ -52,7 +52,7 @@ either observes the non-empty flag before sleeping or receives the wakeup event.
   `*QueueNonEmpty = true` with `moSequentiallyConsistent`, loads `ioInSelect`
   with `moSequentiallyConsistent`, and triggers the queue's `SelectEvent` if
   `ioInSelect` is true and `*EventArmed` was false.
-- Consumer (`loopForever` in `src/qummy/reactor.nim`): stores
+- Consumer (`loopForever` in `src/qummy/private/reactor.nim`): stores
   `ioInSelect = true` with `moSequentiallyConsistent`, then re-loads every
   `*QueueNonEmpty` flag with `moSequentiallyConsistent`. If any flag is true,
   it clears `ioInSelect` and forces `selectTimeout = 0`; otherwise it enters
@@ -70,14 +70,14 @@ drains the triggered event.
 ### I4. Global task bound
 Total tasks across all lanes never exceed `maxQueuedTasks`. Producers reserve
 slots via compare-exchange on the shared `server.queuedTasks` atomic
-(`reserveQueuedTask`, `flushPendingTasks` in `src/qummy/workers.nim`) before
+(`reserveQueuedTask`, `flushPendingTasks` in `src/qummy/private/workers.nim`) before
 acquiring a lane lock; workers release one slot via `fetchSub(1)` after popping.
 
 ### I5. Steal liveness and latency bound
 A task queued into lane `L` is popped within `workerStealPollMs` (25 ms under
 load; up to `workerStealPollMaxMs` = 250 ms after `stealPollBackoffAfter` = 8
 consecutive quiet polls, at least 200 ms of server silence) whenever any worker
-is idle. This bound depends on three legs in `src/qummy/workers.nim`:
+is idle. This bound depends on three legs in `src/qummy/private/workers.nim`:
 
 1. Every enqueue increments `server.enqueueEpoch` with `moRelease` after adding
    the task under `lane.lock` (`postTask`, `flushPendingTasks`).
@@ -92,7 +92,7 @@ is idle. This bound depends on three legs in `src/qummy/workers.nim`:
 ### I6. No dispatch after shutdown
 Workers check `lane.destroyCalled` under `lane.lock` before popping and check
 `not victim.destroyCalled` when stealing (`workerProc`). Shutdown across
-`src/qummy.nim` (`close`) and `src/qummy/lifecycle.nim` (`destroy`,
+`src/qummy.nim` (`close`) and `src/qummy/private/lifecycle.nim` (`destroy`,
 `waitCloseSignaling`, `runReactors`) follows a strict sequence:
 
 1. Store `drainingFlag = true` (`moRelease`) so readiness probes fail closed.
@@ -110,7 +110,7 @@ Workers check `lane.destroyCalled` under `lane.lock` before popping and check
 
 ### I7. RequestObj pool lifetime
 In dispatched mode, a `RequestObj` follows one linear ownership path
-(`src/qummy/workers.nim`):
+(`src/qummy/private/workers.nim`):
 
 1. Owning reactor allocates via `allocShared0` or refills `ioRequestPool` from
    `server.requestPool` under `requestPoolLock`, calling `zeroMem` on reuse.
@@ -128,7 +128,7 @@ In inline mode (`executeInlineRequest`), allocation, handler execution,
 `inlineDataEntry` and `inlineNeedsClose` point into reactor state only while
 `executeHttpRequest` is active and are cleared before `releaseRequest`.
 Each materialized `Request` carries a per-reactor `requestGeneration` stamped
-by `stampRequest` (`src/qummy/stream_registry.nim`); `beginInlineRequest` and
+by `stampRequest` (`src/qummy/private/stream_registry.nim`); `beginInlineRequest` and
 `endInlineRequest` mirror it in `reactor.activeInlineRequestGen`, and
 `invalidateRequest` zeroes it before pool return so `isRequestLive` rejects
 retained copies past handler return.
@@ -136,7 +136,7 @@ retained copies past handler return.
 ### I8. Response and send identity
 Every `OutgoingBuffer` carries `(clientSocket, clientId, requestGeneration)`.
 Before writing, the reactor checks that `clientSocket` is still in `selector`,
-`clientId == dataEntry.clientId` (`loopForever` in `src/qummy/reactor.nim`),
+`clientId == dataEntry.clientId` (`loopForever` in `src/qummy/private/reactor.nim`),
 and any non-zero `requestGeneration` matches `dataEntry.activeRequestGen`
 (`deliverResponse`). Mismatched buffers from descriptor reuse or stale retained
 requests are dropped, releasing any `countedBytes` and closing any attached
@@ -145,7 +145,7 @@ file descriptor.
 ### I9. Stream liveness and byte accounting
 Active HTTP streams are keyed by `(clientSocket, clientId) -> serial` (and
 generation in `activeStreamGens`) in `reactor.activeStreamSerials` under
-`responseQueueLock` (`src/qummy/stream_registry.nim`). A `ResponseStream`
+`responseQueueLock` (`src/qummy/private/stream_registry.nim`). A `ResponseStream`
 handle is live only when its `serial` matches the stored entry. In
 `dispatchStream`, the serial check runs before accounting chunk bytes against
 `maxQueuedBytes` under `sendQueueLock` for both dispatched and inline paths, so
@@ -164,16 +164,16 @@ lock; correctness and state-transition decisions must always inspect the
 authoritative table or set under its lock.
 
 ### I12. WebSocket close-dance accounting
-`noteCloseQueued` (`src/qummy/ws_conn.nim`) increments
+`noteCloseQueued` (`src/qummy/private/ws_conn.nim`) increments
 `reactor.closeDancesPending` once per connection (`dataEntry.closeDanceCounted`)
 when a Close frame enters `outgoingBuffers` (before any bytes are written).
-Connection teardown decrements it (`src/qummy/reactor.nim`), keeping the
+Connection teardown decrements it (`src/qummy/private/reactor.nim`), keeping the
 selector timeout bounded by `webSocketCloseDeadline` even if the peer stops
 reading.
 
 ### I13. Connection slot exactness
 Every acquired `activeConnections` slot (and `peerLimiter` slot) pairs with one
-release across all five exit paths in `src/qummy/reactor.nim`:
+release across all five exit paths in `src/qummy/private/reactor.nim`:
 
 1. Per-peer limit rejection on accept (`acceptPending`)
 2. Selector registration failure (`registerAcceptedClient`)
@@ -192,7 +192,7 @@ still dispatch to worker threads.
 Every byte added to `server.queuedEventBytes` and `server.retainedEventBytes`
 under `websocketQueuesLock` is subtracted once on event pop
 (`subtractQueuedEventBytes`), retention drop, or teardown (`dropQueuedEvents`
-in `src/qummy/workers.nim`).
+in `src/qummy/private/workers.nim`).
 
 ## Verification
 

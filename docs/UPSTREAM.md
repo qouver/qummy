@@ -20,7 +20,7 @@ against, reason given), `superseded` (answered differently), `out of scope`.
 | issue #139 | IPv6 Support / Multiple Addresses | implemented in part | IPv6 and dual-stack: `serve(Port(8080), "::")`, `tests/test_ipv6.nim`. Multiple addresses per server: declined, as #149. |
 | PR #130 | Add multi routing support. | superseded | `router.mount(prefix, subRouter)` composes sub-routers (0.10.0, `tests/test_router_middleware.nim`). |
 | issue #128 | Is it possible to listen on unix domain socket? | implemented | `server.serveUnix` shipped in 0.9.0; `tests/test_unix_socket.nim`. |
-| issue #118 | Allow for custom management of "Invalid request URI" | declined | The server closes the connection on an invalid URI by design (`parseRequestLine` in `src/qummy/http_conn.nim` sets `status = prClose`). |
+| issue #118 | Allow for custom management of "Invalid request URI" | declined | The server closes the connection on an invalid URI by design (`parseRequestLine` in `src/qummy/private/http_conn.nim` sets `status = prClose`). |
 | issue #113 | Improve support for static files | implemented | `static_files.nim`: `respondFile` (sendfile, ETag/304, Range), `staticDirHandler` with descriptor-based containment and precompressed sidecars. |
 | issue #103 | [question] Simple server like `five-server-vscode` | out of scope | A development-tool server is not a library feature. |
 
