@@ -384,6 +384,16 @@ proc finalizeConnectionAndDate(
   if not hasDate and statusCode >= 200 and statusCode < 500:
     headers["Date"] = httpDate()
 
+proc respond*(request: Request, statusCode: int, headers: sink HttpHeaders =
+  emptyHttpHeaders(), body: sink string = "") {.raises: [], gcsafe.}
+
+proc refuseResponse(request: Request, problem: string) {.raises: [], gcsafe.} =
+  ## Fails closed: a response that cannot be encoded as asked (RFC 9110 5.1,
+  ## 15) is replaced by a bare 500 that closes the connection.
+  request.impl.server.log(ErrorLevel, "Refused response, answering 500: ", problem)
+  request.responseHeaders = emptyHttpHeaders()
+  request.respond(500, @[("Connection", "close")].HttpHeaders)
+
 proc respondFileFd*(
   request: Request,
   statusCode: int,
@@ -409,6 +419,11 @@ proc respondFileFd*(
 
   if request.responseHeaders.len > 0:
     mergeResponseHeaders(headers, request.responseHeaders)
+  let problem = responseProblem(statusCode, headers)
+  if problem.len > 0:
+    closeRawFd(fileFd)
+    request.refuseResponse(problem)
+    return
 
   var respClose, hasDate: bool
   for (k, v) in headers:
@@ -481,6 +496,10 @@ proc respond*(
 
   if not isInformational and request.responseHeaders.len > 0:
     mergeResponseHeaders(headers, request.responseHeaders)
+  let problem = responseProblem(statusCode, headers)
+  if problem.len > 0:
+    request.refuseResponse(problem)
+    return
 
   var encodedResponse = OutgoingBuffer()
   encodedResponse.clientSocket = request.impl.clientSocket
@@ -596,6 +615,10 @@ proc startStream*(
   # RFC 9112 compliant while scanning Connection and Date in one pass.
   if request.responseHeaders.len > 0:
     mergeResponseHeaders(headers, request.responseHeaders)
+  let problem = responseProblem(statusCode, headers)
+  if problem.len > 0:
+    request.refuseResponse(problem)
+    return initResponseStream(ResponseStreamInternalObj(closed: true))
 
   var
     cleanedHeaders: HttpHeaders

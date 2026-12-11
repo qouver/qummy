@@ -1,4 +1,5 @@
 import common, ws_frames, std/nativesockets, webby/httpheaders, std/endians
+from http_parse import tchar
 export unmaskPayload
 
 template currentExceptionAsQummyError*(): untyped =
@@ -41,6 +42,24 @@ proc hasCtl(s: string): bool =
   for c in s:
     if (c < ' ' and c != '\t') or c == '\x7F':
       return true
+
+proc responseProblem*(
+  statusCode: int,
+  headers: HttpHeaders
+): string {.raises: [], gcsafe.} =
+  ## Why this status and header set cannot go on the wire, or "" when they can:
+  ## status-code is 3DIGIT (RFC 9110 15), a field name is a token (RFC 9110
+  ## 5.1), and a field value carries no CTL (RFC 9112 5.5).
+  if statusCode < 100 or statusCode > 999:
+    return "status code " & $statusCode & " is not 3 digits"
+  for (k, v) in headers:
+    if k.len == 0:
+      return "empty header name"
+    for c in k:
+      if c notin tchar:
+        return "header name is not a token"
+    if hasCtl(v):
+      return "control character in header " & k
 
 proc encodeResponse*(
   statusCode: int,
