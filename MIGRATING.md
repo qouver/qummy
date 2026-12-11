@@ -393,6 +393,29 @@ outside the library should call `close()` and `serve` instead.
 - `DataEntry.closeFrameSent` is removed; `closeFrameSentAt > 0` says the same.
 - `httpDayNames` and `httpMonthNames` are new exports of `qummy/private/http_parse`.
 
+### Counter accessors removed: use `metrics()`
+
+The single-counter procs on `Server` are removed. `server.metrics()` returns a
+`ServerMetrics` snapshot with every counter; read the field you need.
+
+| Removed | 0.14.0 |
+| --- | --- |
+| `activeConnections()` | `server.metrics().activeConnections` |
+| `activeWebSocketCount()` | `server.metrics().activeWebSockets` |
+| `queuedTaskCount()` | `server.metrics().queuedTasks` |
+| `busyWorkerCount()` | `server.metrics().busyWorkers` |
+| `requestsTotal()` | `server.metrics().requestsTotal` |
+| `bytesRead()` | `server.metrics().bytesReadTotal` |
+| `bytesWritten()` | `server.metrics().bytesWrittenTotal` |
+| `connectionsRejected()` | `server.metrics().connectionsRejectedTotal` |
+| `perPeerConnectionsRejected()` | `server.metrics().perPeerConnectionsRejectedTotal` |
+| `tasksRejected()` | `server.metrics().tasksRejectedTotal` |
+| `acceptFailureCount()` | `server.metrics().acceptFailuresTotal` |
+| `slowConsumersClosed()` | `server.metrics().slowConsumersClosedTotal` |
+| `websocketsDropped()` | `server.metrics().websocketsDroppedTotal` |
+| `retainedEventBytes()` | `server.metrics().retainedEventBytes` |
+| `eventBytesDropped()` | `server.metrics().eventBytesDroppedTotal` |
+
 ### `lfJson` is deprecated
 
 `lfJson` still works in 0.14.0 and is marked `{.deprecated.}`. For plain log

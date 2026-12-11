@@ -35,6 +35,9 @@ changes have upgrade recipes in
   `sendCloseFrame`, `updateHandle2`, `noteClose`, and `unquoteEtag`.
 - **Signature changes:** `headerContainsToken` takes `HttpHeaders` by value, and
   `rejectHttp` returns nothing.
+- **Counter accessors removed:** the 15 single-counter procs on `Server`
+  (`activeConnections`, `requestsTotal`, `tasksRejected` and the rest). Read
+  the matching field of `server.metrics()`; MIGRATING.md maps each one.
 - **Internal removals that show in the API gate:** the 3-argument
   `afterRecvHttp(Reactor, ...)` overload, `rejectForCapacity`, and
   `DataEntry.closeFrameSent`.
