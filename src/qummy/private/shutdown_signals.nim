@@ -23,7 +23,8 @@ when defined(posix) and not defined(nimdoc):
       ## Handle for the SIGTERM/SIGHUP watcher `serve` runs while serving.
     ShutdownSignalWatchObj = object
       server: Server
-      closeProc: proc (server: Server) {.raises: [], gcsafe.}
+      closeProc: proc (server: Server) {.nimcall, raises: [], gcsafe.}
+        ## nimcall: no closure env, so `deallocShared` needs no `=destroy`.
       done: Atomic[bool]
       oldTerm, oldHup: Sigaction
       thread: Thread[ShutdownSignalWatch]
@@ -43,7 +44,7 @@ when defined(posix) and not defined(nimdoc):
 
   proc installShutdownSignalWatch*(
     server: Server,
-    closeProc: proc (server: Server) {.raises: [], gcsafe.}
+    closeProc: proc (server: Server) {.nimcall, raises: [], gcsafe.}
   ): ShutdownSignalWatch {.raises: [], gcsafe.} =
     ## Installs the SIGTERM/SIGHUP handlers and starts the watcher thread
     ## that turns a signal into `closeProc(server)`. `serve` passes the public
@@ -108,7 +109,7 @@ else:
 
   proc installShutdownSignalWatch*(
     server: Server,
-    closeProc: proc (server: Server) {.raises: [], gcsafe.}
+    closeProc: proc (server: Server) {.nimcall, raises: [], gcsafe.}
   ): ShutdownSignalWatch {.raises: [], gcsafe.} =
     ## Stub: no signal watch exists on this target. Returns nil.
     nil

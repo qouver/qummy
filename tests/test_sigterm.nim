@@ -1,7 +1,20 @@
 ## `serve` installs SIGTERM/SIGHUP handlers so a signal runs the full `close()` drain: an in-flight
 ## response completes, `serve` returns cleanly, and shutdown stays within `shutdownDrainTimeout` plus margin.
 
-import qummy
+import qummy, qummy/private/shutdown_signals
+
+proc captureRejected(): bool =
+  ## The watch lives in shared memory freed without `=destroy`, so it must
+  ## refuse a capturing closure (its env would leak or cross threads).
+  var closes = 0
+  proc counting(server: Server) {.raises: [], gcsafe.} = inc closes
+  var idle: ShutdownSignalWatch = nil
+  stopShutdownSignalWatch(idle) # a nil watch is a no-op
+  # A top-level proc such as `close` must stay accepted.
+  compiles(installShutdownSignalWatch(Server(nil), close)) and
+    not compiles(installShutdownSignalWatch(Server(nil), counting))
+
+doAssert captureRejected(), "shutdown watch accepted a capturing closure"
 
 when defined(posix):
   import ./raw_tcp
