@@ -28,6 +28,11 @@ type
     contentSecurityPolicy*: string
     strictTransportSecurity*: string
 
+  RequestIdConfig* = object
+    ## Options for `requestIdMiddleware`; the defaults match its parameters.
+    headerName*: string = "X-Request-Id"
+    localKey*: string = "requestId"
+
   AccessLogFormat* = enum
     alfText
     alfJson
@@ -194,6 +199,12 @@ proc requestIdMiddleware*(
     if not request.responseHeaders.contains(headerName):
       request.responseHeaders[headerName] = id
     next(request)
+
+proc requestIdMiddleware*(
+  config: RequestIdConfig
+): Middleware {.raises: [], gcsafe.} =
+  ## `requestIdMiddleware` with its options taken from `config`.
+  requestIdMiddleware(config.headerName, config.localKey)
 
 proc recoveryMiddleware*(
   onError: RequestErrorHandler = nil
