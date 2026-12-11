@@ -854,6 +854,14 @@ proc handleClientRead(
     needClosing.incl(clientSocket)
     return true
 
+proc resetNeedClosing(needClosing: var HashSet[SocketHandle]) {.inline.} =
+  ## `clear` walks every slot and never shrinks, so a pass that grew the set
+  ## (a close burst) drops its table instead of paying for it every pass.
+  if needClosing.len > 64:
+    needClosing = initHashSet[SocketHandle]()
+  elif needClosing.len > 0:
+    needClosing.clear()
+
 proc closeMarkedConnections(
   reactor: Reactor, passNow: int64, needClosing: HashSet[SocketHandle]
 ) {.inline, raises: [IOSelectorsException], gcsafe.} =
@@ -912,7 +920,7 @@ proc loopForever*(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
     receivedFrom.setLen(0)
     sentTo.setLen(0)
     pendingTasks.setLen(0)
-    needClosing.clear()
+    needClosing.resetNeedClosing()
     encodedResponses.setLen(0)
     encodedFrames.setLen(0)
     incomingConns.setLen(0)
