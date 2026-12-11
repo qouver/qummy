@@ -644,7 +644,7 @@ proc decodeMultipartToDir*(
     else:
       curEntry.data.appendSlice(data, 0, data.len)
 
-  proc onEnd() {.raises: [IOError].} =
+  proc onEnd() {.raises: [].} =
     if fileOpen:
       flushFile(curFile)
       close(curFile)

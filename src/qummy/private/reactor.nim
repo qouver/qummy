@@ -895,7 +895,7 @@ proc closeMarkedConnections(
       var close = WebSocketUpdate(event: CloseEvent)
       key.postWebSocketUpdate(close)
 
-proc loopForever*(reactor: Reactor) {.raises: [OSError, IOSelectorsException], gcsafe.} =
+proc loopForever*(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
   let server = reactor.server
   var
     readyKeys: array[maxEventsPerSelectLoop, ReadyKey]
