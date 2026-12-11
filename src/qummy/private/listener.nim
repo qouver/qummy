@@ -29,6 +29,17 @@ proc setNoDelay*(
       "Error setting TCP_NODELAY: ", e.msg
     )
 
+proc setKeepAlive*(
+  server: Server,
+  socket: SocketHandle
+) {.inline, raises: [].} =
+  ## Lets the kernel find a peer that vanished without FIN or RST, so a
+  ## half-open connection does not hold its slot for the process lifetime.
+  try:
+    socket.setSockOptInt(SOL_SOCKET, SO_KEEPALIVE.int, 1)
+  except Exception as e:
+    server.log(ErrorLevel, "Error setting SO_KEEPALIVE: ", e.msg)
+
 proc setNoSigPipe*(
   server: Server,
   socket: SocketHandle

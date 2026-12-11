@@ -644,8 +644,10 @@ proc acceptPending(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
       )
       continue
 
-    if server.config.tcpNoDelay and not server.impl.unixListener:
-      server.setNoDelay(clientSocket)
+    if not server.impl.unixListener:
+      server.setKeepAlive(clientSocket)
+      if server.config.tcpNoDelay:
+        server.setNoDelay(clientSocket)
 
     let useLocalAccept =
       when defined(linux) and not defined(nimdoc):

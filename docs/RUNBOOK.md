@@ -34,6 +34,12 @@ exhaustion at runtime shows up as rising `qummy_accept_failures_total`
 plus rate-limited error lines. After an accept failure the reactor
 backs off 100 ms rather than spinning on the readable listener.
 
+Accepted TCP sockets set SO_KEEPALIVE, but the kernel's default probe
+interval (often two hours) still lets a half-open WebSocket hold its fd and
+`maxConnections` slot that long; `websocketIdleTimeout` (default 0, off)
+closes a WebSocket that has been silent for that many seconds, so set it
+when clients can vanish (mobile, NAT) and the app pings or sends often enough.
+
 ### Memory
 
 Worst case is approximately:
