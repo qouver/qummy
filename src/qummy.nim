@@ -40,7 +40,7 @@ proc isDraining*(server: Server): bool {.raises: [], gcsafe.} =
   ## stored before the drain wait starts, so a readiness probe flips to 503
   ## while in-flight requests are still being answered. A nil server
   ## reports true (fail closed). Lock-free: one atomic load.
-  server == nil or server.impl.drainingFlag.load(moAcquire)
+  server.serverDraining()
 
 proc close*(server: Server) {.raises: [], gcsafe.} =
   ## Cleanly stops and deallocates the server.

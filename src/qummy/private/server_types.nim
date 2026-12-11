@@ -587,6 +587,11 @@ type
 proc impl*(server: Server): ptr ServerInternalObj {.inline, raises: [], gcsafe.} =
   addr server.priv
 
+proc serverDraining*(server: Server): bool {.inline, raises: [], gcsafe.} =
+  ## Shared drain check behind `isDraining` and the readiness probe: nil
+  ## fails closed; one acquire load of the flag `close()` stores.
+  server == nil or server.impl.drainingFlag.load(moAcquire)
+
 proc impl*(request: Request): ptr RequestInternalObj {.inline, raises: [], gcsafe.} =
   addr request.priv
 
