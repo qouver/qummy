@@ -4,6 +4,7 @@ import common, compression, http_parse, internal, server_types, stream_registry,
   crunchy, std/[atomics, base64, deques, locks, monotimes, nativesockets, os,
   sets, tables], webby/httpheaders
 
+from std/sequtils import keepItIf
 from std/strutils import cmpIgnoreCase, split, strip
 
 when defined(windows):
@@ -491,7 +492,7 @@ proc respond*(
   # Single pass over caller-supplied response headers instead of repeated scans.
   var
     respClose, hasDate, hasContentEncoding, hasContentLength, isWsUpgrade: bool
-    skipCompressionByType, hasStrongEtag: bool
+    skipCompressionByType, hasStrongEtag, hasTransferEncoding: bool
   for (k, v) in headers:
     if cmpIgnoreCase(k, "Connection") == 0:
       if not respClose and valueContainsToken(v, "close"):
@@ -502,6 +503,8 @@ proc respond*(
       hasContentEncoding = true
     elif cmpIgnoreCase(k, "Content-Length") == 0:
       hasContentLength = true
+    elif cmpIgnoreCase(k, "Transfer-Encoding") == 0:
+      hasTransferEncoding = true
     elif cmpIgnoreCase(k, "Content-Type") == 0:
       if not skipCompressionByType and isAlreadyCompressedContentType(v):
         skipCompressionByType = true
@@ -513,6 +516,9 @@ proc respond*(
     elif cmpIgnoreCase(k, "Upgrade") == 0:
       if not isWsUpgrade and valueContainsToken(v, "websocket"):
         isWsUpgrade = true
+  if hasTransferEncoding:
+    # RFC 9112 6.1: the body is sent whole, so it is framed by Content-Length only.
+    headers.toBase.keepItIf(cmpIgnoreCase(it[0], "Transfer-Encoding") != 0)
 
   if not isInformational:
     encodedResponse.closeConnection =
