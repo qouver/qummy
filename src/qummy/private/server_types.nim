@@ -554,6 +554,7 @@ type
     reqClose*: bool
     reqKeepAlive*: bool
     trailerBytes*: int
+    headerScanFrom*: int ## Where the next `\r\n\r\n` search starts
     contentLength*: int
     httpVersion*: HttpVersion
     httpMethod*: string

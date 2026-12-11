@@ -240,11 +240,13 @@ proc parseHeaders(
   status: var ParseResult
 ): bool {.inline, raises: [], gcsafe.} =
   let server = reactor.server
+  let last = min(dataEntry.bytesReceived, server.config.maxHeadersLen) - 1 # Inclusive
   let headersEnd = findHeaderEnd(
-    dataEntry.recvBuf,
-    min(dataEntry.bytesReceived, server.config.maxHeadersLen) - 1 # Inclusive
+    dataEntry.recvBuf, dataEntry.requestState.headerScanFrom, last
   )
   if headersEnd < 0:
+    # Every start up to last - 3 is ruled out; resume past them next recv.
+    dataEntry.requestState.headerScanFrom = max(0, last - 2)
     if dataEntry.bytesReceived > server.config.maxHeadersLen:
       server.log(DebugLevel, "Dropped connection, headers too long")
       status = prClose

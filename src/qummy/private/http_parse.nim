@@ -22,12 +22,12 @@ const
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
   ]
 
-proc findHeaderEnd*(s: string, last: int): int {.inline, raises: [], gcsafe.} =
-  ## Equivalent to `s.find("\r\n\r\n", 0, last)` without strutils's 256-byte
+proc findHeaderEnd*(s: string, start, last: int): int {.inline, raises: [], gcsafe.} =
+  ## Equivalent to `s.find("\r\n\r\n", start, last)` without strutils's 256-byte
   ## Boyer-Moore table setup per call.
   if last < 3:
     return -1
-  var pos = 0
+  var pos = start
   let limit = last - 3
   while pos <= limit:
     let cr = s.find('\r', pos, limit)
