@@ -433,6 +433,12 @@ without TLS) must restore the old behaviour explicitly:
 request.setCookie(newCookie("session", id, secure = false))
 ```
 
+### `request.rawPath` and path decoding
+
+`request.path` is unchanged: it decodes `%2F` to `/` and keeps `..` segments,
+so a handler that builds a file path from it must use a safe join; the new
+`request.rawPath` returns the path as sent, undecoded.
+
 ### Config objects for multipart and request IDs
 
 `decodeMultipartToDir` and `requestIdMiddleware` gain overloads that take

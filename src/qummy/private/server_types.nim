@@ -110,7 +110,9 @@ type
     httpVersion*: HttpVersion ## HTTP version from the request line.
     httpMethod*: string ## HTTP method from the request line.
     uri*: string ## Raw URI from the HTTP request line.
-    path*: string ## Decoded request URI path.
+    path*: string
+      ## Decoded request URI path: `%2F` becomes `/` and `..` segments are
+      ## kept, so build file paths with a safe join (see `rawPath`).
     queryParams*: QueryParams ## Decoded request query parameter key-value pairs.
     pathParams*: PathParams ## Router named path parameter key-value pairs.
     headers*: HttpHeaders ## HTTP headers key-value pairs.

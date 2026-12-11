@@ -5,10 +5,10 @@ when not defined(nimdoc):
 when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
-import qummy/private/[common, internal, ip_limits, lifecycle, listener, reactor,
-    response_io, server_types, shutdown_signals, workers], qummy/health,
-    qummy/metrics, qummy/trusted_proxy, std/[atomics, cpuinfo, locks,
-    monotimes, nativesockets, os, selectors, times],
+import qummy/private/[common, http_parse, internal, ip_limits, lifecycle,
+    listener, reactor, response_io, server_types, shutdown_signals, workers],
+    qummy/health, qummy/metrics, qummy/trusted_proxy, std/[atomics, cpuinfo,
+    locks, monotimes, nativesockets, os, selectors, times],
     webby/[httpheaders, queryparams]
 
 when defined(posix) and not defined(nimdoc):
@@ -34,6 +34,20 @@ export response_io.send, response_io.close, response_io.respond,
 export metrics.prometheusMetrics, metrics.formatPrometheus,
   metrics.metricsHandler
 export health.ReadinessCheck, health.healthHandler, health.readinessHandler
+
+proc rawPath*(request: Request): string {.raises: [], gcsafe.} =
+  ## The request path exactly as the client sent it: not percent-decoded and
+  ## with no dot-segment removal, so `/a%2F..%2Fb` stays `/a%2F..%2Fb`.
+  ## `request.path` decodes `%2F` to `/` and keeps `..` segments; a handler
+  ## that builds a file path from either must use a safe join.
+  let uri = request.uri
+  var authorityStart, start: int
+  if not targetAuthority(uri, authorityStart, start):
+    start = 0
+  var stop = start
+  while stop < uri.len and uri[stop] notin {'?', '#'}:
+    inc stop
+  uri[start ..< stop]
 
 proc isDraining*(server: Server): bool {.raises: [], gcsafe.} =
   ## True once `close()` has begun shutting the server down: the flag is
