@@ -636,7 +636,6 @@ proc releaseRequest*(
 
 proc executeInlineRequest*(
   reactor: Reactor,
-  clientSocket: SocketHandle,
   dataEntry: DataEntry,
   request: Request
 ): bool {.inline, raises: [], gcsafe.} =

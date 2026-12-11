@@ -644,7 +644,7 @@ proc afterRecvHttp*(
     true
   of prDispatched:
     if reactor.server.config.inlineHandler:
-      return reactor.executeInlineRequest(clientSocket, dataEntry, parsedRequest)
+      return reactor.executeInlineRequest(dataEntry, parsedRequest)
     pendingTasks.add(PendingRequest(
       clientSocket: clientSocket,
       dataEntry: dataEntry,

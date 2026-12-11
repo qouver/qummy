@@ -112,7 +112,7 @@ proc closeReadClosedOrParse*(
     of prDispatched:
       if server.config.inlineHandler:
         inc parsed
-        if reactor.executeInlineRequest(clientSocket, dataEntry, parsedRequest):
+        if reactor.executeInlineRequest(dataEntry, parsedRequest):
           return true
         continue
       reactor.dispatch(clientSocket, dataEntry, parsedRequest)
