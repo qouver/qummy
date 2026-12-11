@@ -49,6 +49,10 @@ const
     ## after idle, while its idle wake cost drops by an order of magnitude.
   stealPollBackoffAfter = 8
     ## Consecutive unchanged-epoch polls before the backoff engages.
+  websocketEventsPerClaim = 64
+    ## Events one worker hands to the WebSocket handler before it lets the
+    ## connection go and re-queues it behind other work. Without the cap a
+    ## peer that keeps its queue non-empty holds the worker indefinitely.
 
 proc waitTimed(
   cond: var Cond,
@@ -229,6 +233,8 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
     headers["Connection"] = "close"
     request.respond(500, headers)
 
+proc postTask*(server: Server, task: WorkerTask): bool {.raises: [], gcsafe.}
+
 proc workerProc*(server: Server) {.raises: [].} =
   # The worker threads run their lane's task queue here, stealing from the
   # other lanes when their own is empty so blocking capacity stays global.
@@ -258,11 +264,18 @@ proc workerProc*(server: Server) {.raises: [].} =
           return
         server.impl.websocketClaimed[task.websocket] = true
 
+      var handled = 0
       while true:
-        var update: Option[WebSocketUpdate]
+        var
+          update: Option[WebSocketUpdate]
+          yielded = false
         withLock server.impl.websocketQueuesLock:
           try:
-            if server.impl.websocketQueues[task.websocket].len > 0:
+            if handled >= websocketEventsPerClaim and
+                server.impl.websocketQueues[task.websocket].len > 0:
+              server.impl.websocketClaimed[task.websocket] = false
+              yielded = true
+            elif server.impl.websocketQueues[task.websocket].len > 0:
               update = some(server.impl.websocketQueues[task.websocket].popFirst())
               server.subtractQueuedEventBytes(
                 task.websocket,
@@ -278,8 +291,25 @@ proc workerProc*(server: Server) {.raises: [].} =
             # so there is no queue left to deliver from and nothing to claim.
             discard
 
+        if yielded:
+          # Back in line behind other work; the claim flag keeps per-socket
+          # order. With the task queue full, reclaim it and keep going rather
+          # than strand the queued events.
+          if server.postTask(WorkerTask(websocket: task.websocket)):
+            break
+          var reclaimed = false
+          withLock server.impl.websocketQueuesLock:
+            if not server.impl.websocketClaimed.getOrDefault(task.websocket, true):
+              server.impl.websocketClaimed[task.websocket] = true
+              reclaimed = true
+          if not reclaimed:
+            break # Claimed by another worker, or closed.
+          handled = 0
+          continue
+
         if not update.isSome:
           break
+        inc handled
 
         try:
           server.impl.websocketHandler(
