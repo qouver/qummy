@@ -223,7 +223,7 @@ proc dispatchStream*(
         stream.impl.inlineNeedsClose[] = true
       return false
     return result
-  except Exception:
+  except CatchableError:
     stream.impl.inlineDataEntry.markClose(crSelectorError)
     if stream.impl.inlineNeedsClose != nil:
       stream.impl.inlineNeedsClose[] = true

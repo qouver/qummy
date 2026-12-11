@@ -5,7 +5,7 @@ import qummy, std/os
 
 when defined(posix):
   import ./raw_tcp
-  import std/[nativesockets, os, posix]
+  import std/[atomics, nativesockets, os, posix, strutils]
 
   let socketPath = "/tmp/qummy_test_accept_backoff_" & $getCurrentProcessId() & ".sock"
 
@@ -103,6 +103,56 @@ when defined(posix):
     server.close()
     joinThread(serverThread)
 
+  var unregisterFailed: Atomic[bool]
+
+  proc watchLogger(level: LogLevel, args: varargs[string]) {.gcsafe.} =
+    for arg in args:
+      if "Error unregistering server socket" in arg:
+        unregisterFailed.store(true)
+
+  proc closeDuringBackoff() =
+    ## Closing while the backoff has the listener deregistered must not
+    ## unregister it a second time (a selector assertion).
+    let path = socketPath & ".drain"
+    var cfg = defaultServerConfig()
+    cfg.ioThreads = 1
+    cfg.workerThreads = 1
+    let server = newServer(handler, nil, watchLogger, cfg)
+    var serverThread: Thread[tuple[server: Server, path: string]]
+    proc serveThread(arg: tuple[server: Server, path: string]) {.thread.} =
+      arg.server.serveUnix(arg.path)
+    createThread(serverThread, serveThread, (server, path))
+    server.waitUntilReady()
+    var listenerAddr = makeUnixAddr(path)
+    var clients: array[4, SocketHandle]
+    for client in clients.mitems:
+      client = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
+      doAssert client != osInvalidSocket
+    var lim: RLimit
+    doAssert getrlimit(RLIMIT_NOFILE, lim) == 0
+    let originalSoft = lim.rlim_cur
+    lim.rlim_cur = openFdCount()
+    doAssert setrlimit(RLIMIT_NOFILE, lim) == 0
+    for client in clients:
+      doAssert posix.connect(
+        client, cast[ptr SockAddr](addr listenerAddr),
+        sizeof(Sockaddr_un).SockLen
+      ) == 0, osErrorMsg(osLastError())
+    var waitedMs = 0
+    while server.metrics().acceptFailuresTotal == 0 and waitedMs < 5000:
+      sleep(25)
+      inc waitedMs, 25
+    doAssert server.metrics().acceptFailuresTotal > 0, "accept never hit EMFILE"
+    server.close()
+    joinThread(serverThread)
+    lim.rlim_cur = originalSoft
+    doAssert setrlimit(RLIMIT_NOFILE, lim) == 0
+    for client in clients:
+      client.close()
+    doAssert not unregisterFailed.load(),
+      "close during the accept backoff unregistered the listener twice"
+
   main()
+  closeDuringBackoff()
 else:
   echo "EMFILE accept backoff is exercised on POSIX targets only; skipping"

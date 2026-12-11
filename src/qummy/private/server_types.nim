@@ -672,7 +672,7 @@ proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].}
           "Qummy: the log handler raised " & $e.name & ": " & e.msg &
           "; further failures of this handler are not reported"
         )
-      except Exception:
+      except CatchableError:
         discard
 
 proc closeReasonName*(reason: CloseReason): string {.raises: [].} =
@@ -822,9 +822,9 @@ proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
 proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
   try:
     event.trigger()
-  except Exception:
-    # A Defect is caught too: this runs inside the select loop, where an
-    # escaping exception ends `serve()` instead of losing one wake-up.
+  except CatchableError:
+    # This runs inside the select loop, where an escaping exception ends
+    # `serve()` instead of losing one wake-up. Defects still propagate.
     let err = osLastError()
     server.log(
       ErrorLevel,

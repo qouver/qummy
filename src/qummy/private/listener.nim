@@ -21,9 +21,9 @@ proc setNoDelay*(
 ) {.inline, raises: [].} =
   try:
     socket.setSockOptInt(Protocol.IPPROTO_TCP.int, TCP_NODELAY.int, 1)
-  except Exception as e:
-    # A Defect is caught too: losing TCP_NODELAY costs latency, an exception
-    # out of here would cost the connection.
+  except CatchableError as e:
+    # Losing TCP_NODELAY costs latency, an exception out of here would cost
+    # the connection.
     server.log(
       ErrorLevel,
       "Error setting TCP_NODELAY: ", e.msg
@@ -37,7 +37,7 @@ proc setKeepAlive*(
   ## half-open connection does not hold its slot for the process lifetime.
   try:
     socket.setSockOptInt(SOL_SOCKET, SO_KEEPALIVE.int, 1)
-  except Exception as e:
+  except CatchableError as e:
     server.log(ErrorLevel, "Error setting SO_KEEPALIVE: ", e.msg)
 
 proc setNoSigPipe*(
@@ -47,7 +47,7 @@ proc setNoSigPipe*(
   when defined(macosx) and not defined(nimdoc):
     try:
       socket.setSockOptInt(SOL_SOCKET, SO_NOSIGPIPE, 1)
-    except Exception as e:
+    except CatchableError as e:
       let level =
         if osLastError().cint == EINVAL: DebugLevel
         else: ErrorLevel
@@ -260,7 +260,7 @@ when defined(windows) and not defined(nimdoc):
     let sockAddrStr =
       try:
         getAddrString(cast[ptr SockAddr](sockAddr.addr))
-      except Exception:
+      except CatchableError:
         ""
     (socket, sockAddrStr)
 
@@ -294,7 +294,7 @@ proc acceptClient*(
       else:
         try:
           getAddrString(cast[ptr SockAddr](sockAddr.addr))
-        except Exception:
+        except CatchableError:
           ""
     (socket, sockAddrStr)
   elif defined(windows) and not defined(nimdoc):
@@ -302,5 +302,5 @@ proc acceptClient*(
   else:
     try:
       listenerSocket.accept()
-    except Exception:
+    except CatchableError:
       (osInvalidSocket, "")

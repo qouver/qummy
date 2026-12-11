@@ -360,7 +360,7 @@ proc dispatchEncoded*(
       ):
         if request.impl.inlineNeedsClose != nil:
           request.impl.inlineNeedsClose[] = true
-    except Exception:
+    except CatchableError:
       request.impl.inlineDataEntry.markClose(crSelectorError)
       if request.impl.inlineNeedsClose != nil:
         request.impl.inlineNeedsClose[] = true

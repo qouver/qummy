@@ -39,7 +39,7 @@ type
 proc reportStderr(msg: string) {.raises: [], gcsafe.} =
   try:
     stderr.writeLine(msg)
-  except Exception:
+  except CatchableError:
     discard # stderr is unavailable
 
 proc reportWriteError(
@@ -111,7 +111,7 @@ proc log*(
       try:
         write(logger.file, line)
         flushFile(logger.file)
-      except Exception as e:
+      except CatchableError as e:
         writeErr = e
     if writeErr != nil:
       logger.reportWriteError(writeErr)
@@ -225,7 +225,7 @@ proc writerProc(logger: FileLogger) {.raises: [].} =
             for line in logLines:
               write(logger.file, line)
             flushFile(logger.file)
-      except Exception as e:
+      except CatchableError as e:
         logger.reportWriteError(e)
       logLines.setLen(0)
 

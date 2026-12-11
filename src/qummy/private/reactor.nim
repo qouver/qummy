@@ -57,7 +57,7 @@ proc printCloseReasons(server: Server) {.raises: [].} =
         "Qummy:   recv-error errno ", $errno, " (",
         osErrorMsg(OSErrorCode(errno)), ") ", $count
       )
-  except Exception:
+  except CatchableError:
     discard # stderr is gone; there is nowhere left to report to
 
 
@@ -484,8 +484,10 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
   reactor.preDrainCaptured = true
   if reactor.socket != osInvalidSocket and not reactor.listenerClosed:
     try:
-      reactor.selector.unregister(reactor.socket)
-    except Exception:
+      # The accept backoff may have deregistered it already.
+      if reactor.socket in reactor.selector:
+        reactor.selector.unregister(reactor.socket)
+    except CatchableError:
       server.log(DebugLevel, "Error unregistering server socket")
     reactor.socket.close()
     reactor.listenerClosed = true
@@ -508,7 +510,7 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
         dataEntry,
         if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
       )
-    except Exception:
+    except CatchableError:
       server.log(DebugLevel, "Error updating draining client socket")
 
 proc registerAcceptedClient*(
@@ -559,8 +561,9 @@ proc deferAccept(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
   ## EMFILE-class accept failure: deregister the listener for
   ## `acceptFailureBackoffMs`; loopForever re-registers and probes on expiry.
   try:
-    reactor.selector.unregister(reactor.socket)
-  except Exception:
+    if reactor.socket in reactor.selector: # a failed re-register left it out
+      reactor.selector.unregister(reactor.socket)
+  except CatchableError:
     discard
   reactor.acceptRetryAt = passNow + acceptFailureBackoffMs.int64 * 1_000_000
 
@@ -832,7 +835,7 @@ proc handleClientRead(
           clientSocket, dataEntry,
           if dataEntry.outgoingBuffers.len > 0: {Write} else: {}
         )
-      except Exception:
+      except CatchableError:
         dataEntry.markClose(crSelectorError)
         needClosing.incl(clientSocket)
       return true
@@ -865,7 +868,7 @@ proc closeMarkedConnections(
     reactor.noteClose(dataEntry)
     try:
       reactor.selector.unregister(clientSocket)
-    except Exception:
+    except CatchableError:
       server.log(DebugLevel, "Error unregistering client socket")
     finally:
       clientSocket.close()
@@ -1060,7 +1063,7 @@ proc loopForever*(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
         for clientSocket in reactor.clientSockets:
           try:
             reactor.selector.getData(clientSocket).markClose(crDrainDeadline)
-          except Exception:
+          except CatchableError:
             discard
         return
 
@@ -1133,7 +1136,7 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
           counted = true
           for outgoingBuffer in dataEntry.outgoingBuffers.mitems:
             closeOutgoingFile(addr outgoingBuffer)
-        except Exception:
+        except CatchableError:
           discard
         if not counted:
           inc r.closeReasons[crShutdown]
@@ -1144,7 +1147,7 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
     if r.selector != nil:
       try:
         r.selector.close()
-      except Exception:
+      except CatchableError:
         discard
     if r.socket != osInvalidSocket and not r.listenerClosed:
       r.socket.close()
@@ -1166,7 +1169,7 @@ proc closeEvent(ev: SelectEvent) {.inline, raises: [], gcsafe.} =
   if hasSelectEvent(ev):
     try:
       ev.close()
-    except Exception:
+    except CatchableError:
       discard
 
 proc destroyReactor*(r: Reactor) {.raises: [], gcsafe.} =

@@ -128,7 +128,7 @@ proc serve*(
       )
 
     server.startSecondaryReactors()
-  except Exception:
+  except CatchableError:
     server.abortStartup()
     raise currentExceptionAsQummyError()
 
@@ -175,7 +175,7 @@ proc serveUnix*(
           discard unlink(socketPath.cstring)
         raise newException(QummyError, "Unable to register the Unix listener")
       server.startSecondaryReactors()
-    except Exception:
+    except CatchableError:
       server.abortStartup()
       raise currentExceptionAsQummyError()
 
@@ -323,7 +323,7 @@ proc newServer*(
     for i in 0 ..< workerThreads:
       createThread(result.impl.workerThreads[i], workerProc, result)
       inc result.impl.threadsStarted
-  except Exception:
+  except CatchableError:
     # Whatever was initialised is torn down before the failure is
     # reported: a half-built server is never handed back.
     result.destroy(true)
