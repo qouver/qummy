@@ -3,8 +3,8 @@
 #
 # A/B comparisons on this machine swing +/-15% with background load, so cell
 # medians from separate sittings do not resolve differences under ~15%. This
-# script interleaves the two sides — every pair runs both sides back to back,
-# order alternating per pair — and reports the per-pair delta distribution
+# script interleaves the two sides (every pair runs both sides back to back,
+# order alternating per pair) and reports the per-pair delta distribution
 # (median, min, max), which cancels slow drift that a cell median cannot.
 #
 #   ./bench/paired_ab.sh --label-a base --label-b danger \
