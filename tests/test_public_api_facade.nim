@@ -104,26 +104,9 @@ block: # Public types, constructors, config validation, and server metrics
 
   doAssert server.config.workerThreads == 1
   doAssert server.config.ioThreads == 1
-  # Every metric getter declares {.raises: [], gcsafe.}.
-  type MetricGetter = proc(s: Server): int {.raises: [], gcsafe.}
-  for getter in [
-    MetricGetter(connectionsRejected),
-    MetricGetter(activeWebSocketCount),
-    MetricGetter(perPeerConnectionsRejected),
-    MetricGetter(tasksRejected),
-    MetricGetter(acceptFailureCount),
-    MetricGetter(slowConsumersClosed),
-    MetricGetter(websocketsDropped),
-    MetricGetter(retainedEventBytes),
-    MetricGetter(eventBytesDropped),
-    MetricGetter(activeConnections),
-    MetricGetter(queuedTaskCount),
-    MetricGetter(busyWorkerCount),
-    MetricGetter(requestsTotal),
-    MetricGetter(bytesRead),
-    MetricGetter(bytesWritten)
-  ]:
-    doAssert getter(server) == 0
+  # metrics() is the one counter API and declares {.raises: [], gcsafe.}.
+  type MetricsGetter = proc(s: Server): ServerMetrics {.raises: [], gcsafe.}
+  doAssert MetricsGetter(metrics)(server) == ServerMetrics()
   # RequestLocals and PathParams support items/len/clear without toBase.
   block:
     var loc: RequestLocals

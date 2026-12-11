@@ -74,9 +74,9 @@ proc requesterProc() =
     doAssert errorEvents.load(moRelaxed) == 1,
       "onError was " & $errorEvents.load(moRelaxed) &
       ", want 1: the connection was torn down with the Close frame still queued"
-    doAssert server.slowConsumersClosed() == 0,
+    doAssert server.metrics().slowConsumersClosedTotal == 0,
       "a slow-consumer close was counted for an application close: " &
-      $server.slowConsumersClosed()
+      $server.metrics().slowConsumersClosedTotal
     echo "  onClose once after " & $closeDeadlineMs &
       "ms for an application close the peer never read"
 

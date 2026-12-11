@@ -85,7 +85,8 @@ proc send*(
   ## Enqueues the message to be sent over the WebSocket connection. A peer
   ## that stops reading cannot grow this queue without bound: past
   ## `maxQueuedBytes` the connection is closed with 1013 (Try Again Later)
-  ## and later sends are dropped; `server.slowConsumersClosed()` counts them.
+  ## and later sends are dropped;
+  ## `server.metrics().slowConsumersClosedTotal` counts them.
 
   if kind in {Ping, Pong} and data.len > 125:
     # RFC 6455 5.5: control frames must have a payload length of 125 bytes or less.

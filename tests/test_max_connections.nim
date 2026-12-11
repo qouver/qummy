@@ -32,10 +32,10 @@ proc requesterProc() {.thread.} =
     # The cap is checked when a connection is accepted, so wait until the
     # select loop has accepted all of them before testing the one past the cap.
     var waitedMs = 0
-    while server.activeConnections() < maxConnections and waitedMs < 5000:
+    while server.metrics().activeConnections < maxConnections and waitedMs < 5000:
       sleep(10)
       inc waitedMs, 10
-    doAssert server.activeConnections() == maxConnections,
+    doAssert server.metrics().activeConnections == maxConnections,
       "the held connections were not all accepted"
 
     block:
@@ -53,8 +53,8 @@ proc requesterProc() {.thread.} =
 
     doAssert handled.load(moRelaxed) == 0,
       "handler ran for a refused connection"
-    doAssert server.connectionsRejected() == 1,
-      "rejected connection not counted: " & $server.connectionsRejected()
+    doAssert server.metrics().connectionsRejectedTotal == 1,
+      "rejected connection not counted: " & $server.metrics().connectionsRejectedTotal
 
     # Free one slot: the next connection is served normally, which proves the
     # cap is a live count and not a one-way latch.

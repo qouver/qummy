@@ -77,7 +77,7 @@ proc requesterProc() =
     busy.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     doAssert waitFor(slowStarted, 1, 3000), "the worker never started"
     waiting.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-    doAssert pollUntil(server.queuedTaskCount() >= maxQueuedTasks, 3000),
+    doAssert pollUntil(server.metrics().queuedTasks >= maxQueuedTasks, 3000),
       "the second request never reached the task queue"
 
     # Closing a socket makes the server tear it down, which posts Error and
@@ -90,8 +90,8 @@ proc requesterProc() =
     # Teardown runs in the select loop; wait until it has hit the bound before
     # the worker is freed, otherwise the posts would find a free worker.
     doAssert pollUntil(
-      server.websocketsDropped() >= websockets - maxAwaitingDispatch, 3000),
-      "only " & $server.websocketsDropped() & " teardowns were dropped"
+      server.metrics().websocketsDroppedTotal >= websockets - maxAwaitingDispatch, 3000),
+      "only " & $server.metrics().websocketsDroppedTotal & " teardowns were dropped"
   finally:
     discard releaseWorker.fetchAdd(1, moRelease)
     busy.close()
@@ -107,18 +107,18 @@ proc requesterProc() =
     "none of the retained connections got onClose"
   # Each connection is either dropped or retained, and every retained one gets
   # its onClose: wait for exactly that many.
-  doAssert waitFor(closeEvents, websockets - server.websocketsDropped(), 15_000),
-    $closeEvents.load(moRelaxed) & " onClose for " & $server.websocketsDropped() &
+  doAssert waitFor(closeEvents, websockets - server.metrics().websocketsDroppedTotal, 15_000),
+    $closeEvents.load(moRelaxed) & " onClose for " & $server.metrics().websocketsDroppedTotal &
     " dropped, want " & $websockets & " in total"
   let delivered = closeEvents.load(moRelaxed)
   doAssert delivered <= maxAwaitingDispatch,
     $delivered & " of " & $websockets & " churned connections got onClose, " &
     "want at most " & $maxAwaitingDispatch & " (the rest must be dropped)"
-  doAssert server.websocketsDropped() >= websockets - maxAwaitingDispatch,
-    "only " & $server.websocketsDropped() & " connections were dropped, want " &
+  doAssert server.metrics().websocketsDroppedTotal >= websockets - maxAwaitingDispatch,
+    "only " & $server.metrics().websocketsDroppedTotal & " connections were dropped, want " &
     "at least " & $(websockets - maxAwaitingDispatch)
   echo "  ", delivered, " of ", websockets,
-    " churned connections got onClose, ", server.websocketsDropped(),
+    " churned connections got onClose, ", server.metrics().websocketsDroppedTotal,
     " were dropped at the bound of ", maxAwaitingDispatch
   doAssert exchange(
     port,

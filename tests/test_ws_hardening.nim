@@ -143,14 +143,14 @@ try:
       wsSock.sendAll(batch)
 
       let deadline = getMonoTime().ticks + 3_000_000_000'i64
-      while getMonoTime().ticks < deadline and server.slowConsumersClosed() == 0:
+      while getMonoTime().ticks < deadline and server.metrics().slowConsumersClosedTotal == 0:
         sleep(20)
-      doAssert server.slowConsumersClosed() >= 1,
+      doAssert server.metrics().slowConsumersClosedTotal >= 1,
         "0-byte frames bypassed maxQueuedEventBytes (retained=" &
-        $server.retainedEventBytes() & ")"
-      doAssert server.eventBytesDropped() > 0, "expected dropped event bytes"
-      echo "  0-byte frame queue bounded (dropped=", server.eventBytesDropped(),
-        ", closed=", server.slowConsumersClosed(), "): ok"
+        $server.metrics().retainedEventBytes & ")"
+      doAssert server.metrics().eventBytesDroppedTotal > 0, "expected dropped event bytes"
+      echo "  0-byte frame queue bounded (dropped=", server.metrics().eventBytesDroppedTotal,
+        ", closed=", server.metrics().slowConsumersClosedTotal, "): ok"
     finally:
       wsSock.close()
       busy.close()
@@ -158,10 +158,10 @@ try:
       discard releaseWorker.fetchAdd(1, moRelease)
 
   let drainDeadline = getMonoTime().ticks + 3_000_000_000'i64
-  while getMonoTime().ticks < drainDeadline and server.retainedEventBytes() > 0:
+  while getMonoTime().ticks < drainDeadline and server.metrics().retainedEventBytes > 0:
     sleep(20)
-  doAssert server.retainedEventBytes() == 0,
-    "retainedEventBytes leaked: " & $server.retainedEventBytes()
+  doAssert server.metrics().retainedEventBytes == 0,
+    "retainedEventBytes leaked: " & $server.metrics().retainedEventBytes
 finally:
   discard releaseWorker.fetchAdd(1, moRelease)
   server.close()

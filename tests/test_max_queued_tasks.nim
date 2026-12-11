@@ -45,8 +45,8 @@ proc requesterProc() {.thread.} =
 
     doAssert answered_503 > 0,
       "queue bound did not answer 503, all " & $requests & " were queued"
-    doAssert server.tasksRejected() == answered_503,
-      "rejected tasks not counted: counter " & $server.tasksRejected() &
+    doAssert server.metrics().tasksRejectedTotal == answered_503,
+      "rejected tasks not counted: counter " & $server.metrics().tasksRejectedTotal &
       ", 503s " & $answered_503
     echo "  " & $answered_200 & " answered 200, " & $answered_503 &
       " answered 503 past maxQueuedTasks " & $maxQueuedTasks

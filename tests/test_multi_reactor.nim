@@ -152,13 +152,13 @@ block:
         s.close()
 
     let deadline = getMonoTime().ticks + 3_000_000_000'i64
-    while (wsCloses.load(moAcquire) < 6 or activeServer.activeWebSocketCount() > 0) and
+    while (wsCloses.load(moAcquire) < 6 or activeServer.metrics().activeWebSockets > 0) and
       getMonoTime().ticks < deadline:
       sleep(15)
     doAssert wsCloses.load(moAcquire) == 6,
       "expected 6 WS CloseEvents, got " & $wsCloses.load(moAcquire)
-    doAssert activeServer.activeWebSocketCount() == 0,
-      "leaked activeWebSocketCount: " & $activeServer.activeWebSocketCount()
+    doAssert activeServer.metrics().activeWebSockets == 0,
+      "leaked activeWebSocketCount: " & $activeServer.metrics().activeWebSockets
 
   # Slow WebSocket consumer past maxQueuedBytes triggers 1013 close.
   block:
@@ -168,10 +168,10 @@ block:
       let head = sock.handshake()
       doAssert head.startsWith("HTTP/1.1 101"), repr(head)
       let deadline = getMonoTime().ticks + 3_000_000_000'i64
-      while activeServer.slowConsumersClosed() == 0 and
+      while activeServer.metrics().slowConsumersClosedTotal == 0 and
         getMonoTime().ticks < deadline:
         sleep(15)
-      doAssert activeServer.slowConsumersClosed() >= 1,
+      doAssert activeServer.metrics().slowConsumersClosedTotal >= 1,
         "slow consumer was not closed past maxQueuedBytes"
       echo "  ioThreads=4 WebSocket slow-consumer maxQueuedBytes: ok"
     finally:
@@ -220,7 +220,7 @@ block:
       over.close()
 
     doAssert handledCount.load(moAcquire) == 0
-    doAssert activeServer.connectionsRejected() == 1
+    doAssert activeServer.metrics().connectionsRejectedTotal == 1
 
     # Closing one held connection frees a global slot regardless of reactor.
     held[0].close()

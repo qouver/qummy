@@ -63,8 +63,8 @@ when defined(posix):
       let body = raw[raw.find("\r\n\r\n") + 4 .. ^1]
       doAssert body.len == 4 * 1024 * 1024, $body.len
       doAssert body == readFile(testDir() / "big.bin")
-      doAssert server.bytesWritten() >= 4 * 1024 * 1024,
-        "sendfile bytes not counted in bytesWritten: " & $server.bytesWritten()
+      doAssert server.metrics().bytesWrittenTotal >= 4 * 1024 * 1024,
+        "sendfile bytes not counted in bytesWritten: " & $server.metrics().bytesWrittenTotal
 
     block emptyFileIsZeroLength:
       let raw = exchange(port,

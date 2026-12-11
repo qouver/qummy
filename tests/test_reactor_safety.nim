@@ -103,9 +103,9 @@ block:
     sock2.sendAll("GET /b HTTP/1.1\r\nHost: localhost\r\n\r\n")
     # Both requests are inside the handler, so the clients hold open sockets.
     for _ in 0 ..< 300:
-      if srv.busyWorkerCount() >= 2: break
+      if srv.metrics().busyWorkers >= 2: break
       sleep(10)
-    doAssert srv.busyWorkerCount() >= 2, "the requests never reached a worker"
+    doAssert srv.metrics().busyWorkers >= 2, "the requests never reached a worker"
     let t0 = getMonoTime().ticks
     # Simulate another reactor failing: secondary reactors must exit immediately
     # instead of entering a 10s shutdown drain.

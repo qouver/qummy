@@ -134,7 +134,7 @@ proc clientProc() {.thread.} =
   let refused = recvUntilClose(third)
   third.close()
   assertRejected(refused, "third connection")
-  doAssert server.perPeerConnectionsRejected() >= 1
+  doAssert server.metrics().perPeerConnectionsRejectedTotal >= 1
 
   # Several more per-peer rejections must never leak global activeConnections.
   for _ in 0 ..< 5:
@@ -143,12 +143,12 @@ proc clientProc() {.thread.} =
     let r = recvUntilClose(extra)
     extra.close()
     assertRejected(r, "extra rejected connection")
-  doAssert server.perPeerConnectionsRejected() >= 6
+  doAssert server.metrics().perPeerConnectionsRejectedTotal >= 6
 
   # Releasing one held connection frees the slot for a new one.
   first.close()
   for _ in 0 ..< 200:
-    if server.activeConnections() <= 1:
+    if server.metrics().activeConnections <= 1:
       break
     sleep(10)
   let fourth = openTcpSocket(port)
@@ -159,11 +159,11 @@ proc clientProc() {.thread.} =
   second.close()
 
   for _ in 0 ..< 40:
-    if server.activeConnections() == 0:
+    if server.metrics().activeConnections == 0:
       break
     sleep(25)
-  doAssert server.activeConnections() == 0,
-    "per-peer rejections leaked activeConnections: " & $server.activeConnections()
+  doAssert server.metrics().activeConnections == 0,
+    "per-peer rejections leaked activeConnections: " & $server.metrics().activeConnections
 
   echo "test_per_peer_limit: PASS"
   server.close()

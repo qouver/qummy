@@ -124,8 +124,8 @@ block:
     doAssert answered_503 > 0,
       "lane bound did not answer 503, all " & $requests & " were queued"
     doAssert answered_200 + answered_503 == requests
-    doAssert activeServer.tasksRejected() == answered_503,
-      "rejected tasks not counted: counter " & $activeServer.tasksRejected() &
+    doAssert activeServer.metrics().tasksRejectedTotal == answered_503,
+      "rejected tasks not counted: counter " & $activeServer.metrics().tasksRejectedTotal &
         ", 503s " & $answered_503
     echo "  lanes shed: ", answered_200, " answered 200, ", answered_503,
       " answered 503 past maxQueuedTasks ", maxQueuedTasks
@@ -140,8 +140,8 @@ block:
     )
     doAssert response.startsWith("HTTP/1.1 200"),
       "lanes stayed full after they drained: " & repr(response.splitLines()[0])
-    doAssert activeServer.queuedTaskCount() == 0,
-      "queuedTasks did not return to 0: " & $activeServer.queuedTaskCount()
+    doAssert activeServer.metrics().queuedTasks == 0,
+      "queuedTasks did not return to 0: " & $activeServer.metrics().queuedTasks
     echo "  after the lanes drained: ", response.splitLines()[0]
 
   activeServer.close()
@@ -173,7 +173,7 @@ block:
   let queued = openTcpSocket(port)
   sendAll(queued, "GET /queued HTTP/1.1\r\nHost: x\r\n\r\n")
   awaitWithin5s("the second request never queued"):
-    activeServer.queuedTaskCount() != 0
+    activeServer.metrics().queuedTasks != 0
 
   activeServer.close()
   # The drain waits on the in-flight /hold, expires after 0.3s, and destroy()

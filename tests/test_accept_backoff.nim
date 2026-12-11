@@ -57,10 +57,10 @@ when defined(posix):
     connectClient(clients[0])
     connectClient(clients[1])
     var waitedMs = 0
-    while server.activeConnections() < 2 and waitedMs < 5000:
+    while server.metrics().activeConnections < 2 and waitedMs < 5000:
       sleep(25)
       inc waitedMs, 25
-    doAssert server.activeConnections() == 2,
+    doAssert server.metrics().activeConnections == 2,
       "the two pre-limit connections were not accepted"
     sendAll(clients[0], "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
     doAssert recvFor(clients[0], 3000).contains("HTTP/1.1 200")
@@ -71,15 +71,15 @@ when defined(posix):
     for i in 2 ..< 8:
       connectClient(clients[i])
     sleep(300)
-    doAssert server.acceptFailureCount() > 0,
+    doAssert server.metrics().acceptFailuresTotal > 0,
       "accept failure counter did not move under EMFILE"
 
     # With no new arrivals the failure count must stay near-flat: the
     # backoff retries at 100ms at worst (Linux, where the backlog stays
     # queued); a spin would retry thousands of times per second.
-    let failuresAtStart = server.acceptFailureCount()
+    let failuresAtStart = server.metrics().acceptFailuresTotal
     sleep(1200)
-    let failuresAfter = server.acceptFailureCount()
+    let failuresAfter = server.metrics().acceptFailuresTotal
     doAssert failuresAfter - failuresAtStart <= 30,
       "accept retried " & $(failuresAfter - failuresAtStart) &
       " times in 1.2s with no arrivals: backoff missing"

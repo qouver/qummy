@@ -67,9 +67,9 @@ proc requesterProc() =
       waiting.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
       # Poll until it is queued: the task queue is then exactly full.
       for _ in 0 ..< 300:
-        if server.queuedTaskCount() >= maxQueuedTasks: break
+        if server.metrics().queuedTasks >= maxQueuedTasks: break
         sleep(10)
-      doAssert server.queuedTaskCount() >= maxQueuedTasks,
+      doAssert server.metrics().queuedTasks >= maxQueuedTasks,
         "the second request never reached the task queue"
 
       # This frame's MessageEvent cannot get a worker task: the queue is full
@@ -108,8 +108,8 @@ proc requesterProc() =
       doAssert errorEvents.load(moRelaxed) == 0,
         "onError fired for a close frame that was sent: " &
         $errorEvents.load(moRelaxed)
-      doAssert server.tasksRejected() == 1,
-        "rejected task not counted: " & $server.tasksRejected()
+      doAssert server.metrics().tasksRejectedTotal == 1,
+        "rejected task not counted: " & $server.metrics().tasksRejectedTotal
       echo "  onClose once, onError 0, EOF inside the close window"
     finally:
       busy.close()

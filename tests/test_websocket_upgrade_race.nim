@@ -31,7 +31,7 @@ let noHandler = proc(
 proc waitForCount(value: int, ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
   while getMonoTime().ticks < deadline:
-    if server.activeWebSocketCount() == value:
+    if server.metrics().activeWebSockets == value:
       return true
     sleep(10)
 
@@ -75,7 +75,7 @@ proc requesterProc() =
 
   doAssert waitForCount(0, 3000),
     "activeWebSockets never released the entry: count " &
-    $server.activeWebSocketCount()
+    $server.metrics().activeWebSockets
   echo "  release healed within the sweep window: count 0"
 
   # The healing must not have taken a live connection with it.

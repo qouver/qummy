@@ -43,9 +43,9 @@ proc requesterProc() {.thread.} =
     )
     doAssert "HTTP/1.1 200" in warm, repr(warm)
     for _ in 0 ..< 300:
-      if server.activeConnections() == 0: break
+      if server.metrics().activeConnections == 0: break
       sleep(10)
-    doAssert server.activeConnections() == 0, "the warm-up connection stayed open"
+    doAssert server.metrics().activeConnections == 0, "the warm-up connection stayed open"
 
     let before = rssKb()
 

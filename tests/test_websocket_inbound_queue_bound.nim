@@ -59,7 +59,7 @@ let server = newServer(
 proc waitForRetainedBytes(value: int, ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
   while getMonoTime().ticks < deadline:
-    if server.retainedEventBytes() <= value:
+    if server.metrics().retainedEventBytes <= value:
       return true
     sleep(50)
 
@@ -85,9 +85,9 @@ proc requesterProc() =
     waiting.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     # Poll until it is queued: the task queue is then exactly full.
     for _ in 0 ..< 300:
-      if server.queuedTaskCount() >= maxQueuedTasks: break
+      if server.metrics().queuedTasks >= maxQueuedTasks: break
       sleep(10)
-    doAssert server.queuedTaskCount() >= maxQueuedTasks,
+    doAssert server.metrics().queuedTasks >= maxQueuedTasks,
       "the second request never reached the task queue"
 
     # Forty peers push past the per-connection bound. Each frame is 16 KB and
@@ -103,22 +103,22 @@ proc requesterProc() =
     # The select loop reads all of that and fills the queues: wait for the
     # over-bound closes instead of sleeping a fixed time.
     for _ in 0 ..< 300:
-      if server.slowConsumersClosed() >= overBoundSockets:
+      if server.metrics().slowConsumersClosedTotal >= overBoundSockets:
         break
       sleep(10)
-    let retained = server.retainedEventBytes()
+    let retained = server.metrics().retainedEventBytes
     doAssert retained <= maxQueuedEventBytes * websockets,
       "retained " & $retained & " bytes, want at most " &
       $(maxQueuedEventBytes * websockets)
-    doAssert server.eventBytesDropped() > 0,
+    doAssert server.metrics().eventBytesDroppedTotal > 0,
       "no event bytes were dropped, so the bound never fired"
-    doAssert server.slowConsumersClosed() >= overBoundSockets,
-      "only " & $server.slowConsumersClosed() &
+    doAssert server.metrics().slowConsumersClosedTotal >= overBoundSockets,
+      "only " & $server.metrics().slowConsumersClosedTotal &
       " connections were closed past the inbound bound, want at least " &
       $overBoundSockets
     echo "  retained ", retained, " bytes under the bound, ",
-      server.eventBytesDropped(), " dropped, ",
-      server.slowConsumersClosed(), " closed"
+      server.metrics().eventBytesDroppedTotal, " dropped, ",
+      server.metrics().slowConsumersClosedTotal, " closed"
   finally:
     busy.close()
     waiting.close()
@@ -130,7 +130,7 @@ proc requesterProc() =
     socket.close()
 
   doAssert waitForRetainedBytes(0, releaseWindowMs),
-    "retained event bytes stuck at " & $server.retainedEventBytes() &
+    "retained event bytes stuck at " & $server.metrics().retainedEventBytes &
     " with every socket closed, want 0"
   echo "  retained event bytes back to 0 with every socket closed and the worker blocked"
 

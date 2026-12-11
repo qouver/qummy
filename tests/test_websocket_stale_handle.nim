@@ -92,9 +92,9 @@ proc requesterProc() =
   doAssert frames[0].payload == "alive", "want 'alive', got " & repr(frames[0].payload)
   echo "  live connection still answers after 16 stale sends"
 
-  doAssert server.slowConsumersClosed() == 0,
+  doAssert server.metrics().slowConsumersClosedTotal == 0,
     "a stale send was counted as a slow consumer: " &
-    $server.slowConsumersClosed()
+    $server.metrics().slowConsumersClosedTotal
 
   closeWs(liveSocket)
   echo "Done, shut down the server"

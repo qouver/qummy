@@ -33,7 +33,7 @@ proc websocketHandler(
     # frames stay queued and the protective Close frame queues behind them.
     for _ in 0 ..< 400:
       websocket.send(newString(frameSize))
-      if server.slowConsumersClosed() > 0:
+      if server.metrics().slowConsumersClosedTotal > 0:
         break
   of CloseEvent:
     discard closeEvents.fetchAdd(1, moRelaxed)
@@ -73,9 +73,9 @@ proc requesterProc() =
     doAssert errorEvents.load(moRelaxed) == 1,
       "onError was " & $errorEvents.load(moRelaxed) &
       ", want 1: the Close frame was written, not still queued"
-    doAssert server.slowConsumersClosed() == 1,
+    doAssert server.metrics().slowConsumersClosedTotal == 1,
       "the protective close was not the one that fired: " &
-      $server.slowConsumersClosed()
+      $server.metrics().slowConsumersClosedTotal
     echo "  onClose once after " & $closeDeadlineMs &
       "ms with the peer reading nothing"
 

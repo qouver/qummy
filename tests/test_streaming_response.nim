@@ -54,10 +54,10 @@ proc splitHeadBody(raw: string): tuple[head, body: string] =
 proc waitActiveZero(s: Server, ms = 3000): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
   while getMonoTime().ticks < deadline:
-    if s.activeConnections() == 0:
+    if s.metrics().activeConnections == 0:
       return true
     sleep(5)
-  s.activeConnections() == 0
+  s.metrics().activeConnections == 0
 
 proc handler(request: Request) {.gcsafe.} =
   case request.path
