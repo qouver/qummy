@@ -9,7 +9,7 @@ import common, std/[
 const
   maxEventsPerSelectLoop* = 256
   maxAcceptsPerPass* = 64
-  initialRecvBufLen* = (4 * 1024) - 9 # 8 byte cap field + null terminator
+  initialRecvBufLen* = (16 * 1024) - 9 # 8 byte cap field + null terminator
   maxReadDrainPerEvent* = 1024 * 1024
     ## Fairness cap on bytes drained from one socket in one readiness event.
     ## A request at or under this size completes in a single event-loop pass;

@@ -3,7 +3,7 @@
 ## `maxReadDrainPerEvent`. Covers bodies spanning the initial buffer, bodies past
 ## the drain cap, pipelined bytes drained together, and a half-close after the body.
 
-import qummy, ./raw_tcp
+import qummy, qummy/private/server_types, ./raw_tcp
 import std/[monotimes, nativesockets]
 when defined(posix):
   import std/posix
@@ -42,8 +42,8 @@ var requesterThread: Thread[void]
 proc requesterProc() =
   server.waitUntilReady()
 
-  block: # body + headers in one write, past the initial 4087-byte buffer
-    let body = patternBody(4096)
+  block: # body + headers in one write, past the initial receive buffer
+    let body = patternBody(initialRecvBufLen + 1)
     let socket = openTcpSocket(port)
     defer: socket.close()
     sendAll(socket,
@@ -52,8 +52,8 @@ proc requesterProc() =
     )
     let responses = recvUntilClose(socket)
     doAssert responseCount(responses) == 1, repr(responses)
-    doAssert "[ok 4096]" in responses, repr(responses)
-    echo "  4 KiB POST in one write: echoed intact"
+    doAssert ("[ok " & $body.len & "]") in responses, repr(responses)
+    echo "  ", body.len, "-byte POST in one write: echoed intact"
 
   block: # body past the per-event drain cap completes across events
     let body = patternBody(bigBodyLen)

@@ -1,7 +1,7 @@
 ## RFC 9112 7.1 / 7.1.1: chunk-size, chunk-ext and trailer-section are parsed as part of the request,
 ## and an invalid chunk-size line or truncated chunk is refused with no response.
 
-import qummy, ./raw_tcp
+import qummy, qummy/private/server_types, ./raw_tcp
 import std/[nativesockets, os, strutils]
 
 const port = Port(8105)
@@ -188,8 +188,8 @@ proc requesterProc() =
     echo "  Content-Length leading zeros accepted; signed/non-digit rejected"
 
   block:
-    # Exact initialRecvBufLen (4087-byte) data chunk leaves bytesRemaining == 0
-    # right at recvBuf.len; shift must not index recvBuf[4087].
+    # A data chunk of exactly initialRecvBufLen bytes leaves bytesRemaining == 0
+    # right at recvBuf.len; shift must not index recvBuf[initialRecvBufLen].
     let socket = openTcpSocket(port)
     try:
       socket.sendAll(
@@ -197,20 +197,21 @@ proc requesterProc() =
         "Connection: close\r\n\r\n"
       )
       sleep(20) # separates the TCP segments, so each lands in its own recv
-      let payload = repeat('A', 0xff0)
-      socket.sendAll("ff0\r\n" & payload & "\r\n")
+      let payload = repeat('A', initialRecvBufLen - 8) # 4 hex digits + 2 CRLF
+      let size = toHex(payload.len, 4).toLowerAscii
+      socket.sendAll(size & "\r\n" & payload & "\r\n")
       sleep(20) # separates the TCP segments, so each lands in its own recv
       socket.sendAll("0\r\n\r\n")
       let response = socket.recvUntilClose()
       doAssert response.startsWith("HTTP/1.1 200"), repr(response)
       doAssert bodyOf(response) == payload, "len=" & $bodyOf(response).len
-      echo "  exact 4087-byte data chunk: 200, body intact"
+      echo "  exact ", initialRecvBufLen, "-byte data chunk: 200, body intact"
     finally:
       socket.close()
 
   block:
-    # Exact initialRecvBufLen (4087-byte) 0-chunk line leaves bytesRemaining == 0
-    # right at recvBuf.len; shift must not index recvBuf[4087].
+    # A 4087-byte 0-chunk line (the 4 KiB initialRecvBufLen before 0.14.0) that
+    # arrives alone; the 8 KiB maxHeadersLen keeps it below today's buffer.
     let socket = openTcpSocket(port)
     try:
       socket.sendAll(
