@@ -2,7 +2,8 @@ import ./private/[common, http_parse, server_types], std/[options, os, strutils,
   webby/httpheaders
 
 when defined(posix):
-  from std/posix import open, close, O_WRONLY, O_CREAT, O_EXCL, Mode, errno, EEXIST
+  from std/posix import open, close, O_WRONLY, O_CREAT, O_EXCL, O_CLOEXEC, Mode,
+    errno, EEXIST
 
 export options
 
@@ -566,7 +567,7 @@ proc createTempSpillFile(
     when defined(posix):
       let fd = posix.open(
         path.cstring,
-        O_WRONLY or O_CREAT or O_EXCL,
+        O_WRONLY or O_CREAT or O_EXCL or O_CLOEXEC,
         Mode(0o600)
       )
       if fd < 0:
