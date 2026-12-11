@@ -2,8 +2,8 @@
 ## RFC 9457 problem-detail helpers. SSE framing follows the HTML EventSource
 ## algorithm (one `data:` line per payload line).
 
-import ./common, ./http_parse, ./log_escape, ./server_types, ./stream_registry,
-  ./response_io, webby/[httpheaders, queryparams]
+import ./private/[common, http_parse, log_escape, server_types, stream_registry,
+  response_io], webby/[httpheaders, queryparams]
 
 proc respondText*(
   request: Request,

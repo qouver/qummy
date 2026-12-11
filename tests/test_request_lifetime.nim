@@ -2,7 +2,7 @@
 ## copy of RequestObj) must be inert in both inline and dispatched modes: it
 ## delivers no stale bytes and leaves the next keep-alive request untouched.
 
-import qummy, qummy/[response_io, server_types], ./raw_tcp
+import qummy, qummy/private/[response_io, server_types], ./raw_tcp
 import std/[atomics, nativesockets, strutils]
 
 const

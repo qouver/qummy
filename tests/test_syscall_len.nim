@@ -1,7 +1,7 @@
 ## `syscallLen` clamps every send/recv length so the `.cint` conversion cannot wrap negative;
 ## a buffer over 2 GiB goes out in `cint.high` steps.
 
-import qummy/response_io
+import qummy/private/response_io
 
 doAssert syscallLen(0) == 0
 doAssert syscallLen(1) == 1

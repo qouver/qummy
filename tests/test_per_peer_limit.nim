@@ -2,7 +2,7 @@
 ## address for IPv4, so one host cannot multiply its allowance by walking its
 ## own IPv6 space.
 
-import qummy, qummy/ip_limits {.all.}, ./raw_tcp
+import qummy, qummy/private/ip_limits {.all.}, ./raw_tcp
 import std/[atomics, nativesockets, os, strutils]
 
 block peerKeyNormalization:

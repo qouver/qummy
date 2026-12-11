@@ -1,7 +1,7 @@
 ## `formatHttpDate` is the single IMF-fixdate core: golden RFC 9110 vectors, cache equality for
 ## the same instant, a zero-padded 4-digit year, and the parser round trip.
 
-import qummy/http_parse, qummy/static_encoding
+import qummy/private/http_parse, qummy/private/static_encoding
 import std/times
 
 # Golden IMF-fixdate vectors (verified against a reference UTC clock).

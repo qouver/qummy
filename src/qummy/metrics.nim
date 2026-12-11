@@ -5,7 +5,7 @@
 ## `metricsHandler` mounts the counters as a plain handler; that endpoint is
 ## unauthenticated, so it belongs behind a proxy or on an internal listener.
 
-import ./server_types, ./response_io, webby/httpheaders
+import ./private/server_types, ./private/response_io, webby/httpheaders
 
 const metricsVersion* = "0.0.4"
 

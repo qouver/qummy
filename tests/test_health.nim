@@ -1,7 +1,7 @@
 ## QW-2: liveness answers 200 for any serving process; readiness answers 200 only while up,
 ## not draining, and every registered check passes (drain flips to 503 over the wire).
 
-import qummy, qummy/server_types, ./raw_tcp
+import qummy, qummy/private/server_types, ./raw_tcp
 import std/[atomics, nativesockets, strutils]
 
 const port = Port(8181)

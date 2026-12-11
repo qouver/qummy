@@ -3,7 +3,7 @@
 ## crashes, hangs, or returns a value outside its own contract, over 50,000
 ## pseudo-random inputs. Run it the way `nimble test` would run any test.
 
-import qummy, qummy/cookies, qummy/internal, qummy/multipart,
+import qummy, qummy/cookies, qummy/private/internal, qummy/multipart,
   qummy/trusted_proxy, std/[random, strutils], ./raw_tcp
 
 proc originAllowed(origin: string): bool =

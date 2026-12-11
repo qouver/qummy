@@ -2,7 +2,7 @@
 ## flush, `maxQueuedLines` bounding with `droppedLines()` and one-shot stderr
 ## reporting, write-error one-shot stderr reporting, and multithreaded close.
 
-import qummy/common, qummy/fileloggers, qummy/log_escape, ./raw_tcp
+import qummy/private/common, qummy/fileloggers, qummy/private/log_escape, ./raw_tcp
 import std/[json, os, sequtils, strutils, unicode]
 
 # lfJson is deprecated in 0.14.0 but still supported; these tests pin its output.

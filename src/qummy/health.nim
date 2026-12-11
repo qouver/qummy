@@ -6,7 +6,7 @@
 ## ones finish. Both are plain `RequestHandler`s: mount them on a `Router`
 ## like any other route.
 
-import ./server_types, ./response_io, std/atomics, webby/httpheaders
+import ./private/[server_types, response_io], std/atomics, webby/httpheaders
 
 type
   ReadinessCheck* = proc(): bool {.gcsafe.}

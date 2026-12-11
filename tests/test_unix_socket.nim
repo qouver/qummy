@@ -2,7 +2,7 @@
 ## is replaced, a live one is never hijacked, a regular file is never deleted,
 ## and the file is only unlinked by the server that bound it.
 
-import qummy, qummy/listener, ./raw_ws
+import qummy, qummy/private/listener, ./raw_ws
 import std/[nativesockets, os, strutils]
 when defined(posix):
   import std/posix

@@ -49,10 +49,10 @@ class QualityGateRulesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_file(root, "src/qummy.nim", _unique_lines("entry", 20))
-            _write_file(root, "src/qummy/reactor.nim", _unique_lines("reactor", 20))
+            _write_file(root, "src/qummy/private/reactor.nim", _unique_lines("reactor", 20))
             _write_file(
                 root,
-                "src/qummy/listener.nim",
+                "src/qummy/private/listener.nim",
                 "proc listenOk() =\n  discard # OS may reject IPV6_V6ONLY\n",
             )
 
@@ -64,7 +64,7 @@ class QualityGateRulesTest(unittest.TestCase):
 
     def test_file_length_baseline_and_new_ceilings(self) -> None:
         qummy_limit = qg.BASELINE_FILE_LIMITS["src/qummy.nim"]
-        reactor_limit = qg.BASELINE_FILE_LIMITS["src/qummy/reactor.nim"]
+        reactor_limit = qg.BASELINE_FILE_LIMITS["src/qummy/private/reactor.nim"]
         routers_limit = qg.BASELINE_FILE_LIMITS["src/qummy/routers.nim"]
         new_limit = qg.NEW_MODULE_MAX_LINES
 
@@ -72,9 +72,9 @@ class QualityGateRulesTest(unittest.TestCase):
             root = Path(tmp)
             # Exact ceiling values must pass.
             _write_file(root, "src/qummy.nim", _unique_lines("q", qummy_limit))
-            _write_file(root, "src/qummy/reactor.nim", _unique_lines("r", reactor_limit))
+            _write_file(root, "src/qummy/private/reactor.nim", _unique_lines("r", reactor_limit))
             _write_file(root, "src/qummy/routers.nim", _unique_lines("rt", routers_limit))
-            _write_file(root, "src/qummy/listener.nim", _unique_lines("l", new_limit))
+            _write_file(root, "src/qummy/private/listener.nim", _unique_lines("l", new_limit))
             _write_file(root, "src/qummy/middlewares.nim", _unique_lines("mw", new_limit))
 
             report = qg.run_gate(root)
@@ -82,18 +82,18 @@ class QualityGateRulesTest(unittest.TestCase):
 
             # One line over each ceiling must fail with matching scope.
             _write_file(root, "src/qummy.nim", _unique_lines("q", qummy_limit + 1))
-            _write_file(root, "src/qummy/reactor.nim", _unique_lines("r", reactor_limit + 1))
+            _write_file(root, "src/qummy/private/reactor.nim", _unique_lines("r", reactor_limit + 1))
             _write_file(root, "src/qummy/routers.nim", _unique_lines("rt", routers_limit + 1))
-            _write_file(root, "src/qummy/listener.nim", _unique_lines("l", new_limit + 1))
+            _write_file(root, "src/qummy/private/listener.nim", _unique_lines("l", new_limit + 1))
             _write_file(root, "src/qummy/future_mod.nim", _unique_lines("fm", new_limit + 1))
 
             report = qg.run_gate(root)
             self.assertFalse(report.passed)
             by_loc = {v.location: v for v in report.violations if v.rule_id == "QG-FILE-LENGTH"}
             qummy_over = f"src/qummy.nim:{qummy_limit + 1}"
-            reactor_over = f"src/qummy/reactor.nim:{reactor_limit + 1}"
+            reactor_over = f"src/qummy/private/reactor.nim:{reactor_limit + 1}"
             routers_over = f"src/qummy/routers.nim:{routers_limit + 1}"
-            listener_over = f"src/qummy/listener.nim:{new_limit + 1}"
+            listener_over = f"src/qummy/private/listener.nim:{new_limit + 1}"
             future_over = f"src/qummy/future_mod.nim:{new_limit + 1}"
             self.assertEqual(
                 set(by_loc.keys()),
@@ -259,7 +259,7 @@ class QualityGateRulesTest(unittest.TestCase):
             # Baseline module with bare discard is exempt (rule applies to new modules).
             _write_file(
                 root,
-                "src/qummy/reactor.nim",
+                "src/qummy/private/reactor.nim",
                 "proc baselineOk() =\n  discard\n  discard helper()\n",
             )
             # New module mixing bad and good cases.
@@ -319,7 +319,7 @@ class QualityGateRulesTest(unittest.TestCase):
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertIn("quality_gate PASS", ok.stdout)
 
-            _write_file(root, "src/qummy/listener.nim", "proc f() =\n  discard\n")
+            _write_file(root, "src/qummy/private/listener.nim", "proc f() =\n  discard\n")
             bad = subprocess.run(
                 [sys.executable, str(script), "--root", str(root)],
                 capture_output=True,
@@ -327,7 +327,7 @@ class QualityGateRulesTest(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(bad.returncode, 1)
-            self.assertIn("QG-BARE-DISCARD | src/qummy/listener.nim:2 |", bad.stderr)
+            self.assertIn("QG-BARE-DISCARD | src/qummy/private/listener.nim:2 |", bad.stderr)
             self.assertIn("| new", bad.stderr)
 
 
@@ -364,7 +364,7 @@ class LockOrderLintTest(unittest.TestCase):
             root = Path(tmp)
             _write_file(
                 root,
-                "src/qummy/stream_registry.nim",
+                "src/qummy/private/stream_registry.nim",
                 "\n".join(
                     [
                         "proc takeSend() =",
@@ -384,7 +384,7 @@ class LockOrderLintTest(unittest.TestCase):
             self.assertEqual((send_n, resp_n), (2, 1))
             self.assertEqual(len(violations), 1)
             self.assertTrue(
-                violations[0].startswith("src/qummy/stream_registry.nim:9: call to takeSend()"),
+                violations[0].startswith("src/qummy/private/stream_registry.nim:9: call to takeSend()"),
                 violations[0],
             )
 

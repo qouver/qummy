@@ -1,7 +1,7 @@
 ## Per-reactor worker lanes: requests spread across lanes, the global `maxQueuedTasks` bound still sheds
 ## with 503, and a queued-but-unstarted request does not run once shutdown is signalled.
 
-import qummy, qummy/server_types, ./raw_tcp
+import qummy, qummy/private/server_types, ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, times]
 
 const port = Port(8187)

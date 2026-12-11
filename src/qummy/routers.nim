@@ -1,4 +1,4 @@
-import ./common, ./server_types, ./response_io,
+import ./private/common, ./private/server_types, ./private/response_io,
   std/[strutils, tables, typetraits], webby/[httpheaders, queryparams]
 
 export queryparams, allowedMethods, server_types.Middleware,

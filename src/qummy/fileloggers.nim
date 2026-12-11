@@ -1,4 +1,4 @@
-import ./common, ./log_escape, std/[atomics, deques, locks, times]
+import ./private/[common, log_escape], std/[atomics, deques, locks, times]
 
 ## Thread-safe file logger.
 ##

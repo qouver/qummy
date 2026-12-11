@@ -2,7 +2,7 @@
 ## compression skips a response whose length the caller already stated, and
 ## still adds the header when the caller did not.
 
-import qummy, qummy/compression, ./raw_tcp, zippy
+import qummy, qummy/private/compression, ./raw_tcp, zippy
 import std/nativesockets
 
 const port = Port(8126)

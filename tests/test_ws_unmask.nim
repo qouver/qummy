@@ -2,7 +2,7 @@
 ## all payload lengths 0..32 and 1024 (including unaligned buffer offsets) plus
 ## an end-to-end WebSocket echo check.
 
-import qummy, qummy/internal, ./raw_ws
+import qummy, qummy/private/internal, ./raw_ws
 import std/nativesockets
 
 const

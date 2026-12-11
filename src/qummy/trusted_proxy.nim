@@ -5,7 +5,7 @@
 ## proxies, and it walks the header right to left so a client cannot prepend a
 ## value to spoof its address.
 
-import ./server_types, std/strutils, webby/httpheaders
+import ./private/server_types, std/strutils, webby/httpheaders
 
 export server_types.CidrBlock
 

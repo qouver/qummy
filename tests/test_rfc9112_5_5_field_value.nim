@@ -1,7 +1,7 @@
 ## RFC 9112 5.5: a bare CR or LF in a field value is rejected by the parser and dropped by the
 ## encoder (CWE-113); the tab is the one control character a value may carry.
 
-import qummy, qummy/internal, ./raw_tcp
+import qummy, qummy/private/internal, ./raw_tcp
 
 const port = Port(8103)
 

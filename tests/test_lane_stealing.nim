@@ -1,7 +1,7 @@
 ## TS-04: with two one-worker lanes, a probe queued behind a parked worker is answered by the
 ## other lane's idle worker while the first handler is still parked.
 
-import qummy, qummy/server_types, ./raw_tcp
+import qummy, qummy/private/server_types, ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, times]
 
 const port = Port(8188)

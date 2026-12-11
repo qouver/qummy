@@ -2,7 +2,7 @@
 ## - `afterSend` empty-queue guard & `{Read, Write}` co-occurrence under `inlineHandler = true`
 ## - `reactorFailed` aborts secondary reactor drain immediately instead of waiting for `shutdownDrainTimeout`
 
-import qummy {.all.}, qummy/[reactor, server_types], ./raw_tcp
+import qummy {.all.}, qummy/private/[reactor, server_types], ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, strutils]
 
 const

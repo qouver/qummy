@@ -2,7 +2,7 @@
 ## `formatSetCookie` validates names, values, attributes, and prefix rules,
 ## raising `ValueError` on any input that would break or inject header lines.
 
-import ./http_parse, ./server_types, std/strutils, webby/httpheaders
+import ./private/[http_parse, server_types], std/strutils, webby/httpheaders
 
 const
   hostPrefix = "__host-"

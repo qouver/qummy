@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lock order lint: responseQueueLock -> sendQueueLock, never the reverse.
 
-Only `dispatchStream` in `src/qummy/stream_registry.nim` may nest
+Only `dispatchStream` in `src/qummy/private/stream_registry.nim` may nest
 `sendQueueLock` inside `responseQueueLock`. Every other `sendQueueLock`
 block must never acquire `responseQueueLock`, directly or via a called proc.
 

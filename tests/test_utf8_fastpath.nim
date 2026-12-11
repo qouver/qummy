@@ -3,7 +3,7 @@
 ## decoder, at every alignment and every length, or WebSocket text frames would
 ## change meaning depending on where in the buffer they start.
 
-import qummy/internal
+import qummy/private/internal
 import std/strutils
 
 proc referenceValidUtf8(s: string): bool =

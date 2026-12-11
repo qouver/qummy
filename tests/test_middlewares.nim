@@ -1,7 +1,7 @@
 ## DX-2 / DX-4: `request.responseHeaders` merging and the opt-in middleware suite, pinned
 ## end-to-end over a real socket; a wrong `Set-Cookie` merge would silently drop a session cookie.
 
-import qummy, qummy/server_types, qummy/routers, qummy/middlewares, ./raw_tcp
+import qummy, qummy/private/server_types, qummy/routers, qummy/middlewares, ./raw_tcp
 import std/[atomics, json, locks, monotimes, os, sets, strutils, unicode]
 
 const port = Port(8141)

@@ -29,20 +29,20 @@ NEW_MODULE_MAX_LINES = 600
 # capped at NEW_MODULE_MAX_LINES. Never raise a ceiling to fit a change.
 BASELINE_FILE_LIMITS: dict[str, int] = {
     "src/qummy.nim": NEW_MODULE_MAX_LINES,
-    "src/qummy/reactor.nim": 1240,
-    "src/qummy/common.nim": NEW_MODULE_MAX_LINES,
-    "src/qummy/compression.nim": NEW_MODULE_MAX_LINES,
+    "src/qummy/private/reactor.nim": 1240,
+    "src/qummy/private/common.nim": NEW_MODULE_MAX_LINES,
+    "src/qummy/private/compression.nim": NEW_MODULE_MAX_LINES,
     "src/qummy/fileloggers.nim": NEW_MODULE_MAX_LINES,
-    "src/qummy/http_conn.nim": 900,
-    "src/qummy/http_parse.nim": NEW_MODULE_MAX_LINES,
-    "src/qummy/internal.nim": NEW_MODULE_MAX_LINES,
+    "src/qummy/private/http_conn.nim": 900,
+    "src/qummy/private/http_parse.nim": NEW_MODULE_MAX_LINES,
+    "src/qummy/private/internal.nim": NEW_MODULE_MAX_LINES,
     "src/qummy/multipart.nim": 900,
-    "src/qummy/response_io.nim": 925,
+    "src/qummy/private/response_io.nim": 925,
     "src/qummy/routers.nim": 900,
-    "src/qummy/server_types.nim": 900,
-    "src/qummy/workers.nim": 900,
-    "src/qummy/ws_conn.nim": NEW_MODULE_MAX_LINES,
-    "src/qummy/ws_frames.nim": NEW_MODULE_MAX_LINES,
+    "src/qummy/private/server_types.nim": 900,
+    "src/qummy/private/workers.nim": 900,
+    "src/qummy/private/ws_conn.nim": NEW_MODULE_MAX_LINES,
+    "src/qummy/private/ws_frames.nim": NEW_MODULE_MAX_LINES,
 }
 
 DUPLICATION_WINDOW_LINES = 10

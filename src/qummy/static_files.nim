@@ -5,12 +5,12 @@
 ## require it under the canonical root. Resolving the path first and opening
 ## after is a TOCTOU race a symlink swap wins; this direction closes it.
 
-import ./common, ./server_types, ./response_io, std/[
+import ./private/common, ./private/server_types, ./private/response_io, std/[
   os, strutils
 ], webby/httpheaders
 
 when defined(posix) and not defined(nimdoc):
-  import ./http_parse, ./static_encoding, posix
+  import ./private/http_parse, ./private/static_encoding, posix
 
 const
   maxResolvedPathLen = 4096

@@ -1,6 +1,6 @@
 ## Regression tests for `static_files.nim` (0.9.1 security & reliability fixes).
 
-import qummy, qummy/http_parse, qummy/static_files {.all.}, qummy/static_encoding {.all.}, ./raw_tcp
+import qummy, qummy/private/http_parse, qummy/static_files {.all.}, qummy/private/static_encoding {.all.}, ./raw_tcp
 import std/[os, strutils]
 when defined(posix):
   import std/posix

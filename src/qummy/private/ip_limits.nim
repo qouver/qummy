@@ -5,7 +5,7 @@
 ## their `/64`, which is the smallest block a single subscriber is normally
 ## given, so one host cannot open 2^64 connections past the cap.
 
-import ./server_types, ./trusted_proxy, std/[
+import ./server_types, ../trusted_proxy, std/[
   locks, monotimes, sysrand, tables
 ]
 

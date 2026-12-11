@@ -1,4 +1,4 @@
-import ./common, ./http_parse, ./server_types, std/[options, os, strutils, sysrand],
+import ./private/[common, http_parse, server_types], std/[options, os, strutils, sysrand],
   webby/httpheaders
 
 when defined(posix):

@@ -5,10 +5,9 @@ when not defined(nimdoc):
 when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
-import qummy/common, qummy/health, qummy/internal, qummy/ip_limits,
-    qummy/lifecycle, qummy/listener, qummy/metrics, qummy/reactor,
-    qummy/response_io, qummy/server_types, qummy/shutdown_signals,
-    qummy/trusted_proxy, qummy/workers, std/[atomics, cpuinfo, locks,
+import qummy/private/[common, internal, ip_limits, lifecycle, listener, reactor,
+    response_io, server_types, shutdown_signals, workers], qummy/health,
+    qummy/metrics, qummy/trusted_proxy, std/[atomics, cpuinfo, locks,
     monotimes, nativesockets, os, selectors, times],
     webby/[httpheaders, queryparams]
 

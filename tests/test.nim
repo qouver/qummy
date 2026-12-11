@@ -1,4 +1,4 @@
-import qummy {.all.}, qummy/http_parse, qummy/internal, qummy/server_types, std/[atomics, strutils]
+import qummy {.all.}, qummy/private/http_parse, qummy/private/internal, qummy/private/server_types, std/[atomics, strutils]
 
 block:
   var headers: HttpHeaders

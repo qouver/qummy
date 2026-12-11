@@ -60,25 +60,25 @@ mkdir -p "$OUT_DIR"
 # that must only ever ratchet up.
 MODULES=(
   "src/qummy/trusted_proxy.nim:test_trusted_proxy.nim"
-  "src/qummy/ip_limits.nim:test_per_peer_limit.nim"
+  "src/qummy/private/ip_limits.nim:test_per_peer_limit.nim"
   "src/qummy/ratelimit.nim:test_rate_limit.nim"
   "src/qummy/metrics.nim:test_metrics.nim"
   "src/qummy/cookies.nim:test_cookies.nim"
   "src/qummy/helpers.nim:test_helpers.nim"
   "src/qummy/middlewares.nim:test_middlewares.nim"
   "src/qummy/static_files.nim:test_sendfile.nim,test_static_files.nim"
-  "src/qummy/static_encoding.nim:test_static_files.nim"
+  "src/qummy/private/static_encoding.nim:test_static_files.nim"
   "src/qummy/health.nim:test_health.nim"
-  "src/qummy/listener.nim:test_unix_socket.nim,test_ipv6.nim"
+  "src/qummy/private/listener.nim:test_unix_socket.nim,test_ipv6.nim"
   "src/qummy/fileloggers.nim:test_fileloggers.nim,test_metrics.nim"
-  "src/qummy/log_escape.nim:test_fileloggers.nim,test_middlewares.nim"
-  "src/qummy/shutdown_signals.nim:test_sigterm.nim"
-  "src/qummy/lifecycle.nim:test_server_lifecycle.nim,test_multi_reactor.nim,test_close_drain.nim,test_unix_socket.nim"
-  "src/qummy/stream_registry.nim:test_stream_lifetime.nim,test_request_lifetime.nim,test_inline_stream_backpressure.nim,test_streaming_response.nim"
+  "src/qummy/private/log_escape.nim:test_fileloggers.nim,test_middlewares.nim"
+  "src/qummy/private/shutdown_signals.nim:test_sigterm.nim"
+  "src/qummy/private/lifecycle.nim:test_server_lifecycle.nim,test_multi_reactor.nim,test_close_drain.nim,test_unix_socket.nim"
+  "src/qummy/private/stream_registry.nim:test_stream_lifetime.nim,test_request_lifetime.nim,test_inline_stream_backpressure.nim,test_streaming_response.nim"
   # workers.nim (63%) and reactor.nim (55%) use ubuntu/epoll floors minus one
   # point because selector branches vary by OS. Only raise floors.
-  "src/qummy/workers.nim:test_worker_lanes.nim,test_multi_reactor.nim,test_handoff_wakeup_stress.nim:63"
-  "src/qummy/reactor.nim:test_read_drain.nim,test_http.nim:55"
+  "src/qummy/private/workers.nim:test_worker_lanes.nim,test_multi_reactor.nim,test_handoff_wakeup_stress.nim:63"
+  "src/qummy/private/reactor.nim:test_read_drain.nim,test_http.nim:55"
 )
 
 run_test() {

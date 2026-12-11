@@ -5,7 +5,7 @@
 ## key are both constant time. Inserting a new key does not sweep the table:
 ## it allocates one node and evicts from the LRU tail when its shard is full.
 
-import ./common, ./server_types, ./response_io, ./ip_limits,
+import ./private/[common, server_types, response_io, ip_limits],
   ./trusted_proxy, std/[
   locks, math, monotimes, tables
 ], webby/httpheaders

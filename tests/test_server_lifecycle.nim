@@ -2,7 +2,7 @@
 ## and `destroy(true)` returns after its worker join grace window when a worker
 ## is stuck.
 
-import qummy, qummy/server_types {.all.}, ./raw_tcp
+import qummy, qummy/private/server_types {.all.}, ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os]
 
 const port = Port(8143)
