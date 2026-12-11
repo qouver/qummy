@@ -291,6 +291,19 @@ class ApiSurfaceGateTest(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertEqual(defaults, [])
 
+    def test_object_field_default_is_not_a_retype(self) -> None:
+        old = gate.parse_module('type\n  Obj* = object\n    a*: string\n    b*: int\n')
+        new = gate.parse_module(
+            'type\n  Obj* = object\n    a*: string = "x = (y)"\n    b*: int = 2\n'
+        )
+        failures, _, defaults, _ = gate.diff_module("m.nim", old, new)
+        self.assertEqual(failures, [])
+        self.assertEqual(len(defaults), 2)
+
+        retyped = gate.parse_module('type\n  Obj* = object\n    a*: string\n    b*: int8 = 2\n')
+        failures, _, defaults, _ = gate.diff_module("m.nim", new, retyped)
+        self.assertEqual(sum("field retyped Obj.b" in line for line in failures), 1)
+
     def test_exact_waivers_scoped_to_baseline_ref(self) -> None:
         waivers = {"0.12.0": {"allow": ["m.nim: removed Obj.a"]}}
         rem, waived = gate.apply_waivers(["m.nim: removed Obj.a"], "0.12.0", waivers)

@@ -29,7 +29,8 @@ whole: routine headers span lines until the body `=` at paren depth 0, so a
 changed default (`permissions = 0o660`), a tightened `{.raises.}`, or a
 dropped `gcsafe` all count as signature changes. Object fields and enum
 members compare as sets: an added field or member is an addition (reported,
-not failed), a removed or retyped one fails the gate.
+not failed), a removed or retyped one fails the gate; a field that only
+gains or changes its default (`a*: int = 2`) is reported as `default-changed`.
 
 Modules are compared per file under src/, not via the facade's export lines:
 `export common` re-exports a whole module, so the module diff is the only
@@ -732,6 +733,7 @@ def _diff_type_sym(
     n: TypeEntry,
     failures: list[str],
     additions: list[str],
+    default_changes: list[str],
     deprecations: list[str],
 ) -> None:
     if o.kind != n.kind:
@@ -757,7 +759,17 @@ def _diff_type_sym(
     for field in sorted(set(n.members) - set(o.members)):
         additions.append(f"{name}: added {sym}.{field}")
     for field in sorted(set(o.members) & set(n.members)):
-        if o.members[field] != n.members[field]:
+        old_t, new_t = o.members[field], n.members[field]
+        if old_t == new_t:
+            continue
+        # A field default (`a*: int = 2`) is a default-value change, not a
+        # retype: wrapping in parens lets strip_defaults drop the `= ...`.
+        if strip_defaults(f"({old_t})") == strip_defaults(f"({new_t})"):
+            default_changes.append(
+                f"{name}: default changed {sym}.{field}"
+                f"\n    OLD {old_t[:120]}\n    NEW {new_t[:120]}"
+            )
+        else:
             failures.append(
                 f"{name}: field retyped {sym}.{field}"
                 f"\n    OLD {o.members[field][:120]}\n    NEW {n.members[field][:120]}"
@@ -853,7 +865,7 @@ def diff_module(
             before = len(failures)
             _diff_type_sym(
                 name, sym, old.types[sym], new_modules[target].types[sym],
-                failures, additions, deprecations,
+                failures, additions, default_changes, deprecations,
             )
             if len(failures) == before and relocated is not None:
                 relocated.append(f"{name}: relocated type {sym} -> {target} (re-exported)")
@@ -865,7 +877,7 @@ def diff_module(
     for sym in sorted(set(old.types) & set(new.types)):
         _diff_type_sym(
             name, sym, old.types[sym], new.types[sym],
-            failures, additions, deprecations,
+            failures, additions, default_changes, deprecations,
         )
     return failures, additions, default_changes, deprecations
 
