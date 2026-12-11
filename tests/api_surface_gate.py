@@ -596,6 +596,20 @@ def strip_defaults(sig: str) -> str:
     return re.sub(r"\s+([,)])", r"\1", re.sub(r"\s+", " ", "".join(out))).strip()
 
 
+# Decision D3 (0.14.0): the public API is the facade plus these modules.
+# Modules under src/qummy/private/ are internal and not scanned; any other
+# candidate module outside this list fails the gate until it is listed here
+# or moved under private/. Baseline modules outside private/ stay scanned,
+# so a module that leaves the public set reports as removed.
+PUBLIC_MODULES = frozenset(
+    ["src/qummy.nim"]
+    + [f"src/qummy/{m}.nim" for m in (
+        "cookies", "fileloggers", "health", "helpers", "metrics", "middlewares",
+        "multipart", "ratelimit", "routers", "static_files", "trusted_proxy",
+    )]
+)
+PRIVATE_PREFIX = "src/qummy/private/"
+
 VERSION_MODULE = "src/qummy/metrics.nim"
 VERSION_VALUE = re.compile(r'const qummyversion\* = "[^"\n]*"')
 
@@ -936,7 +950,12 @@ def main() -> int:
         old_dir.mkdir()
         new_dir.mkdir()
         old = extract(args.repo, args.old, old_dir)
-        new = extract(args.repo, args.new, new_dir)
+        all_new = extract(args.repo, args.new, new_dir)
+    old = {p: s for p, s in old.items() if not p.startswith(PRIVATE_PREFIX)}
+    new = {p: s for p, s in all_new.items() if p in PUBLIC_MODULES}
+    unlisted = sorted(
+        p for p in all_new if p not in new and not p.startswith(PRIVATE_PREFIX)
+    )
 
     failures: list[str] = []
     additions: list[str] = []
@@ -954,7 +973,7 @@ def main() -> int:
         else:
             f, a, d, dep = diff_module(
                 module, old[module], new[module],
-                new_modules=new, relocated=relocated,
+                new_modules=all_new, relocated=relocated,
             )
             failures.extend(f)
             additions.extend(a)
@@ -962,6 +981,10 @@ def main() -> int:
             deprecations.extend(dep)
 
     failures, waived = apply_waivers(failures, args.old, waivers_data)
+    failures.extend(
+        f"{module}: not in PUBLIC_MODULES; list it or move it under {PRIVATE_PREFIX}"
+        for module in unlisted
+    )
 
     # Unparsed export shapes are never waivable (fail-closed).
     for side, modules in (("baseline", old), ("candidate", new)):

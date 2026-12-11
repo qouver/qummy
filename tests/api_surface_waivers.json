@@ -147,7 +147,7 @@
     ]
   },
   "0.13.0": {
-    "note": "0.14.0 sanctioned breaking changes, documented in MIGRATING.md (0.13.x to 0.14.0): the deprecated stream shims and their reactor hooks are removed; the 0.13.0-deprecated serverConfig(), request.responded(), RateLimiter.destroy() and the PathParams toBase converters are removed; the 3-arg afterRecvHttp overload and rejectForCapacity are removed; rejectHttp returns nothing; headerContainsToken takes headers by value; httpDateOf and unquoteEtag are removed; nine internal helpers are unexported; DataEntry.closeFrameSent is removed. The lfJson entry is a gate false positive: the enum member is kept and only the deprecated pragma was added, which the gate parser does not read.",
+    "note": "0.14.0 sanctioned breaking changes, documented in MIGRATING.md (0.13.x to 0.14.0): the deprecated stream shims and their reactor hooks are removed; the 0.13.0-deprecated serverConfig(), request.responded(), RateLimiter.destroy() and the PathParams toBase converters are removed; the 3-arg afterRecvHttp overload and rejectForCapacity are removed; rejectHttp returns nothing; headerContainsToken takes headers by value; httpDateOf and unquoteEtag are removed; nine internal helpers are unexported; DataEntry.closeFrameSent is removed. The lfJson entry is a gate false positive: the enum member is kept and only the deprecated pragma was added, which the gate parser does not read. Each 'module removed' entry is an internal module that moved to src/qummy/private/ in 0.14.0 (decision D3); import qummy instead, see MIGRATING.md.",
     "allow": [
       "src/qummy/fileloggers.nim: removed LogFormat.lfJson",
       "src/qummy/http_conn.nim: signature changed afterRecvHttp\n    OLD proc afterrecvhttp*( reactor: Reactor, clientsocket: Sockethandle, dataentry: Dataentry ): bool {.raises: [], gcsafe.}",
@@ -180,7 +180,25 @@
       "src/qummy.nim: removed routine serverConfig (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
       "src/qummy/common.nim: removed routine toBase (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
       "src/qummy/ratelimit.nim: removed routine destroy (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
-      "src/qummy/server_types.nim: removed routine responded (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)"
+      "src/qummy/server_types.nim: removed routine responded (deprecated at the baseline; MIGRATING.md requires one minor release of deprecation notice before removal: confirm that window has passed and record the removal in the changelog)",
+      "src/qummy/common.nim: module removed",
+      "src/qummy/compression.nim: module removed",
+      "src/qummy/http_conn.nim: module removed",
+      "src/qummy/http_parse.nim: module removed",
+      "src/qummy/internal.nim: module removed",
+      "src/qummy/ip_limits.nim: module removed",
+      "src/qummy/lifecycle.nim: module removed",
+      "src/qummy/listener.nim: module removed",
+      "src/qummy/log_escape.nim: module removed",
+      "src/qummy/reactor.nim: module removed",
+      "src/qummy/response_io.nim: module removed",
+      "src/qummy/server_types.nim: module removed",
+      "src/qummy/shutdown_signals.nim: module removed",
+      "src/qummy/static_encoding.nim: module removed",
+      "src/qummy/stream_registry.nim: module removed",
+      "src/qummy/workers.nim: module removed",
+      "src/qummy/ws_conn.nim: module removed",
+      "src/qummy/ws_frames.nim: module removed"
     ]
   }
 }
