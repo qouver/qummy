@@ -2,8 +2,10 @@
 
 Qummy is a multithreaded HTTP/1.1 and WebSocket server in Nim, and the
 maintained fork of [Mummy](https://github.com/guzba/mummy). Bug fixes, test
-coverage and compatibility work are welcome. Feature requests are judged
-against the upstream API, which Qummy keeps.
+coverage and compatibility work are welcome. Qummy no longer keeps the
+upstream API, and 0.14.0 accepts breaking changes. Feature requests are judged
+against the restraint rule (standard, demanded, cheap to keep correct), and API
+changes follow the policy in [MIGRATING.md](MIGRATING.md).
 
 Read [SECURITY.md](SECURITY.md) before reporting anything that looks like a
 vulnerability. Never open a public issue for one.
