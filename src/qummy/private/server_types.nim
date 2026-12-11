@@ -60,10 +60,11 @@ let
   listenBacklogLen* =
     when defined(posix): 4096'i32
     else: min(SOMAXCONN.int32, 4096'i32)
+
+const
   http10* = "HTTP/1.0"
   http11* = "HTTP/1.1"
-
-const peerLimiterShards* = 64
+  peerLimiterShards* = 64
   ## Shard count for the per-peer connection cap. More shards trade memory for
   ## less lock contention on the accept path; 64 is plenty.
 

@@ -147,14 +147,14 @@ proc parseRequestLine(
   if httpVersionLen != 8:
     status = prClose
     return false
-  {.gcsafe.}:
-    if equalMem(dataEntry.recvBuf[space2 + 1].addr, http11[0].unsafeAddr, 8):
-      dataEntry.requestState.httpVersion = Http11
-    elif equalMem(dataEntry.recvBuf[space2 + 1].addr, http10[0].unsafeAddr, 8):
-      dataEntry.requestState.httpVersion = Http10
-    else:
-      status = prClose
-      return false
+  template version: untyped = dataEntry.recvBuf.toOpenArray(space2 + 1, space2 + 8)
+  if version == http11:
+    dataEntry.requestState.httpVersion = Http11
+  elif version == http10:
+    dataEntry.requestState.httpVersion = Http10
+  else:
+    status = prClose
+    return false
   true
 
 proc parseHeaderField(

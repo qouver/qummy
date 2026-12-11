@@ -179,9 +179,7 @@ proc nextRequestId(): string {.raises: [], gcsafe.} =
   ## Mixes monotonic ticks with a process-wide atomic sequence counter so
   ## concurrent worker threads never collide on generated request IDs.
   let ticks = uint64(getMonoTime().ticks)
-  var seqNum: uint64
-  {.gcsafe.}:
-    seqNum = requestIdCounter.fetchAdd(1'u64, moRelaxed)
+  let seqNum = requestIdCounter.fetchAdd(1'u64, moRelaxed)
   toHex(ticks) & "-" & toHex(seqNum)
 
 proc requestIdMiddleware*(
