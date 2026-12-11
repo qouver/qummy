@@ -125,6 +125,33 @@ when defined(posix):
       joinThread(threads[i])
     echo "one SIGTERM closed both concurrent servers"
 
+  proc sigactionQuery(sig: cint, act: ptr Sigaction, old: var Sigaction): cint
+    {.importc: "sigaction", header: "<signal.h>".}
+
+  proc overlapRound() =
+    ## Overlapping `serve` calls share one handler install: closing the first
+    ## must leave SIGTERM draining the second (before the fix it restored
+    ## SIG_DFL, so this kill terminated the test), and only the last to
+    ## return restores the default disposition.
+    for flag in multiReturned.mitems:
+      flag.store(false, moRelease)
+    var servers: array[2, Server]
+    var threads: array[2, Thread[tuple[server: Server, port: Port, idx: int]]]
+    for i in 0 ..< 2:
+      servers[i] = newServer(okHandler, nil, nil, smallConfig())
+      createThread(threads[i], serveOne, (servers[i], multiPorts[i], i))
+    for server in servers:
+      server.waitUntilReady()
+    servers[0].close()
+    joinThread(threads[0])
+    doAssert kill(getpid(), SIGTERM) == 0
+    joinThread(threads[1])
+    var current: Sigaction
+    doAssert sigactionQuery(SIGTERM, nil, current) == 0
+    doAssert current.sa_handler == SIG_DFL,
+      "SIGTERM handler not restored after the last serve returned"
+    echo "SIGTERM drained the second server after the first closed"
+
   proc serveUnixThread(arg: tuple[server: Server, path: string]) {.thread.} =
     arg.server.serveUnix(arg.path)
 
@@ -147,6 +174,7 @@ when defined(posix):
   round(SIGHUP, "SIGHUP")
   multiServerRound()
   unixRound()
+  overlapRound()
 else:
   echo "SIGTERM handling is POSIX-only (SetConsoleCtrlHandler is out of " &
     "scope); skipping on this target"

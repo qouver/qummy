@@ -5,9 +5,10 @@
 ## instead of terminating the process outright. The handler sets an atomic
 ## flag (the one operation safe in a signal context), and a watcher thread
 ## calls `close()`, which is safe to call concurrently while the server
-## runs. `serve` restores the previous handlers when it returns. Signals are
-## process-wide and the flag stays set, so one SIGTERM closes every watching
-## server in the process, matching a supervisor stopping the whole process.
+## runs. The last `serve` to return restores the previous handlers. Signals
+## are process-wide and the flag stays set while any watch is active, so one
+## SIGTERM closes every watching server in the process, matching a
+## supervisor stopping the whole process.
 ## There is no config reload; restart the process to reload configuration.
 ##
 ## On Windows this module is empty: the equivalent (`SetConsoleCtrlHandler`)
@@ -16,7 +17,7 @@
 
 when defined(posix) and not defined(nimdoc):
   import ./server_types
-  import std/[atomics, os, posix]
+  import std/[atomics, locks, os, posix]
 
   type
     ShutdownSignalWatch* = ptr ShutdownSignalWatchObj
@@ -26,10 +27,17 @@ when defined(posix) and not defined(nimdoc):
       closeProc: proc (server: Server) {.nimcall, raises: [], gcsafe.}
         ## nimcall: no closure env, so `deallocShared` needs no `=destroy`.
       done: Atomic[bool]
-      oldTerm, oldHup: Sigaction
       thread: Thread[ShutdownSignalWatch]
 
-  var shutdownSignalSeen {.global.}: Atomic[bool]
+  var
+    shutdownSignalSeen {.global.}: Atomic[bool]
+    watchLock: Lock
+    activeWatches {.guard: watchLock.}: int
+      ## Concurrent `serve` calls share one install: the first saves the
+      ## previous handlers, the last restores them (out-of-order restores
+      ## would leave SIG_DFL under a live server).
+    savedTerm {.guard: watchLock.}, savedHup {.guard: watchLock.}: Sigaction
+  initLock(watchLock)
 
   proc onShutdownSignal(sig: cint) {.noconv.} =
     # Async-signal-safe: performs one atomic store.
@@ -42,6 +50,38 @@ when defined(posix) and not defined(nimdoc):
         return
       sleep(25)
 
+  proc acquireHandlers(): bool {.raises: [], gcsafe.} =
+    ## Counts one more watch; the first installs the handlers and saves the
+    ## previous ones. The flag is cleared only then, so a signal pending for
+    ## an already running watch is never lost.
+    withLock watchLock:
+      if activeWatches == 0:
+        shutdownSignalSeen.store(false, moRelease)
+        var action: Sigaction
+        action.sa_handler = onShutdownSignal
+        action.sa_flags = SA_RESTART
+        discard sigemptyset(action.sa_mask) # cannot fail on a zeroed Sigaction
+        let
+          termOk = sigaction(SIGTERM, action, savedTerm) == 0
+          hupOk = sigaction(SIGHUP, action, savedHup) == 0
+        if not (termOk and hupOk):
+          # Roll back a partial install; a failed sigaction is unactionable.
+          if termOk:
+            discard sigaction(SIGTERM, savedTerm, nil) # best-effort rollback
+          if hupOk:
+            discard sigaction(SIGHUP, savedHup, nil) # best-effort rollback
+          return false
+      inc activeWatches
+      result = true
+
+  proc releaseHandlers() {.raises: [], gcsafe.} =
+    ## Drops one watch; the last restores the handlers the first one saved.
+    withLock watchLock:
+      dec activeWatches
+      if activeWatches == 0:
+        discard sigaction(SIGTERM, savedTerm, nil) # restore is best-effort
+        discard sigaction(SIGHUP, savedHup, nil) # restore is best-effort
+
   proc installShutdownSignalWatch*(
     server: Server,
     closeProc: proc (server: Server) {.nimcall, raises: [], gcsafe.}
@@ -51,49 +91,33 @@ when defined(posix) and not defined(nimdoc):
     ## `close()`, so a signal runs the full shutdown drain. Returns nil if
     ## signal installation or watcher thread startup fails; serving then
     ## proceeds without signal handling.
-    shutdownSignalSeen.store(false, moRelease)
+    if not acquireHandlers():
+      return nil
     result = cast[ShutdownSignalWatch](
       allocShared0(sizeof(ShutdownSignalWatchObj))
     )
     result.server = server
     result.closeProc = closeProc
-    var action: Sigaction
-    action.sa_handler = onShutdownSignal
-    action.sa_flags = SA_RESTART
-    discard sigemptyset(action.sa_mask) # cannot fail on a zeroed Sigaction
-    let
-      termOk = sigaction(SIGTERM, action, result.oldTerm) == 0
-      hupOk = sigaction(SIGHUP, action, result.oldHup) == 0
-    if not (termOk and hupOk):
-      # Roll back a partial install; a failed sigaction here is unactionable.
-      if termOk:
-        discard sigaction(SIGTERM, result.oldTerm, nil) # best-effort rollback
-      if hupOk:
-        discard sigaction(SIGHUP, result.oldHup, nil) # best-effort rollback
-      deallocShared(result)
-      return nil
     try:
       createThread(result.thread, watchLoop, result)
     except ResourceExhaustedError:
-      discard sigaction(SIGTERM, result.oldTerm, nil) # unactionable here
-      discard sigaction(SIGHUP, result.oldHup, nil) # unactionable here
+      releaseHandlers()
       deallocShared(result)
       return nil
 
   proc stopShutdownSignalWatch*(
     watch: var ShutdownSignalWatch
   ) {.raises: [], gcsafe.} =
-    ## Stops the watcher thread and restores the previously installed signal
-    ## handlers, then nils the handle so a second call is a no-op. `serve`
-    ## stops the watch before the server is destroyed (and defers a stop for
-    ## the error paths), so the watcher can never call `close()` on a freed
-    ## server; a nil watch is a no-op.
+    ## Stops the watcher thread, restores the previous signal handlers once
+    ## no other watch is active, then nils the handle so a second call is a
+    ## no-op. `serve` stops the watch before the server is destroyed (and
+    ## defers a stop for the error paths), so the watcher can never call
+    ## `close()` on a freed server; a nil watch is a no-op.
     if watch == nil:
       return
     watch.done.store(true, moRelease)
     joinThread(watch.thread)
-    discard sigaction(SIGTERM, watch.oldTerm, nil) # restore is best-effort
-    discard sigaction(SIGHUP, watch.oldHup, nil) # restore is best-effort
+    releaseHandlers()
     deallocShared(watch)
     watch = nil
 
