@@ -496,7 +496,9 @@ proc respond*(
 
   if not isInformational and request.responseHeaders.len > 0:
     mergeResponseHeaders(headers, request.responseHeaders)
-  let problem = responseProblem(statusCode, headers)
+  # RFC 6455 4.2.2: a 101 only follows the handshake checks in upgradeToWebSocket.
+  let problem = if statusCode == 101 and not request.impl.wsUpgradeAccepted:
+    "101 outside upgradeToWebSocket()" else: responseProblem(statusCode, headers)
   if problem.len > 0:
     request.refuseResponse(problem)
     return
@@ -510,7 +512,7 @@ proc respond*(
 
   # Single pass over caller-supplied response headers instead of repeated scans.
   var
-    respClose, hasDate, hasContentEncoding, hasContentLength, isWsUpgrade: bool
+    respClose, hasDate, hasContentEncoding, hasContentLength: bool
     skipCompressionByType, hasStrongEtag, hasTransferEncoding: bool
   for (k, v) in headers:
     if cmpIgnoreCase(k, "Connection") == 0:
@@ -532,9 +534,6 @@ proc respond*(
       while s < v.len and v[s] in whitespace: inc s
       if s < v.len and not (s + 1 < v.len and v[s] == 'W' and v[s + 1] == '/'):
         hasStrongEtag = true
-    elif cmpIgnoreCase(k, "Upgrade") == 0:
-      if not isWsUpgrade and valueContainsToken(v, "websocket"):
-        isWsUpgrade = true
   if hasTransferEncoding:
     # RFC 9112 6.1: the body is sent whole, so it is framed by Content-Length only.
     headers.toBase.keepItIf(cmpIgnoreCase(it[0], "Transfer-Encoding") != 0)
@@ -574,7 +573,7 @@ proc respond*(
   else:
     encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
     encodedResponse.buffer2 = move body
-  encodedResponse.isWebSocketUpgrade = isWsUpgrade
+  encodedResponse.isWebSocketUpgrade = statusCode == 101
 
   if statusCode < 100 or statusCode >= 200:
     request.responseStatus = statusCode
@@ -834,6 +833,7 @@ proc upgradeToWebSocket*(
   headers["Upgrade"] = "websocket"
   headers["Sec-WebSocket-Accept"] = base64.encode(hash)
 
+  request.impl.wsUpgradeAccepted = true
   request.respond(101, headers)
 
 

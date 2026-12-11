@@ -1,6 +1,7 @@
 ## Socket-free checks on what `respond` puts on the wire, through the internal
 ## `deliverResponse` delivery port: framing headers (RFC 9112 6.1) and
-## field-name / status-code validity (RFC 9110 5.1, 15).
+## field-name / status-code validity (RFC 9110 5.1, 15), and the WebSocket
+## switch (RFC 6455 4.2.2).
 
 import qummy/private/common, qummy/private/response_io,
   qummy/private/server_types, std/strutils, webby/httpheaders
@@ -69,5 +70,27 @@ block invalidResponsesFailClosed:
     doAssert "Bad" notin w and "Split" notin w and "Injected" notin w, w
     doAssert req.responseStatus == 500
     doAssert captured[0].closeConnection
+
+block upgradeHeaderDoesNotSwitchProtocols:
+  # RFC 6455 4.2.2: only upgradeToWebSocket, after its handshake checks, may
+  # move a connection to frames. Anything else stays plain HTTP.
+  var headers: HttpHeaders
+  headers["Upgrade"] = "websocket"
+  headers["Connection"] = "Upgrade"
+  captured.setLen(0)
+  let ok = newTestRequest()
+  defer: freeTestRequest(ok)
+  ok.respond(200, headers, "plain")
+  doAssert captured.len == 1
+  doAssert not captured[0].isWebSocketUpgrade
+  doAssert wire(0).startsWith("HTTP/1.1 200 \r\n"), wire(0)
+
+  captured.setLen(0)
+  let handBuilt = newTestRequest()
+  defer: freeTestRequest(handBuilt)
+  handBuilt.respond(101, headers)
+  doAssert captured.len == 1
+  doAssert not captured[0].isWebSocketUpgrade
+  doAssert wire(0).startsWith("HTTP/1.1 500 \r\n"), wire(0)
 
 echo "test_response_framing: OK"

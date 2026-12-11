@@ -104,6 +104,7 @@ type
     streamSerial*: uint64 ## Serial of the stream this request started (0 = none); copied by the termination fallback.
     requestGeneration*: uint64 ## Per-request generation stamp (0 = inactive/pooled).
     deliverResponse*: DeliverResponseProc ## Optional internal delivery port (socket-free tests).
+    wsUpgradeAccepted*: bool ## Set by `upgradeToWebSocket`: the only way a 101 is sent.
 
   RequestObj* = object
     httpVersion*: HttpVersion ## HTTP version from the request line.
