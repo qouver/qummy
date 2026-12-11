@@ -345,6 +345,25 @@ proc validHost*(v: string): bool {.raises: [], gcsafe.} =
       return false
   true
 
+proc targetAuthority*(
+  uri: string, first, stop: var int
+): bool {.raises: [], gcsafe.} =
+  ## RFC 9112 3.2.2: for an absolute-form target (`scheme://authority...`)
+  ## sets `uri[first ..< stop]` to the authority and returns true. Any other
+  ## form (origin, asterisk, a scheme without `//`) returns false.
+  if uri.len == 0 or uri[0] notin {'a'..'z', 'A'..'Z'}:
+    return false
+  var i = 1
+  while i < uri.len and uri[i] in {'a'..'z', 'A'..'Z', '0'..'9', '+', '-', '.'}:
+    inc i
+  if i + 2 >= uri.len or uri[i] != ':' or uri[i + 1] != '/' or uri[i + 2] != '/':
+    return false
+  first = i + 3
+  stop = first
+  while stop < uri.len and uri[stop] notin {'/', '?', '#'}:
+    inc stop
+  true
+
 proc formatHttpDate*(sec: int64): string {.raises: [], gcsafe.} =
   ## The IMF-fixdate of RFC 9110 5.6.7 for `sec` seconds since the Unix
   ## epoch: always 29 bytes, the year zero-padded to 4 digits. Shared by

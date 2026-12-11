@@ -1,5 +1,6 @@
 ## P1-06, P1-07, P1-08, P1-16, P2-01: chunk extension and trailer validation, HTTP/1.0 Host and
-## Transfer-Encoding rejection, 101 exempt from Connection: close, and 304/204/1xx carry no body.
+## Transfer-Encoding rejection, absolute-form authority over Host, 101 exempt from
+## Connection: close, and 304/204/1xx carry no body.
 
 import qummy, ./raw_ws
 import std/[nativesockets, strutils]
@@ -22,6 +23,8 @@ proc handler(request: Request) {.gcsafe.} =
     request.respond(204, body = "must-not-appear")
   of "/ws":
     discard request.upgradeToWebSocket()
+  of "/host":
+    request.respond(200, body = request.headers["Host"])
   else:
     request.respond(200, body = "ok")
 
@@ -96,6 +99,19 @@ try:
     let oneHost = exchange(port, "GET / HTTP/1.0\r\nHost: example.com\r\nConnection: close\r\n\r\n")
     doAssert oneHost.startsWith("HTTP/1.1 200"), repr(oneHost)
   echo "  HTTP/1.0 Host validation: ok"
+
+  # 3b. An absolute-form target's authority replaces Host.
+  block:
+    let absolute = exchange(port,
+      "GET http://a.example/host HTTP/1.1\r\nHost: b.example\r\nConnection: close\r\n\r\n"
+    )
+    doAssert absolute.startsWith("HTTP/1.1 200") and bodyOf(absolute) == "a.example",
+      repr(absolute)
+    let userinfo = exchange(port,
+      "GET http://u@a.example/host HTTP/1.1\r\nHost: a.example\r\nConnection: close\r\n\r\n"
+    )
+    doAssert userinfo.startsWith("HTTP/1.1 400"), repr(userinfo)
+  echo "  absolute-form authority overrides Host: ok"
 
   # 4. P1-08: Transfer-Encoding on HTTP/1.0 rejected with 400.
   block:

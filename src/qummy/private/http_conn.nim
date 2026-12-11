@@ -365,6 +365,19 @@ proc parseHeaders(
     status = prRejected
     return false
 
+  var authorityStart, authorityStop: int
+  if targetAuthority(dataEntry.requestState.uri, authorityStart, authorityStop):
+    # RFC 9112 3.2.2: for an absolute-form target the server MUST ignore Host
+    # and use the target's authority, so Host readers see the routed host.
+    let authority =
+      dataEntry.requestState.uri[authorityStart ..< authorityStop]
+    if not validHost(authority):
+      server.log(DebugLevel, "Dropped connection, malformed target authority")
+      reactor.rejectHttp(clientSocket, dataEntry, 400)
+      status = prRejected
+      return false
+    dataEntry.requestState.headers["Host"] = authority
+
   if unknownExpect:
     server.log(DebugLevel, "Rejected connection, unsupported Expect header")
     reactor.rejectHttp(clientSocket, dataEntry, 417)
