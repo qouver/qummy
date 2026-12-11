@@ -357,16 +357,17 @@ moved under `qummy/private/` and is internal: it can change in any release.
 
 ### Deprecated stream procs removed
 
-The `ResponseStream` procs deprecated in 0.13.0 are gone. Use the
-`qummy/private/stream_registry` procs instead. The replacements take the same arguments,
-except `unregisterStream`, which adds an optional `expectedGen` (default 0).
+The `ResponseStream` procs deprecated in 0.13.0 are gone. They were reactor
+plumbing, exported by accident. Stream from a handler with the public API:
+`startStream`, `writeChunk` and `finish`. The `qummy/private/stream_registry`
+procs behind them have no stability promise.
 
-| Removed | Use |
+| Removed | Public replacement |
 | --- | --- |
-| `clearActiveStream` | `stream_registry.unregisterStream` |
-| `streamRegistered` | `stream_registry.isStreamRegistered` |
-| `isStreamAlive` | `stream_registry.isStreamOpen` |
-| `enqueueStreamBuffer` | `stream_registry.dispatchStream` |
+| `clearActiveStream` | `finish` (or let the handler return) |
+| `streamRegistered` | none needed: check the response you own |
+| `isStreamAlive` | none needed: `writeChunk` reports a closed stream |
+| `enqueueStreamBuffer` | `writeChunk` |
 
 The reactor hook fields and the `ClearStreamProc`, `EnqueueStreamProc` and
 `StreamRegisteredProc` types that served them are internal and removed too.
