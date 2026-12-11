@@ -61,6 +61,12 @@ type
     tempFilePath*: Option[string] ## Path to randomized temp file inside `tempDir` when `size > memoryThreshold`.
     size*: int ## Total decoded byte length of this part.
 
+  MultipartConfig* = object
+    ## Options for `decodeMultipartToDir`; the defaults match its parameters.
+    tempDir*: string ## Directory for spilled parts; set it, there is no default.
+    memoryThreshold*: int = 64 * 1024
+    maxParts*: int = defaultMaxParts
+
 proc cMemchr(
   s: pointer,
   c: cint,
@@ -664,3 +670,15 @@ proc decodeMultipartToDir*(
       if curEntry.tempFilePath.isSome:
         discard tryRemoveFile(curEntry.tempFilePath.get)
       cleanup(entries)
+
+proc decodeMultipartToDir*(
+  request: Request,
+  config: MultipartConfig
+): seq[SpilledMultipartEntry] {.raises: [QummyError, IOError, OSError].} =
+  ## `decodeMultipartToDir` with its options taken from `config`.
+  decodeMultipartToDir(
+    request,
+    config.tempDir,
+    memoryThreshold = config.memoryThreshold,
+    maxParts = config.maxParts
+  )
