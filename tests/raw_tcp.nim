@@ -48,7 +48,7 @@ proc openTcpSocket*(
 
 proc sendAll*(socket: SocketHandle, data: string) =
   ## Sends all of `data`, looping over short writes: one `send` can return
-  ## less than asked on a loaded host, and a silently truncated body used to
+  ## less than asked on a loaded host, and a silently truncated body would
   ## surface as a confusing timeout further down the test.
   var sent = 0
   while sent < data.len:
