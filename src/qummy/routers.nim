@@ -655,7 +655,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
       var
         matchedSomeRoute = false
         allowed: seq[string]
-        autoHeadGet: RequestHandler
+        autoHeadGet: ptr RequestHandler
 
       if compiledStatic.len > 0:
         compiledStatic.withValue(request.path, entry):
@@ -672,7 +672,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
             for pair in entry.handlers:
               if pair[0] == "GET":
                 if entry.hasLaterFallback:
-                  autoHeadGet = pair[1]
+                  autoHeadGet = pair[1].unsafeAddr # no shared-env RC copy
                 else:
                   request.pathParams.clear()
                   pair[1](request)
@@ -718,7 +718,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
           # entry's GET now answers, ahead of any fallback GET retry to
           # match the static-before-fallback precedence of GET dispatch.
           request.pathParams.clear()
-          autoHeadGet(request)
+          autoHeadGet[](request)
           return
 
         if autoHead and request.httpMethod == "HEAD":
