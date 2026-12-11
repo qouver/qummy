@@ -2,7 +2,10 @@
 """Docs voice lint: no em/en dashes, no marketing filler in tracked prose.
 
 Scope: tracked prose docs (README.md, CONTRIBUTING.md, SECURITY.md,
-MIGRATING.md, CHANGELOG.md, CODE_OF_CONDUCT.md, docs/*.md).
+MIGRATING.md, CHANGELOG.md, CODE_OF_CONDUCT.md, AGENTS.md, docs/*.md,
+.github/pull_request_template.md) and full-line `#` comments in tracked
+*.nim, *.py and *.sh files under src/, tests/, examples/ and bench/. Trailing
+comments and string literals are not scanned.
 
 Rules:
   a. No em dashes or en dashes in prose. Fenced code blocks, inline code
@@ -27,7 +30,11 @@ TOP_LEVEL_DOCS = (
     "MIGRATING.md",
     "CHANGELOG.md",
     "CODE_OF_CONDUCT.md",
+    "AGENTS.md",
+    ".github/pull_request_template.md",
 )
+CODE_DIRS = ("src", "tests", "examples", "bench")
+CODE_SUFFIXES = {".nim", ".py", ".sh"}
 
 DASH = re.compile(r"[—–]")
 MARKETING = re.compile(
@@ -45,6 +52,27 @@ def tracked_docs() -> list[pathlib.Path]:
     docs = [ROOT / name for name in TOP_LEVEL_DOCS]
     docs.extend(sorted((ROOT / "docs").glob("*.md")))
     return [path for path in docs if path.is_file()]
+
+
+def code_files() -> list[pathlib.Path]:
+    files: list[pathlib.Path] = []
+    for name in CODE_DIRS:
+        for path in sorted((ROOT / name).rglob("*")):
+            if path.suffix in CODE_SUFFIXES and path.is_file():
+                files.append(path)
+    return files
+
+
+def comment_lines(path: pathlib.Path) -> list[tuple[int, str]]:
+    """Return full-line `#` comments, minus a shebang line."""
+    lines: list[tuple[int, str]] = []
+    for number, raw in enumerate(
+        path.read_text(errors="ignore").splitlines(), start=1
+    ):
+        stripped = raw.lstrip()
+        if stripped.startswith("#") and not stripped.startswith("#!"):
+            lines.append((number, stripped))
+    return lines
 
 
 def prose_lines(path: pathlib.Path) -> list[tuple[int, str]]:
@@ -73,9 +101,12 @@ def prose_lines(path: pathlib.Path) -> list[tuple[int, str]]:
 def main() -> int:
     violations: list[str] = []
     docs = tracked_docs()
-    for path in docs:
+    sources = code_files()
+    scanned = [(path, prose_lines(path)) for path in docs]
+    scanned += [(path, comment_lines(path)) for path in sources]
+    for path, lines in scanned:
         rel = path.relative_to(ROOT)
-        for number, line in prose_lines(path):
+        for number, line in lines:
             if DASH.search(DASH_ONLY_CELL.sub("|", line)):
                 violations.append(f"{rel}:{number}: dash: {line.strip()}")
             marketing = MARKETING.search(line)
@@ -89,7 +120,7 @@ def main() -> int:
         for violation in violations:
             print(f"  {violation}")
         return 1
-    print(f"docs lint: OK ({len(docs)} tracked prose docs)")
+    print(f"docs lint: OK ({len(docs)} prose docs, {len(sources)} source files)")
     return 0
 
 
