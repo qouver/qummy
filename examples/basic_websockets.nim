@@ -1,5 +1,8 @@
 import qummy, qummy/routers
 
+## This example shows a WebSocket upgrade that sends one message to a browser.
+## Run: nim c -r --threads:on --mm:orc examples/basic_websockets.nim
+
 proc indexHandler(request: Request) =
   var headers: HttpHeaders
   headers["Content-Type"] = "text/html"
