@@ -176,6 +176,28 @@ proc updateQ*(dst: var int, q: int) {.inline, raises: [], gcsafe.} =
   elif dst != 0 and q > dst:
     dst = q
 
+proc qParam(v: string, semi, comma: int): int {.inline, raises: [], gcsafe.} =
+  ## Returns the `q` of the parameters in `v[semi + 1 ..< comma]`: `1000`
+  ## when absent, `0` once any `q` is `0` or invalid, else the last `q`.
+  result = 1000
+  var pStart = semi + 1
+  while pStart < comma:
+    var nextSemi = v.find(';', start = pStart, last = comma - 1)
+    if nextSemi == -1:
+      nextSemi = comma
+    let eq = if nextSemi > pStart: v.find('=', start = pStart, last = nextSemi - 1) else: -1
+    var
+      pnStart = pStart
+      pnEnd = eq
+    if eq != -1:
+      trimOws(v, pnStart, pnEnd)
+    if eq != -1 and eqIgnoreCaseSlice(v, pnStart, pnEnd - pnStart, "q"):
+      let parsed = parseQValue(v, eq + 1, nextSemi)
+      if parsed <= 0:
+        return 0
+      result = parsed
+    pStart = nextSemi + 1
+
 iterator acceptEncodingItems*(
   v: string
 ): tuple[start, len, q: int] {.inline, raises: [], gcsafe.} =
@@ -186,39 +208,13 @@ iterator acceptEncodingItems*(
     var comma = v.find(',', start = first)
     if comma == -1:
       comma = v.len
-    if comma > first:
-      let
-        semi = v.find(';', start = first, last = comma - 1)
-        codingEnd = if semi == -1: comma else: semi
-      var
-        cStart = first
-        cEnd = codingEnd
-      trimOws(v, cStart, cEnd)
-      let cLen = cEnd - cStart
-      if cLen > 0:
-        var q = 1000
-        if semi != -1:
-          var pStart = semi + 1
-          while pStart < comma:
-            var nextSemi = v.find(';', start = pStart, last = comma - 1)
-            if nextSemi == -1:
-              nextSemi = comma
-            if nextSemi > pStart:
-              let eq = v.find('=', start = pStart, last = nextSemi - 1)
-              if eq != -1:
-                var
-                  pnStart = pStart
-                  pnEnd = eq
-                trimOws(v, pnStart, pnEnd)
-                if eqIgnoreCaseSlice(v, pnStart, pnEnd - pnStart, "q"):
-                  let parsed = parseQValue(v, eq + 1, nextSemi)
-                  if parsed < 0:
-                    q = 0
-                    break
-                  if q != 0:
-                    q = parsed
-            pStart = nextSemi + 1
-        yield (cStart, cLen, q)
+    let semi = if comma > first: v.find(';', start = first, last = comma - 1) else: -1
+    var
+      cStart = first
+      cEnd = if semi == -1: comma else: semi
+    trimOws(v, cStart, cEnd)
+    if cEnd > cStart:
+      yield (cStart, cEnd - cStart, if semi == -1: 1000 else: qParam(v, semi, comma))
     first = comma + 1
 
 proc validIpv4Suffix(v: string, start, stop: int): bool {.raises: [], gcsafe.} =

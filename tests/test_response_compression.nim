@@ -2,7 +2,7 @@
 ## compression skips a response whose length the caller already stated, and
 ## still adds the header when the caller did not.
 
-import qummy, qummy/private/compression, ./raw_tcp, zippy
+import qummy, qummy/private/[compression, http_parse], ./raw_tcp, zippy
 import std/nativesockets
 
 const port = Port(8126)
@@ -293,6 +293,20 @@ block:
   doAssert uncompress(compressBody("hello deflate", ceDeflate), dfZlib) == "hello deflate"
   doAssert compressBody("plain", ceNone) == "plain"
   echo "  compressBody QummyError effect contract: PASS"
+
+block:
+  # acceptEncodingItems q parameter: absent is 1000, a 0 or invalid q is
+  # sticky 0, otherwise the last q wins; empty items are skipped.
+  proc items(v: string): seq[(int, int, int)] =
+    for t in acceptEncodingItems(v): result.add t
+  doAssert items("gzip") == @[(0, 4, 1000)]
+  doAssert items(",, gzip ,") == @[(3, 4, 1000)]
+  doAssert items("gzip; Q =0.3") == @[(0, 4, 300)]
+  doAssert items("gzip;q=0.5;q=0.8") == @[(0, 4, 800)]
+  doAssert items("gzip;q=0;q=1") == @[(0, 4, 0)]
+  doAssert items("gzip;q=x;q=1") == @[(0, 4, 0)]
+  doAssert items("gzip;;level=1;=2") == @[(0, 4, 1000)]
+  echo "  acceptEncodingItems q parameter rules: PASS"
 
 createThread(requesterThread, requesterProc)
 
