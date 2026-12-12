@@ -913,6 +913,152 @@ proc closeMarkedConnections(
       var close = WebSocketUpdate(event: CloseEvent)
       key.postWebSocketUpdate(close)
 
+proc armSelect(reactor: Reactor, selectTimeout: var int): bool {.inline, raises: [], gcsafe.} =
+  ## Zeroes the timeout when a queue already has work, else arms `ioInSelect`.
+  if selectTimeout != 0:
+    if reactor.responseQueueNonEmpty.load(moAcquire) or
+      reactor.sendQueueNonEmpty.load(moAcquire) or
+      (hasSelectEvent(reactor.incomingEvent) and
+        reactor.incomingQueueNonEmpty.load(moAcquire)):
+      selectTimeout = 0
+    else:
+      reactor.ioInSelect.store(true, moSequentiallyConsistent)
+      if reactor.responseQueueNonEmpty.load(moSequentiallyConsistent) or
+        reactor.sendQueueNonEmpty.load(moSequentiallyConsistent) or
+        (hasSelectEvent(reactor.incomingEvent) and
+          reactor.incomingQueueNonEmpty.load(moSequentiallyConsistent)):
+        reactor.ioInSelect.store(false, moSequentiallyConsistent)
+        selectTimeout = 0
+      else:
+        result = true
+
+proc retryAccept(reactor: Reactor, passNow: int64) {.inline, raises: [], gcsafe.} =
+  let server = reactor.server
+  if reactor.acceptRetryAt != 0 and passNow >= reactor.acceptRetryAt:
+    reactor.acceptRetryAt = 0
+    if not reactor.listenerClosed and reactor.socket != osInvalidSocket and
+      server.impl.lifecycleState.load(moAcquire) == ssServing.uint8:
+      try:
+        reactor.selector.registerHandle2(
+          reactor.socket, {Read}, DataEntry(kind: ServerSocketEntry)
+        )
+        reactor.acceptPending(passNow)
+      except IOSelectorsException:
+        server.log(DebugLevel, "Error re-registering the listener")
+        reactor.deferAccept(passNow)
+
+proc collectUserEvents(
+  reactor: Reactor, readyKeys: openArray[ReadyKey], readyCount: int, passNow: int64,
+  incomingConns: var seq[IncomingConnection],
+  encodedResponses, encodedFrames: var seq[OutgoingBuffer],
+  needClosing: var HashSet[SocketHandle]
+): bool {.inline, raises: [IOSelectorsException], gcsafe.} =
+  ## Drains the wake-event queues; returns whether shutdown was triggered.
+  var responseQueuedTriggered, sendQueuedTriggered, incomingTriggered: bool
+  for i in 0 ..< readyCount:
+    let readyKey = readyKeys[i]
+    if User in readyKey.events:
+      let ev = reactor.selector.getData(readyKey.fd).event
+      if ev == reactor.responseQueued: responseQueuedTriggered = true
+      elif ev == reactor.sendQueued: sendQueuedTriggered = true
+      elif ev == reactor.shutdown: result = true
+      elif hasSelectEvent(reactor.incomingEvent) and ev == reactor.incomingEvent:
+        incomingTriggered = true
+  if incomingTriggered or
+    (hasSelectEvent(reactor.incomingEvent) and
+      reactor.incomingQueueNonEmpty.load(moAcquire)):
+    reactor.drainIncomingConnections(incomingTriggered, incomingConns)
+  if responseQueuedTriggered or reactor.responseQueueNonEmpty.load(moAcquire):
+    reactor.drainResponseQueue(responseQueuedTriggered, encodedResponses, needClosing)
+  if sendQueuedTriggered or reactor.sendQueueNonEmpty.load(moAcquire):
+    reactor.drainSendQueue(sendQueuedTriggered, passNow, encodedFrames, needClosing)
+
+proc handleSocketEvents(
+  reactor: Reactor, readyKeys: openArray[ReadyKey], readyCount: int, passNow: int64,
+  receivedFrom, sentTo: var seq[SocketHandle], needClosing: var HashSet[SocketHandle]
+) {.inline, raises: [IOSelectorsException], gcsafe.} =
+  for i in 0 ..< readyCount:
+    let readyKey = readyKeys[i]
+    if reactor.socket != osInvalidSocket and readyKey.fd == reactor.socket.int:
+      if reactor.listenerClosed or
+        reactor.server.impl.lifecycleState.load(moAcquire) != ssServing.uint8:
+        continue
+      if Read in readyKey.events and reactor.acceptRetryAt == 0:
+        reactor.acceptPending(passNow)
+      continue
+    let clientSocket = readyKey.fd.SocketHandle
+    if clientSocket in needClosing:
+      continue
+    let dataEntry = reactor.selector.getData(readyKey.fd)
+    if Error in readyKey.events and
+      (Read notin readyKey.events or dataEntry.upgradedToWebSocket):
+      dataEntry.markClose(crErrorEvent)
+      needClosing.incl(clientSocket)
+      continue
+    if Read in readyKey.events and not reactor.draining and
+      reactor.handleClientRead(
+        clientSocket, dataEntry, passNow, receivedFrom, needClosing
+      ):
+      continue
+    if Write in readyKey.events and dataEntry.outgoingBuffers.len > 0:
+      case reactor.trySendHead(clientSocket, dataEntry)
+      of srSent: sentTo.add(clientSocket)
+      of srWouldBlock: discard
+      of srError:
+        dataEntry.markClose(crSendError)
+        needClosing.incl(clientSocket)
+    elif Write in readyKey.events:
+      reactor.setSocketEvents(
+        clientSocket, dataEntry, readableEvents(reactor, dataEntry)
+      )
+
+proc processSentAndReceived(
+  reactor: Reactor, sentTo, receivedFrom: var seq[SocketHandle],
+  needClosing: var HashSet[SocketHandle], pendingTasks: var seq[PendingRequest]
+) {.inline, raises: [IOSelectorsException], gcsafe.} =
+  for clientSocket in sentTo:
+    if clientSocket notin needClosing:
+      let dataEntry = reactor.selector.getData(clientSocket)
+      if reactor.afterSend(clientSocket, dataEntry):
+        needClosing.incl(clientSocket)
+  for clientSocket in receivedFrom:
+    if clientSocket notin needClosing:
+      let dataEntry = reactor.selector.getData(clientSocket)
+      if reactor.afterRecv(clientSocket, dataEntry, pendingTasks):
+        needClosing.incl(clientSocket)
+      else:
+        reactor.releaseRecvBuf(dataEntry)
+        reactor.syncReadableEvents(clientSocket, dataEntry)
+  if not reactor.draining:
+    reactor.drainPipelinedParse(needClosing, pendingTasks)
+  reactor.flushPendingTasks(pendingTasks)
+
+proc markDrainedIdle(
+  reactor: Reactor, needClosing: var HashSet[SocketHandle]
+) {.inline, raises: [IOSelectorsException], gcsafe.} =
+  for clientSocket in reactor.clientSockets:
+    if clientSocket notin needClosing:
+      let dataEntry = reactor.selector.getData(clientSocket)
+      if dataEntry.requestCounter == 0 and dataEntry.outgoingBuffers.len == 0:
+        dataEntry.markClose(crDraining)
+        needClosing.incl(clientSocket)
+
+proc advanceDrain(reactor: Reactor, passNow: int64): bool {.inline, raises: [], gcsafe.} =
+  ## True when the drain is over: no connections left or the deadline passed.
+  if reactor.clientSockets.len == 0:
+    return true
+  if float64(passNow) / 1e9 >= reactor.drainDeadlineAt:
+    reactor.server.log(
+      InfoLevel, "Shutdown drain deadline reached, closing ",
+      $reactor.clientSockets.len, " connection(s)"
+    )
+    for clientSocket in reactor.clientSockets:
+      try:
+        reactor.selector.getData(clientSocket).markClose(crDrainDeadline)
+      except CatchableError:
+        discard
+    return true
+
 proc loopForever*(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
   let server = reactor.server
   server.bindHotCounters(addr reactor.counters) # This thread is the slot's one writer
@@ -935,123 +1081,22 @@ proc loopForever*(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
     incomingConns.setLen(0)
 
     var selectTimeout = reactor.computeSelectTimeout()
-    var armedSelect = false
-    if selectTimeout != 0:
-      if reactor.responseQueueNonEmpty.load(moAcquire) or
-        reactor.sendQueueNonEmpty.load(moAcquire) or
-        (hasSelectEvent(reactor.incomingEvent) and
-          reactor.incomingQueueNonEmpty.load(moAcquire)):
-        selectTimeout = 0
-      else:
-        reactor.ioInSelect.store(true, moSequentiallyConsistent)
-        if reactor.responseQueueNonEmpty.load(moSequentiallyConsistent) or
-          reactor.sendQueueNonEmpty.load(moSequentiallyConsistent) or
-          (hasSelectEvent(reactor.incomingEvent) and
-            reactor.incomingQueueNonEmpty.load(moSequentiallyConsistent)):
-          reactor.ioInSelect.store(false, moSequentiallyConsistent)
-          selectTimeout = 0
-        else:
-          armedSelect = true
-
+    let armedSelect = reactor.armSelect(selectTimeout)
     let readyCount = reactor.selector.selectInto(selectTimeout, readyKeys)
     if armedSelect:
       reactor.ioInSelect.store(false, moSequentiallyConsistent)
     let passNow = getMonoTime().ticks
     reactor.passNow = passNow
 
-    if reactor.acceptRetryAt != 0 and passNow >= reactor.acceptRetryAt:
-      reactor.acceptRetryAt = 0
-      if not reactor.listenerClosed and reactor.socket != osInvalidSocket and
-        server.impl.lifecycleState.load(moAcquire) == ssServing.uint8:
-        try:
-          reactor.selector.registerHandle2(
-            reactor.socket, {Read}, DataEntry(kind: ServerSocketEntry)
-          )
-          reactor.acceptPending(passNow)
-        except IOSelectorsException:
-          server.log(DebugLevel, "Error re-registering the listener")
-          reactor.deferAccept(passNow)
-
-    var responseQueuedTriggered, sendQueuedTriggered, shutdownTriggered, incomingTriggered: bool
-    for i in 0 ..< readyCount:
-      let readyKey = readyKeys[i]
-      if User in readyKey.events:
-        let ev = reactor.selector.getData(readyKey.fd).event
-        if ev == reactor.responseQueued: responseQueuedTriggered = true
-        elif ev == reactor.sendQueued: sendQueuedTriggered = true
-        elif ev == reactor.shutdown: shutdownTriggered = true
-        elif hasSelectEvent(reactor.incomingEvent) and ev == reactor.incomingEvent:
-          incomingTriggered = true
-
-    if incomingTriggered or
-      (hasSelectEvent(reactor.incomingEvent) and
-        reactor.incomingQueueNonEmpty.load(moAcquire)):
-      reactor.drainIncomingConnections(incomingTriggered, incomingConns)
-    if responseQueuedTriggered or reactor.responseQueueNonEmpty.load(moAcquire):
-      reactor.drainResponseQueue(responseQueuedTriggered, encodedResponses, needClosing)
-    if sendQueuedTriggered or reactor.sendQueueNonEmpty.load(moAcquire):
-      reactor.drainSendQueue(sendQueuedTriggered, passNow, encodedFrames, needClosing)
-
-    if shutdownTriggered:
+    reactor.retryAccept(passNow)
+    if reactor.collectUserEvents(readyKeys, readyCount, passNow, incomingConns,
+        encodedResponses, encodedFrames, needClosing):
       if server.config.shutdownDrainTimeout <= 0 or server.impl.reactorFailed.load(moAcquire):
         return
       if not reactor.draining:
         reactor.beginShutdownDrain()
-
-    for i in 0 ..< readyCount:
-      let readyKey = readyKeys[i]
-      if reactor.socket != osInvalidSocket and readyKey.fd == reactor.socket.int:
-        if reactor.listenerClosed or
-          server.impl.lifecycleState.load(moAcquire) != ssServing.uint8:
-          continue
-        if Read in readyKey.events and reactor.acceptRetryAt == 0:
-          reactor.acceptPending(passNow)
-        continue
-
-      let clientSocket = readyKey.fd.SocketHandle
-      if clientSocket in needClosing:
-        continue
-      let dataEntry = reactor.selector.getData(readyKey.fd)
-      if Error in readyKey.events and
-        (Read notin readyKey.events or dataEntry.upgradedToWebSocket):
-        dataEntry.markClose(crErrorEvent)
-        needClosing.incl(clientSocket)
-        continue
-      if Read in readyKey.events and not reactor.draining and
-        reactor.handleClientRead(
-          clientSocket, dataEntry, passNow, receivedFrom, needClosing
-        ):
-        continue
-      if Write in readyKey.events and dataEntry.outgoingBuffers.len > 0:
-        case reactor.trySendHead(clientSocket, dataEntry)
-        of srSent: sentTo.add(clientSocket)
-        of srWouldBlock: discard
-        of srError:
-          dataEntry.markClose(crSendError)
-          needClosing.incl(clientSocket)
-      elif Write in readyKey.events:
-        reactor.setSocketEvents(
-          clientSocket, dataEntry, readableEvents(reactor, dataEntry)
-        )
-
-    for clientSocket in sentTo:
-      if clientSocket notin needClosing:
-        let dataEntry = reactor.selector.getData(clientSocket)
-        if reactor.afterSend(clientSocket, dataEntry):
-          needClosing.incl(clientSocket)
-
-    for clientSocket in receivedFrom:
-      if clientSocket notin needClosing:
-        let dataEntry = reactor.selector.getData(clientSocket)
-        if reactor.afterRecv(clientSocket, dataEntry, pendingTasks):
-          needClosing.incl(clientSocket)
-        else:
-          reactor.releaseRecvBuf(dataEntry)
-          reactor.syncReadableEvents(clientSocket, dataEntry)
-
-    if not reactor.draining:
-      reactor.drainPipelinedParse(needClosing, pendingTasks)
-    reactor.flushPendingTasks(pendingTasks)
+    reactor.handleSocketEvents(readyKeys, readyCount, passNow, receivedFrom, sentTo, needClosing)
+    reactor.processSentAndReceived(sentTo, receivedFrom, needClosing, pendingTasks)
 
     if passNow - lastTimeoutSweepAt >= timeoutSweepIntervalMs * 1_000_000:
       lastTimeoutSweepAt = passNow
@@ -1059,30 +1104,11 @@ proc loopForever*(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
       reactor.dispatchPendingWebSockets()
 
     if reactor.draining:
-      for clientSocket in reactor.clientSockets:
-        if clientSocket notin needClosing:
-          let dataEntry = reactor.selector.getData(clientSocket)
-          if dataEntry.requestCounter == 0 and dataEntry.outgoingBuffers.len == 0:
-            dataEntry.markClose(crDraining)
-            needClosing.incl(clientSocket)
-
+      reactor.markDrainedIdle(needClosing)
     reactor.closeMarkedConnections(passNow, needClosing)
     reactor.releaseGoneWebSocketQueues()
-
-    if reactor.draining:
-      if reactor.clientSockets.len == 0:
-        return
-      if float64(passNow) / 1e9 >= reactor.drainDeadlineAt:
-        server.log(
-          InfoLevel, "Shutdown drain deadline reached, closing ",
-          $reactor.clientSockets.len, " connection(s)"
-        )
-        for clientSocket in reactor.clientSockets:
-          try:
-            reactor.selector.getData(clientSocket).markClose(crDrainDeadline)
-          except CatchableError:
-            discard
-        return
+    if reactor.draining and reactor.advanceDrain(passNow):
+      return
 
 proc reactorProc*(reactor: Reactor) {.thread, raises: [].} =
   let server = reactor.server
