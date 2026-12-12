@@ -416,6 +416,156 @@ proc parseHeaders(
   dataEntry.phaseStartedAt = reactor.loopNow()
   true
 
+type ChunkStep = enum
+  csLoop ## Re-enter the chunk loop
+  csData ## A chunk-size line was parsed; copy the chunk-data
+  csDone ## Return `outcome` to the caller
+
+proc consumeTrailerLine(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  parsedRequest: var Request,
+  outcome: var ParseResult
+): ChunkStep {.inline, raises: [], gcsafe.} =
+  # The trailer-section after the last-chunk is zero or more field lines
+  # ended by an empty line, which ends the request body (RFC 9112 7.1.1).
+  # The cumulative trailer section is bounded by `maxHeadersLen` so a
+  # peer cannot stream trailer lines indefinitely on one request.
+  let server = reactor.server
+  result = csDone
+  let remainingBudget =
+    server.config.maxHeadersLen - dataEntry.requestState.trailerBytes
+  if remainingBudget < 2:
+    server.log(DebugLevel, "Dropped connection, trailer too long")
+    outcome = prClose
+    return
+  if dataEntry.bytesReceived < 2:
+    outcome = prWaitForData
+    return
+  let trailerLineEnd = findCrLf(
+    dataEntry.recvBuf,
+    0,
+    min(dataEntry.bytesReceived, remainingBudget) - 1
+  )
+  if trailerLineEnd < 0:
+    if dataEntry.bytesReceived >= remainingBudget:
+      server.log(DebugLevel, "Dropped connection, trailer too long")
+      outcome = prClose
+      return
+    outcome = prWaitForData
+    return
+
+  if trailerLineEnd > 0:
+    let colon = dataEntry.recvBuf.find(':', 0, trailerLineEnd - 1)
+    if colon <= 0:
+      server.log(DebugLevel, "Dropped connection, invalid trailer field line")
+      outcome = prClose
+      return
+    for i in 0 ..< colon:
+      if dataEntry.recvBuf[i] notin tchar:
+        server.log(DebugLevel, "Dropped connection, invalid trailer field name")
+        outcome = prClose
+        return
+    for i in colon + 1 ..< trailerLineEnd:
+      let c = dataEntry.recvBuf[i]
+      if (c < ' ' and c != '\t') or c == '\x7F':
+        server.log(
+          DebugLevel,
+          "Dropped connection, control character in trailer"
+        )
+        outcome = prClose
+        return
+
+  let consumed = trailerLineEnd + 2
+  dataEntry.consumeRecvBuf(consumed)
+  dataEntry.requestState.trailerBytes += consumed
+
+  if trailerLineEnd == 0:
+    parsedRequest = reactor.popRequest(clientSocket, dataEntry)
+    outcome = prDispatched
+    return
+  result = csLoop
+
+proc parseChunkSizeLine(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  chunkLen, chunkStart: var int,
+  outcome: var ParseResult
+): ChunkStep {.inline, raises: [], gcsafe.} =
+  let server = reactor.server
+  result = csDone
+  if dataEntry.bytesReceived < 3:
+    outcome = prWaitForData
+    return
+
+  # Look for the end of the chunk-size line. A chunk extension may follow
+  # the size, separated by ';', and is skipped (RFC 9112 7.1.1).
+  let chunkLenEnd = findCrLf(
+    dataEntry.recvBuf,
+    0,
+    min(dataEntry.bytesReceived - 1, server.config.maxHeadersLen)
+  )
+  if chunkLenEnd < 0:
+    if dataEntry.bytesReceived > server.config.maxHeadersLen:
+      server.log(DebugLevel, "Dropped connection, chunk size line too long")
+      outcome = prClose
+      return
+    outcome = prWaitForData
+    return
+
+  let semiIdx = dataEntry.recvBuf.find(';', 0, chunkLenEnd - 1)
+  var sizeEnd: int
+  if semiIdx >= 0:
+    for i in semiIdx ..< chunkLenEnd:
+      let c = dataEntry.recvBuf[i]
+      if (c < ' ' and c != '\t') or c == '\x7F':
+        server.log(
+          DebugLevel,
+          "Dropped connection, control character in chunk extension"
+        )
+        outcome = prClose
+        return
+    sizeEnd = semiIdx
+    # RFC 9112 7.1.1: chunk-ext allows BWS (SP / HTAB) strictly before `;`.
+    while sizeEnd > 0 and dataEntry.recvBuf[sizeEnd - 1] in whitespace:
+      dec sizeEnd
+  else:
+    sizeEnd = chunkLenEnd
+  if sizeEnd == 0:
+    # No chunk size before the extension, close the connection
+    outcome = prClose
+    return
+
+  # Leading zeros are legal in chunk-size (RFC 9112 7.1: 1*HEXDIG)
+  var sizeStart = 0
+  while sizeStart < sizeEnd - 1 and dataEntry.recvBuf[sizeStart] == '0':
+    inc sizeStart
+
+  try:
+    chunkLen =
+      strictParseHex(dataEntry.recvBuf.toOpenArray(sizeStart, sizeEnd - 1))
+  except ValueError:
+    # strictParseHex raises ValueError only; see the Content-Length case.
+    outcome = prClose
+    return
+
+  if dataEntry.requestState.contentLength > server.config.maxBodyLen or
+    chunkLen > server.config.maxBodyLen - dataEntry.requestState.contentLength:
+    server.log(DebugLevel, "Rejected connection, body too long")
+    reactor.rejectHttp(clientSocket, dataEntry, 413)
+    outcome = prRejected
+    return
+
+  chunkStart = chunkLenEnd + 2
+  if chunkLen == 0: # A chunk of len 0 marks the end of the request body
+    # Only the chunk-size line is consumed: the trailer-section follows
+    dataEntry.consumeRecvBuf(chunkStart)
+    dataEntry.requestState.inTrailer = true
+    return csLoop
+  result = csData
+
 proc parseChunkedBody(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -424,117 +574,21 @@ proc parseChunkedBody(
 ): ParseResult {.inline, raises: [], gcsafe.} =
   let server = reactor.server
   while true:
+    var outcome: ParseResult
     if dataEntry.requestState.inTrailer:
-      # The trailer-section after the last-chunk is zero or more field lines
-      # ended by an empty line, which ends the request body (RFC 9112 7.1.1).
-      # The cumulative trailer section is bounded by `maxHeadersLen` so a
-      # peer cannot stream trailer lines indefinitely on one request.
-      let remainingBudget =
-        server.config.maxHeadersLen - dataEntry.requestState.trailerBytes
-      if remainingBudget < 2:
-        server.log(DebugLevel, "Dropped connection, trailer too long")
-        return prClose
-      if dataEntry.bytesReceived < 2:
-        return prWaitForData
-      let trailerLineEnd = findCrLf(
-        dataEntry.recvBuf,
-        0,
-        min(dataEntry.bytesReceived, remainingBudget) - 1
-      )
-      if trailerLineEnd < 0:
-        if dataEntry.bytesReceived >= remainingBudget:
-          server.log(DebugLevel, "Dropped connection, trailer too long")
-          return prClose
-        return prWaitForData
-
-      if trailerLineEnd > 0:
-        let colon = dataEntry.recvBuf.find(':', 0, trailerLineEnd - 1)
-        if colon <= 0:
-          server.log(DebugLevel, "Dropped connection, invalid trailer field line")
-          return prClose
-        for i in 0 ..< colon:
-          if dataEntry.recvBuf[i] notin tchar:
-            server.log(DebugLevel, "Dropped connection, invalid trailer field name")
-            return prClose
-        for i in colon + 1 ..< trailerLineEnd:
-          let c = dataEntry.recvBuf[i]
-          if (c < ' ' and c != '\t') or c == '\x7F':
-            server.log(
-              DebugLevel,
-              "Dropped connection, control character in trailer"
-            )
-            return prClose
-
-      let consumed = trailerLineEnd + 2
-      dataEntry.consumeRecvBuf(consumed)
-      dataEntry.requestState.trailerBytes += consumed
-
-      if trailerLineEnd == 0:
-        parsedRequest = reactor.popRequest(clientSocket, dataEntry)
-        return prDispatched
+      if reactor.consumeTrailerLine(
+        clientSocket, dataEntry, parsedRequest, outcome
+      ) == csDone:
+        return outcome
       continue
 
-    if dataEntry.bytesReceived < 3:
-      return prWaitForData
-
-    # Look for the end of the chunk-size line. A chunk extension may follow
-    # the size, separated by ';', and is skipped (RFC 9112 7.1.1).
-    let chunkLenEnd = findCrLf(
-      dataEntry.recvBuf,
-      0,
-      min(dataEntry.bytesReceived - 1, server.config.maxHeadersLen)
+    var chunkLen, chunkStart: int
+    case reactor.parseChunkSizeLine(
+      clientSocket, dataEntry, chunkLen, chunkStart, outcome
     )
-    if chunkLenEnd < 0:
-      if dataEntry.bytesReceived > server.config.maxHeadersLen:
-        server.log(DebugLevel, "Dropped connection, chunk size line too long")
-        return prClose
-      return prWaitForData
-
-    let semiIdx = dataEntry.recvBuf.find(';', 0, chunkLenEnd - 1)
-    var sizeEnd: int
-    if semiIdx >= 0:
-      for i in semiIdx ..< chunkLenEnd:
-        let c = dataEntry.recvBuf[i]
-        if (c < ' ' and c != '\t') or c == '\x7F':
-          server.log(
-            DebugLevel,
-            "Dropped connection, control character in chunk extension"
-          )
-          return prClose
-      sizeEnd = semiIdx
-      # RFC 9112 7.1.1: chunk-ext allows BWS (SP / HTAB) strictly before `;`.
-      while sizeEnd > 0 and dataEntry.recvBuf[sizeEnd - 1] in whitespace:
-        dec sizeEnd
-    else:
-      sizeEnd = chunkLenEnd
-    if sizeEnd == 0:
-      return prClose # No chunk size before the extension, close the connection
-
-    # Leading zeros are legal in chunk-size (RFC 9112 7.1: 1*HEXDIG)
-    var sizeStart = 0
-    while sizeStart < sizeEnd - 1 and dataEntry.recvBuf[sizeStart] == '0':
-      inc sizeStart
-
-    var chunkLen: int
-    try:
-      chunkLen =
-        strictParseHex(dataEntry.recvBuf.toOpenArray(sizeStart, sizeEnd - 1))
-    except ValueError:
-      # strictParseHex raises ValueError only; see the Content-Length case.
-      return prClose
-
-    if dataEntry.requestState.contentLength > server.config.maxBodyLen or
-      chunkLen > server.config.maxBodyLen - dataEntry.requestState.contentLength:
-      server.log(DebugLevel, "Rejected connection, body too long")
-      reactor.rejectHttp(clientSocket, dataEntry, 413)
-      return prRejected
-
-    let chunkStart = chunkLenEnd + 2
-    if chunkLen == 0: # A chunk of len 0 marks the end of the request body
-      # Only the chunk-size line is consumed: the trailer-section follows
-      dataEntry.consumeRecvBuf(chunkStart)
-      dataEntry.requestState.inTrailer = true
-      continue
+    of csDone: return outcome
+    of csLoop: continue
+    of csData: discard
 
     if dataEntry.bytesReceived - chunkStart < 2 or
       chunkLen > dataEntry.bytesReceived - chunkStart - 2:
