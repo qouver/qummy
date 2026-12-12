@@ -317,6 +317,211 @@ proc initMultipartParser*(
   result.maxPartHeadersLen = maxPartHeadersLen
   result.state = msInitialBoundary
 
+type
+  PartStartCb = proc(meta: MultipartPartMeta)
+  PartDataCb = proc(data: openArray[char])
+  PartEndCb = proc()
+
+# Each feed step consumes from `chunk` at `pos` for one parser state and
+# returns true when the outer feed loop must stop.
+
+proc feedInitialBoundary(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int
+): bool =
+  let
+    need = parser.realBoundary.len - parser.buf.len
+    take = min(chunk.len - pos, need)
+  parser.buf.appendSlice(chunk, pos, take)
+  pos += take
+  if parser.buf.len < parser.realBoundary.len:
+    return true
+  if parser.buf != parser.realBoundary:
+    raiseInvalidBody("entry does not start with boundary")
+  parser.buf.setLen(0)
+  parser.state = msAfterBoundary
+
+proc feedAfterBoundary(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int
+): bool =
+  let
+    need = 2 - parser.buf.len
+    take = min(chunk.len - pos, need)
+  parser.buf.appendSlice(chunk, pos, take)
+  pos += take
+  if parser.buf.len < 2:
+    return true
+  if parser.buf[0] == '-' and parser.buf[1] == '-':
+    parser.buf.setLen(0)
+    parser.state = msEpilogue
+  elif parser.buf[0] == '\r' and parser.buf[1] == '\n':
+    if parser.partCount >= parser.maxParts:
+      raiseTooManyParts(parser.maxParts)
+    inc parser.partCount
+    parser.buf.setLen(0)
+    parser.curHeaders.setLen(0)
+    parser.curHeaderBytes = 0
+    parser.state = msHeaders
+  else:
+    raiseInvalidBody("boundary line does not end with \\r\\n")
+
+proc endHeaderLine(
+  parser: var MultipartStreamParser,
+  onPartStart: PartStartCb
+): bool {.effectsOf: onPartStart.} =
+  ## Handles one complete CRLF-terminated line in `parser.buf`; returns true
+  ## when it was the empty line that ends the part headers.
+  if parser.buf.len == 2:
+    parser.buf.setLen(0)
+    let (name, filename) = parseContentDisposition(parser.curHeaders)
+    let meta = MultipartPartMeta(
+      name: name,
+      filename: filename,
+      headers: move parser.curHeaders
+    )
+    parser.curHeaderBytes = 0
+    parser.state = msBody
+    if onPartStart != nil:
+      onPartStart(meta)
+    return true
+  if parser.curHeaders.len >= parser.maxPartHeaders:
+    raiseTooManyPartHeaders(parser.maxPartHeaders)
+  if parser.curHeaderBytes + parser.buf.len > parser.maxPartHeadersLen:
+    raisePartHeadersTooLong(parser.maxPartHeadersLen)
+  parser.curHeaderBytes += parser.buf.len
+  parser.curHeaders.addPartHeader(parser.buf, parser.buf.len - 2)
+  parser.buf.setLen(0)
+
+proc feedHeaders(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int,
+  onPartStart: PartStartCb
+) {.effectsOf: onPartStart.} =
+  while pos < chunk.len:
+    let
+      remaining = parser.maxPartHeadersLen - parser.curHeaderBytes
+      lineLimit = max(remaining, 2)
+      allow = lineLimit - parser.buf.len
+    if allow <= 0:
+      raisePartHeadersTooLong(parser.maxPartHeadersLen)
+    let
+      scanLen = min(chunk.len - pos, allow)
+      hit = cMemchr(
+        chunk[pos].unsafeAddr,
+        cint(ord('\n')),
+        csize_t(scanLen)
+      )
+    if hit == nil:
+      parser.buf.appendSlice(chunk, pos, scanLen)
+      pos += scanLen
+      if pos < chunk.len:
+        raisePartHeadersTooLong(parser.maxPartHeadersLen)
+      break
+    let
+      lfIdx = int(cast[uint](hit) - cast[uint](chunk[0].unsafeAddr))
+      take = lfIdx - pos + 1
+    parser.buf.appendSlice(chunk, pos, take)
+    pos += take
+    if parser.buf.len >= 2 and
+        parser.buf[^2] == '\r' and parser.buf[^1] == '\n':
+      if parser.endHeaderLine(onPartStart):
+        break
+
+proc feedBodyTail(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int,
+  onPartData: PartDataCb,
+  onPartEnd: PartEndCb
+): bool {.effectsOf: [onPartData, onPartEnd].} =
+  ## Body step while a lookback tail from the previous chunk is buffered.
+  let
+    m = parser.crlfBoundary.len
+    k = parser.buf.len
+    oldPos = pos
+    avail = chunk.len - oldPos
+    take = min(avail, m - 1)
+  parser.buf.appendSlice(chunk, oldPos, take)
+  if parser.buf.len < m:
+    pos = oldPos + take
+    return true
+  let idx = findPattern(parser.buf, 0, parser.crlfBoundary)
+  if idx >= 0:
+    if idx > 0 and onPartData != nil:
+      onPartData(parser.buf.toOpenArray(0, idx - 1))
+    parser.buf.setLen(0)
+    pos = oldPos + (idx + m - k)
+    parser.state = msAfterBoundary
+    if onPartEnd != nil:
+      onPartEnd()
+  elif take == m - 1:
+    # Every byte in the old lookback tail is cleared of starting crlfBoundary.
+    if onPartData != nil:
+      onPartData(parser.buf.toOpenArray(0, k - 1))
+    parser.buf.setLen(0)
+    pos = oldPos
+  else:
+    let safeLen = parser.buf.len - (m - 1)
+    if onPartData != nil:
+      onPartData(parser.buf.toOpenArray(0, safeLen - 1))
+    moveMem(parser.buf[0].addr, parser.buf[safeLen].addr, m - 1) # overlap-shift-guard
+    parser.buf.setLen(m - 1)
+    pos = oldPos + take
+    return true
+
+proc feedBody(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int,
+  onPartData: PartDataCb,
+  onPartEnd: PartEndCb
+): bool {.effectsOf: [onPartData, onPartEnd].} =
+  if parser.buf.len > 0:
+    return parser.feedBodyTail(chunk, pos, onPartData, onPartEnd)
+  let
+    m = parser.crlfBoundary.len
+    avail = chunk.len - pos
+  if avail < m:
+    parser.buf.appendSlice(chunk, pos, avail)
+    pos = chunk.len
+    return true
+  let matchIdx = findPattern(chunk, pos, parser.crlfBoundary)
+  if matchIdx >= 0:
+    if matchIdx > pos and onPartData != nil:
+      onPartData(chunk.toOpenArray(pos, matchIdx - 1))
+    pos = matchIdx + m
+    parser.state = msAfterBoundary
+    if onPartEnd != nil:
+      onPartEnd()
+  else:
+    let emitEnd = chunk.len - (m - 1)
+    if onPartData != nil:
+      onPartData(chunk.toOpenArray(pos, emitEnd - 1))
+    parser.buf.appendSlice(chunk, emitEnd, m - 1)
+    pos = chunk.len
+    return true
+
+proc feedEpilogue(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int
+) =
+  let ch = chunk[pos]
+  inc pos
+  if parser.buf.len == 0:
+    if ch != '\r':
+      raiseInvalidBody("error with multipart body end marker")
+    parser.buf.add(ch)
+  else:
+    if ch != '\n':
+      raiseInvalidBody("error with multipart body end marker")
+    parser.buf.setLen(0)
+    parser.state = msDone
+
 proc feed*(
   parser: var MultipartStreamParser,
   chunk: openArray[char],
@@ -331,159 +536,18 @@ proc feed*(
   while pos < chunk.len:
     case parser.state
     of msInitialBoundary:
-      let
-        need = parser.realBoundary.len - parser.buf.len
-        take = min(chunk.len - pos, need)
-      parser.buf.appendSlice(chunk, pos, take)
-      pos += take
-      if parser.buf.len < parser.realBoundary.len:
+      if parser.feedInitialBoundary(chunk, pos):
         break
-      if parser.buf != parser.realBoundary:
-        raiseInvalidBody("entry does not start with boundary")
-      parser.buf.setLen(0)
-      parser.state = msAfterBoundary
-
     of msAfterBoundary:
-      let
-        need = 2 - parser.buf.len
-        take = min(chunk.len - pos, need)
-      parser.buf.appendSlice(chunk, pos, take)
-      pos += take
-      if parser.buf.len < 2:
+      if parser.feedAfterBoundary(chunk, pos):
         break
-      if parser.buf[0] == '-' and parser.buf[1] == '-':
-        parser.buf.setLen(0)
-        parser.state = msEpilogue
-      elif parser.buf[0] == '\r' and parser.buf[1] == '\n':
-        if parser.partCount >= parser.maxParts:
-          raiseTooManyParts(parser.maxParts)
-        inc parser.partCount
-        parser.buf.setLen(0)
-        parser.curHeaders.setLen(0)
-        parser.curHeaderBytes = 0
-        parser.state = msHeaders
-      else:
-        raiseInvalidBody("boundary line does not end with \\r\\n")
-
     of msHeaders:
-      while pos < chunk.len:
-        let
-          remaining = parser.maxPartHeadersLen - parser.curHeaderBytes
-          lineLimit = max(remaining, 2)
-          allow = lineLimit - parser.buf.len
-        if allow <= 0:
-          raisePartHeadersTooLong(parser.maxPartHeadersLen)
-        let
-          scanLen = min(chunk.len - pos, allow)
-          hit = cMemchr(
-            chunk[pos].unsafeAddr,
-            cint(ord('\n')),
-            csize_t(scanLen)
-          )
-        if hit == nil:
-          parser.buf.appendSlice(chunk, pos, scanLen)
-          pos += scanLen
-          if pos < chunk.len:
-            raisePartHeadersTooLong(parser.maxPartHeadersLen)
-          break
-        let
-          lfIdx = int(cast[uint](hit) - cast[uint](chunk[0].unsafeAddr))
-          take = lfIdx - pos + 1
-        parser.buf.appendSlice(chunk, pos, take)
-        pos += take
-        if parser.buf.len >= 2 and
-            parser.buf[^2] == '\r' and parser.buf[^1] == '\n':
-          if parser.buf.len == 2:
-            parser.buf.setLen(0)
-            let (name, filename) = parseContentDisposition(parser.curHeaders)
-            let meta = MultipartPartMeta(
-              name: name,
-              filename: filename,
-              headers: move parser.curHeaders
-            )
-            parser.curHeaderBytes = 0
-            parser.state = msBody
-            if onPartStart != nil:
-              onPartStart(meta)
-            break
-          if parser.curHeaders.len >= parser.maxPartHeaders:
-            raiseTooManyPartHeaders(parser.maxPartHeaders)
-          if parser.curHeaderBytes + parser.buf.len > parser.maxPartHeadersLen:
-            raisePartHeadersTooLong(parser.maxPartHeadersLen)
-          parser.curHeaderBytes += parser.buf.len
-          parser.curHeaders.addPartHeader(parser.buf, parser.buf.len - 2)
-          parser.buf.setLen(0)
-
+      parser.feedHeaders(chunk, pos, onPartStart)
     of msBody:
-      let m = parser.crlfBoundary.len
-      if parser.buf.len > 0:
-        let
-          k = parser.buf.len
-          oldPos = pos
-          avail = chunk.len - oldPos
-          take = min(avail, m - 1)
-        parser.buf.appendSlice(chunk, oldPos, take)
-        if parser.buf.len < m:
-          pos = oldPos + take
-          break
-        let idx = findPattern(parser.buf, 0, parser.crlfBoundary)
-        if idx >= 0:
-          if idx > 0 and onPartData != nil:
-            onPartData(parser.buf.toOpenArray(0, idx - 1))
-          parser.buf.setLen(0)
-          pos = oldPos + (idx + m - k)
-          parser.state = msAfterBoundary
-          if onPartEnd != nil:
-            onPartEnd()
-        elif take == m - 1:
-          # Every byte in the old lookback tail is cleared of starting crlfBoundary.
-          if onPartData != nil:
-            onPartData(parser.buf.toOpenArray(0, k - 1))
-          parser.buf.setLen(0)
-          pos = oldPos
-        else:
-          let safeLen = parser.buf.len - (m - 1)
-          if onPartData != nil:
-            onPartData(parser.buf.toOpenArray(0, safeLen - 1))
-          moveMem(parser.buf[0].addr, parser.buf[safeLen].addr, m - 1) # overlap-shift-guard
-          parser.buf.setLen(m - 1)
-          pos = oldPos + take
-          break
-      else:
-        let avail = chunk.len - pos
-        if avail < m:
-          parser.buf.appendSlice(chunk, pos, avail)
-          pos = chunk.len
-          break
-        let matchIdx = findPattern(chunk, pos, parser.crlfBoundary)
-        if matchIdx >= 0:
-          if matchIdx > pos and onPartData != nil:
-            onPartData(chunk.toOpenArray(pos, matchIdx - 1))
-          pos = matchIdx + m
-          parser.state = msAfterBoundary
-          if onPartEnd != nil:
-            onPartEnd()
-        else:
-          let emitEnd = chunk.len - (m - 1)
-          if onPartData != nil:
-            onPartData(chunk.toOpenArray(pos, emitEnd - 1))
-          parser.buf.appendSlice(chunk, emitEnd, m - 1)
-          pos = chunk.len
-          break
-
+      if parser.feedBody(chunk, pos, onPartData, onPartEnd):
+        break
     of msEpilogue:
-      let ch = chunk[pos]
-      inc pos
-      if parser.buf.len == 0:
-        if ch != '\r':
-          raiseInvalidBody("error with multipart body end marker")
-        parser.buf.add(ch)
-      else:
-        if ch != '\n':
-          raiseInvalidBody("error with multipart body end marker")
-        parser.buf.setLen(0)
-        parser.state = msDone
-
+      parser.feedEpilogue(chunk, pos)
     of msDone:
       raiseInvalidBody("error with multipart body end marker")
 
