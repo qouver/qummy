@@ -17,6 +17,8 @@ proc handler(request: Request) =
   case request.path:
   of "/caller":
     headers["Content-Length"] = $body.len
+  of "/caller-encoding":
+    headers["Content-Encoding"] = "br"
   of "/small":
     request.respond(200, headers, repeat("A", 1024))
     return
@@ -76,6 +78,19 @@ proc requesterProc() =
     doAssert headerValue(response, "Content-Length") == $body.len, repr(response)
     doAssert bodyOf(response) == body, repr(response)
     echo "  caller-set Content-Length: body uncompressed, length intact"
+
+  block:
+    # The caller already encoded the body, so the server does not compress it.
+    let response = exchange(port,
+      "GET /caller-encoding HTTP/1.1\r\nHost: localhost\r\n" &
+        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert headerValue(response, "Content-Encoding") == "br", repr(response)
+    doAssert headerValue(response, "Vary") == "", repr(response)
+    doAssert headerValue(response, "Content-Length") == $body.len, repr(response)
+    doAssert bodyOf(response) == body, repr(response)
+    echo "  caller-set Content-Encoding: body sent as written"
 
   block:
     # No caller length: compression and the length are the server's to set.

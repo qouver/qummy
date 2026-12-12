@@ -455,6 +455,66 @@ proc respondFileFd*(
   request.impl.server.countStatusClass(statusCode)
   request.dispatchEncoded(move encodedResponse)
 
+type RespHeaderScan = object
+  respClose, hasDate, hasContentLength, hasTransferEncoding: bool
+  blocksCompression: bool ## Content-Encoding/-Length, compressed type, strong ETag.
+
+proc isStrongEtag(v: string): bool {.inline, raises: [], gcsafe.} =
+  var s = 0
+  while s < v.len and v[s] in whitespace: inc s
+  s < v.len and not (s + 1 < v.len and v[s] == 'W' and v[s + 1] == '/')
+
+proc scanResponseHeaders(headers: HttpHeaders): RespHeaderScan {.raises: [], gcsafe.} =
+  ## Single pass over caller-supplied response headers instead of repeated scans.
+  for (k, v) in headers:
+    if cmpIgnoreCase(k, "Connection") == 0:
+      result.respClose = result.respClose or valueContainsToken(v, "close")
+    elif cmpIgnoreCase(k, "Date") == 0:
+      result.hasDate = true
+    elif cmpIgnoreCase(k, "Content-Length") == 0:
+      result.hasContentLength = true
+      result.blocksCompression = true
+    elif cmpIgnoreCase(k, "Transfer-Encoding") == 0:
+      result.hasTransferEncoding = true
+    elif cmpIgnoreCase(k, "Content-Encoding") == 0 or
+        (cmpIgnoreCase(k, "Content-Type") == 0 and isAlreadyCompressedContentType(v)) or
+        (cmpIgnoreCase(k, "ETag") == 0 and isStrongEtag(v)):
+      result.blocksCompression = true
+
+proc logRespondAfter(request: Request) {.raises: [], gcsafe.} =
+  ## Logs a respond() call on a request that already left `rsFresh`.
+  let msg = case request.impl.responseState
+    of rsStreaming: "Ignoring respond() on a request that has already started streaming"
+    of rsResponded: "Ignoring duplicate respond() on a request that has already received a non-1xx response"
+    of rsUpgraded: "Ignoring respond() on a request that has already upgraded to WebSocket"
+    of rsFresh: ""
+  if msg.len > 0:
+    request.impl.server.log(ErrorLevel, msg)
+
+proc compressResponseBody(
+  request: Request, headers: var HttpHeaders, body: var string
+) {.raises: [], gcsafe.} =
+  headers.ensureVaryAcceptEncoding()
+  let encoding = negotiateEncoding(request.headers)
+  if encoding != ceNone:
+    try:
+      body = compressBody(body, encoding)
+      headers["Content-Encoding"] =
+        if encoding == ceGzip: "gzip" else: "deflate"
+    except CatchableError as e:
+      request.impl.server.log(DebugLevel, "Unexpected compression error: " & e.msg)
+
+proc markResponded(request: Request, statusCode: int) {.inline, raises: [], gcsafe.} =
+  ## Records the final status; a non-upgrade 1xx leaves the request fresh.
+  if statusCode < 100 or statusCode >= 200:
+    request.responseStatus = statusCode
+    request.impl.responseState = rsResponded
+    request.impl.server.countStatusClass(statusCode)
+  elif statusCode == 101:
+    # 101 Switching Protocols ends the HTTP response cycle for this request
+    request.responseStatus = 101
+    request.impl.responseState = rsUpgraded
+
 proc respond*(
   request: Request,
   statusCode: int,
@@ -469,24 +529,7 @@ proc respond*(
   if not request.isRequestLive():
     return
   if request.impl.responseState != rsFresh:
-    case request.impl.responseState
-    of rsStreaming:
-      request.impl.server.log(
-        ErrorLevel,
-        "Ignoring respond() on a request that has already started streaming"
-      )
-    of rsResponded:
-      request.impl.server.log(
-        ErrorLevel,
-        "Ignoring duplicate respond() on a request that has already received a non-1xx response"
-      )
-    of rsUpgraded:
-      request.impl.server.log(
-        ErrorLevel,
-        "Ignoring respond() on a request that has already upgraded to WebSocket"
-      )
-    of rsFresh:
-      discard
+    request.logRespondAfter()
     return
 
   let
@@ -513,57 +556,25 @@ proc respond*(
   if isInformationalNonUpgrade:
     encodedResponse.isStreamContinuation = true
 
-  # Single pass over caller-supplied response headers instead of repeated scans.
-  var
-    respClose, hasDate, hasContentEncoding, hasContentLength: bool
-    skipCompressionByType, hasStrongEtag, hasTransferEncoding: bool
-  for (k, v) in headers:
-    if cmpIgnoreCase(k, "Connection") == 0:
-      if not respClose and valueContainsToken(v, "close"):
-        respClose = true
-    elif cmpIgnoreCase(k, "Date") == 0:
-      hasDate = true
-    elif cmpIgnoreCase(k, "Content-Encoding") == 0:
-      hasContentEncoding = true
-    elif cmpIgnoreCase(k, "Content-Length") == 0:
-      hasContentLength = true
-    elif cmpIgnoreCase(k, "Transfer-Encoding") == 0:
-      hasTransferEncoding = true
-    elif cmpIgnoreCase(k, "Content-Type") == 0:
-      if not skipCompressionByType and isAlreadyCompressedContentType(v):
-        skipCompressionByType = true
-    elif cmpIgnoreCase(k, "ETag") == 0:
-      var s = 0
-      while s < v.len and v[s] in whitespace: inc s
-      if s < v.len and not (s + 1 < v.len and v[s] == 'W' and v[s + 1] == '/'):
-        hasStrongEtag = true
-  if hasTransferEncoding:
+  let scan = scanResponseHeaders(headers)
+  if scan.hasTransferEncoding:
     # RFC 9112 6.1: the body is sent whole, so it is framed by Content-Length only.
     headers.toBase.keepItIf(cmpIgnoreCase(it[0], "Transfer-Encoding") != 0)
 
   # Compress only when eligible and caller did not pin Content-Length/Encoding/strong ETag.
   let compressionThreshold = if request.impl.server != nil: request.impl.server.config.compressionThreshold else: responseCompressionThreshold
   let compress = not isBodylessStatus and compressionThreshold > 0 and
-    body.len > compressionThreshold and not hasContentEncoding and
-    not hasContentLength and not skipCompressionByType and not hasStrongEtag
+    body.len > compressionThreshold and not scan.blocksCompression
   # Date is written by the encoder unless compression adds headers after it.
-  let tailDate = not compress and not hasDate and statusCode >= 200 and statusCode < 500
+  let tailDate = not compress and not scan.hasDate and statusCode >= 200 and statusCode < 500
   if not isInformational:
     encodedResponse.closeConnection = finalizeConnectionAndDate(
-      request, headers, statusCode, respClose, hasDate or tailDate)
+      request, headers, statusCode, scan.respClose, scan.hasDate or tailDate)
   if compress:
-    headers.ensureVaryAcceptEncoding()
-    let encoding = negotiateEncoding(request.headers)
-    if encoding != ceNone:
-      try:
-        body = compressBody(body, encoding)
-        headers["Content-Encoding"] =
-          if encoding == ceGzip: "gzip" else: "deflate"
-      except CatchableError as e:
-        request.impl.server.log(DebugLevel, "Unexpected compression error: " & e.msg)
+    request.compressResponseBody(headers, body)
 
   # Do not auto-add Content-Length on 1xx, 204, or 304 (RFC 9110 8.6 / 15.4.5).
-  let contentLength = if hasContentLength or isBodylessStatus: -1 else: body.len
+  let contentLength = if scan.hasContentLength or isBodylessStatus: -1 else: body.len
   # RFC 9110 9.3.2 / 6.4.1: HEAD, 1xx, 204, and 304 carry no message body.
   let sendBody = request.httpMethod != "HEAD" and not isBodylessStatus
   if sendBody and body.len < 32 * 1024:
@@ -575,16 +586,7 @@ proc respond*(
     if sendBody:
       encodedResponse.buffer2 = move body
   encodedResponse.isWebSocketUpgrade = statusCode == 101
-
-  if statusCode < 100 or statusCode >= 200:
-    request.responseStatus = statusCode
-    request.impl.responseState = rsResponded
-    request.impl.server.countStatusClass(statusCode)
-  elif statusCode == 101:
-    # 101 Switching Protocols ends the HTTP response cycle for this request
-    request.responseStatus = 101
-    request.impl.responseState = rsUpgraded
-
+  request.markResponded(statusCode)
   request.dispatchEncoded(move encodedResponse)
 
 proc dispatchStreamBuffer(
