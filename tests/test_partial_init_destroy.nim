@@ -37,7 +37,6 @@ block:
   server.impl.reactors[1] = r1
 
   initLock(server.impl.websocketQueuesLock)
-  initLock(server.impl.requestPoolLock)
   server.impl.locksInitialized = true
   initWorkerLanes(server, 1)
   createThread(server.impl.workerThreads[0], workerProc, server)

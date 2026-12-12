@@ -349,7 +349,7 @@ type
     nextClientId*: uint64
     passNow*: int64 # Cached monotonic ticks for the current selectInto pass
     recvBufPool*: seq[string] # IO-thread-local pool of initialRecvBufLen buffers
-    ioRequestPool*: seq[Request] # IO-thread-local batch cache refilled from requestPool
+    ioRequestPool*: seq[Request] # IO-thread-local batch cache refilled from its lane's pool
     selector*: Selector[DataEntry]
     responseQueued*, sendQueued*, shutdown*: SelectEvent
     incomingEvent*: SelectEvent # Non-nil on secondary reactors (id > 0)
@@ -410,6 +410,8 @@ type
     queue*: Deque[WorkerTask]
     waitingWorkers*: int
     destroyCalled*: bool
+    pool*: seq[Request] # Finished request slots, guarded by `lock`
+    poolCap*: int # `requestPoolCap div lanes.len`, so all lanes stay under the cap
 
   WorkerLane* = ptr WorkerLaneObj
 
@@ -448,14 +450,9 @@ type
       ## Per-reactor worker lanes, set once in `newServer` and never resized,
       ## so `addr lanes[i]` is stable for the life of the server.
     laneLocksInitialized*: bool
-    requestPoolLock*: Lock
-      ## Guards `requestPool`/`requestPoolLen` now that the task queue lock
-      ## is per lane.
     laneAssignCounter*: Atomic[int]
       ## Round-robin claim counter handing each spawned worker its lane.
     workerCounters*: seq[HotCountersObj] # One writer: the worker that claimed slot i
-    requestPool*: array[requestPoolCap, Request]
-    requestPoolLen*: int
     websocketClaimed*: Table[WebSocket, bool]
     websocketQueues*: Table[WebSocket, Deque[WebSocketUpdate]]
     websocketQueuesLock*: Lock

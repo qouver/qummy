@@ -21,7 +21,6 @@ All other locks are leaf locks and must never acquire another lock while held:
 - `reactor.sendQueueLock`
 - `reactor.incomingLock`
 - `lanes[i].lock`
-- `server.requestPoolLock`
 - `server.websocketQueuesLock`
 - `server.peerLimiter` shard locks
 
@@ -113,14 +112,15 @@ In dispatched mode, a `RequestObj` follows one linear ownership path
 (`src/qummy/private/workers.nim`):
 
 1. Owning reactor allocates via `allocShared0` or refills `ioRequestPool` from
-   `server.requestPool` under `requestPoolLock`, calling `zeroMem` on reuse.
+   its own lane's `lane.pool` under `lane.lock`, calling `zeroMem` on reuse.
 2. Reactor hands the pointer to a worker through `lane.queue` under `lane.lock`.
 3. Worker runs `executeHttpRequest`, runs `=destroy(task.request[])` on the
-   worker thread, and returns the raw pointer to `server.requestPool` under
-   `requestPoolLock` (or frees it with `deallocShared` if full or shutting down).
+   worker thread, and returns the raw pointer to its own lane's `lane.pool`
+   under `lane.lock` (or frees it with `deallocShared` if the lane holds
+   `requestPoolCap div lanes.len` slots already or is shutting down).
 
 Cross-thread destruction is sound only because `=destroy` completes before the
-pointer is published under `requestPoolLock` and no caller holds a live
+pointer is published under `lane.lock` and no caller holds a live
 reference past handler return.
 
 In inline mode (`executeInlineRequest`), allocation, handler execution,

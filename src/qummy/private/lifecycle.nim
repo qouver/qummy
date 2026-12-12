@@ -44,9 +44,6 @@ proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
     for i in 0 ..< server.impl.threadsStarted:
       joinThread(server.impl.workerThreads[i])
     server.drainWorkerLanes()
-    for i in 0 ..< server.impl.requestPoolLen:
-      deallocShared(server.impl.requestPool[i])
-    server.impl.requestPoolLen = 0
     for r in server.impl.reactors:
       if r == nil:
         continue
@@ -56,7 +53,6 @@ proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
       server.deinitWorkerLanes()
     if server.impl.locksInitialized:
       deinitLock(server.impl.websocketQueuesLock)
-      deinitLock(server.impl.requestPoolLock)
     {.gcsafe.}:
       # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
       `=destroy`(server[])

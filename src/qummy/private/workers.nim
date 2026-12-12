@@ -235,6 +235,14 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
 
 proc postTask*(server: Server, task: WorkerTask): bool {.raises: [], gcsafe.}
 
+proc returnToLanePool*(lane: WorkerLane, request: Request): bool {.inline, raises: [].} =
+  ## Pools a finished (already destroyed) request slot in `lane`; false when
+  ## the lane is at its cap. The caller holds `lane.lock`.
+  if lane.pool.len >= lane.poolCap:
+    return false
+  lane.pool.add(request)
+  true
+
 proc workerProc*(server: Server) {.raises: [].} =
   # The worker threads run their lane's task queue here, stealing from the
   # other lanes when their own is empty so blocking capacity stays global.
@@ -333,19 +341,11 @@ proc workerProc*(server: Server) {.raises: [].} =
     idlePolls = 0
     pollMs = workerStealPollMs
   while true:
-    if finishedRequest != nil:
-      var pooled = false
-      withLock server.impl.requestPoolLock:
-        if server.impl.requestPoolLen < server.impl.requestPool.len:
-          server.impl.requestPool[server.impl.requestPoolLen] = finishedRequest
-          inc server.impl.requestPoolLen
-          pooled = true
-      if pooled:
-        finishedRequest = nil
-
     var task: WorkerTask
     var haveTask = false
     acquire(lane.lock)
+    if finishedRequest != nil and lane.returnToLanePool(finishedRequest):
+      finishedRequest = nil
     while not haveTask:
       if lane.destroyCalled:
         # Shutdown was signalled: no further handler calls are dispatched,
@@ -609,17 +609,19 @@ proc forgetAwaitingDispatch*(server: Server, websocket: WebSocket) {.raises: [].
 
 const ioRequestPoolBatch = 64
 
-proc refillIoRequestPool(reactor: Reactor) {.inline, raises: [], gcsafe.} =
-  let server = reactor.server
-  withLock server.impl.requestPoolLock:
-    let take = min(server.impl.requestPoolLen, ioRequestPoolBatch - reactor.ioRequestPool.len)
-    for _ in 0 ..< take:
-      dec server.impl.requestPoolLen
-      reactor.ioRequestPool.add(server.impl.requestPool[server.impl.requestPoolLen])
+proc refillIoRequestPool(reactor: Reactor, lane: WorkerLane) {.inline, raises: [], gcsafe.} =
+  ## Moves pooled slots from the reactor's own lane. The caller holds `lane.lock`.
+  let take = min(lane.pool.len, ioRequestPoolBatch - reactor.ioRequestPool.len)
+  for _ in 0 ..< take:
+    reactor.ioRequestPool.add(lane.pool.pop())
 
 proc acquireRequest*(reactor: Reactor): Request {.inline, raises: [], gcsafe.} =
-  if reactor.ioRequestPool.len == 0 and not reactor.server.config.inlineHandler:
-    reactor.refillIoRequestPool()
+  let server = reactor.server
+  if reactor.ioRequestPool.len == 0 and not server.config.inlineHandler and
+      server.impl.lanes.len > 0:
+    let lane = addr server.impl.lanes[reactor.id.int mod server.impl.lanes.len]
+    withLock lane.lock:
+      reactor.refillIoRequestPool(lane)
   if reactor.ioRequestPool.len > 0:
     result = reactor.ioRequestPool[^1]
     reactor.ioRequestPool.setLen(reactor.ioRequestPool.len - 1)
@@ -705,7 +707,7 @@ proc flushPendingTasks*(
   ## Enqueues all parsed requests collected in this select pass into the
   ## reactor's own lane under a single lane-lock acquire, rejecting any excess
   ## past the global `maxQueuedTasks` with 503 and refilling `ioRequestPool`
-  ## under the pool lock. One compare-exchange reserves the batch's slots on
+  ## from the lane's pool under the same lock. One compare-exchange reserves the batch's slots on
   ## the shared `queuedTasks` counter, so the 503 bound stays exact across
   ## lanes without a lock every reactor contends on.
   if pendingTasks.len == 0:
@@ -735,6 +737,8 @@ proc flushPendingTasks*(
     if admitted > 0 and lane.waitingWorkers > 0:
       toSignal = min(admitted, lane.waitingWorkers)
       wakeAllWaiting = toSignal == lane.waitingWorkers
+    if reactor.ioRequestPool.len < ioRequestPoolBatch:
+      reactor.refillIoRequestPool(lane)
   if admitted > 0:
     reactor.counters.requests.bumpOwned(admitted) # Runs on the reactor's IO thread
     discard server.impl.enqueueEpoch.fetchAdd(admitted, moRelease)
@@ -746,8 +750,6 @@ proc flushPendingTasks*(
     else:
       for _ in 0 ..< toSignal:
         signal(lane.cond)
-  if reactor.ioRequestPool.len < ioRequestPoolBatch:
-    reactor.refillIoRequestPool()
   for i in admitted ..< pendingTasks.len:
     reactor.rejectTaskRequest(
       pendingTasks[i].clientSocket,
@@ -787,6 +789,12 @@ proc initWorkerLanes*(server: Server, laneCount: int) {.raises: [].} =
   for lane in server.impl.lanes.mitems:
     initLock(lane.lock)
     initLaneCond(lane.cond)
+    # shortcut: each lane pools at most requestPoolCap div laneCount slots
+    # (256 total) and a reactor refills only from its own lane, so a lane
+    # whose workers finish more than its reactors parse (stolen tasks, skewed
+    # reactors) frees slots while another lane allocates fresh. Upgrade to a
+    # tryAcquire refill from a neighbour lane if allocShared0 shows up hot.
+    lane.poolCap = requestPoolCap div laneCount
   server.impl.laneLocksInitialized = true
 
 proc signalWorkerLanesShutdown*(server: Server) {.raises: [].} =
@@ -801,9 +809,12 @@ proc signalWorkerLanesShutdown*(server: Server) {.raises: [].} =
     broadcast(lane.cond)
 
 proc drainWorkerLanes*(server: Server) {.raises: [].} =
-  ## Frees every request still queued in any lane. Runs after the workers
-  ## have joined, so no lock is needed.
+  ## Frees every request still queued or pooled in any lane. Runs after the
+  ## workers have joined, so no lock is needed.
   for lane in server.impl.lanes.mitems:
+    for request in lane.pool:
+      deallocShared(request)
+    lane.pool.setLen(0)
     while lane.queue.len > 0:
       let task = lane.queue.popFirst()
       if task.request != nil:

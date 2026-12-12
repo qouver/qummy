@@ -311,7 +311,6 @@ proc newServer*(
 
   try:
     initLock(result.impl.websocketQueuesLock)
-    initLock(result.impl.requestPoolLock)
     result.impl.locksInitialized = true
     # One lane per reactor, capped by the worker count so no lane is left
     # without a worker to drain it. With no workers at all (inline-only or
