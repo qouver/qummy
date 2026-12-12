@@ -1,5 +1,5 @@
 import common, ws_frames, std/nativesockets, webby/httpheaders, std/endians
-from http_parse import tchar
+from http_parse import tchar, copyHttpDate, httpDateLen
 export unmaskPayload
 
 template currentExceptionAsQummyError*(): untyped =
@@ -61,14 +61,18 @@ proc responseProblem*(
     if hasCtl(v):
       return "control character in header " & k
 
-proc encodeResponse*(
+proc encodeResponseTail*(
   statusCode: int,
   headers: HttpHeaders,
-  body: openArray[char]
+  body: openArray[char],
+  withDate: bool,
+  contentLength: int
 ): string {.raises: [], gcsafe.} =
   ## Encodes HTTP/1.1 status line, headers, and optional inline body into one
   ## pre-sized buffer. Common status lines avoid formatting allocations, and
-  ## each header is scanned for CTL bytes once (RFC 9112 5.5).
+  ## each header is scanned for CTL bytes once (RFC 9112 5.5). `withDate`
+  ## and `contentLength >= 0` append Date and Content-Length after `headers`,
+  ## in that order, without building them as strings first.
   let statusLine =
     case statusCode:
     of 101: "HTTP/1.1 101 Switching Protocols\r\n"
@@ -89,6 +93,7 @@ proc encodeResponse*(
 
   var
     totalLen = statusLine.len + 2 + body.len
+    clDigits = 0
     validMask: uint64
     extraValid: seq[bool]
 
@@ -105,6 +110,15 @@ proc encodeResponse*(
       # k + ": " + v + "\r\n"
       totalLen += k.len + 2 + v.len + 2
     inc idx
+  if withDate:
+    totalLen += "Date: ".len + httpDateLen + 2
+  if contentLength >= 0:
+    var n = contentLength
+    while true:
+      inc clDigits
+      n = n div 10
+      if n == 0: break
+    totalLen += "Content-Length: ".len + clDigits + 2
 
   result = newString(totalLen)
   copyMem(result[0].addr, statusLine[0].unsafeAddr, statusLine.len)
@@ -133,12 +147,36 @@ proc encodeResponse*(
     result[pos + 1] = '\n'
     pos += 2
 
+  template addRaw(s: static string) =
+    copyMem(result[pos].addr, s.cstring, s.len)
+    pos += s.len
+  if withDate:
+    addRaw("Date: ")
+    copyHttpDate(result, pos)
+    pos += httpDateLen
+    addRaw("\r\n")
+  if contentLength >= 0:
+    addRaw("Content-Length: ")
+    var n = contentLength
+    for i in countdown(clDigits - 1, 0):
+      result[pos + i] = chr(ord('0') + n mod 10)
+      n = n div 10
+    pos += clDigits
+    addRaw("\r\n")
+
   result[pos + 0] = '\r'
   result[pos + 1] = '\n'
   pos += 2
 
   if body.len > 0:
     copyMem(result[pos].addr, body[0].unsafeAddr, body.len)
+
+proc encodeResponse*(
+  statusCode: int,
+  headers: HttpHeaders,
+  body: openArray[char]
+): string {.inline, raises: [], gcsafe.} =
+  encodeResponseTail(statusCode, headers, body, false, -1)
 
 proc encodeHeaders*(
   statusCode: int,

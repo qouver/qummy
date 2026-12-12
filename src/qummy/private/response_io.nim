@@ -541,16 +541,17 @@ proc respond*(
     # RFC 9112 6.1: the body is sent whole, so it is framed by Content-Length only.
     headers.toBase.keepItIf(cmpIgnoreCase(it[0], "Transfer-Encoding") != 0)
 
-  if not isInformational:
-    encodedResponse.closeConnection =
-      finalizeConnectionAndDate(request, headers, statusCode, respClose, hasDate)
-
   # Compress only when eligible and caller did not pin Content-Length/Encoding/strong ETag.
   let compressionThreshold = if request.impl.server != nil: request.impl.server.config.compressionThreshold else: responseCompressionThreshold
-  if not isBodylessStatus and compressionThreshold > 0 and
-    body.len > compressionThreshold and
-    not hasContentEncoding and not hasContentLength and
-    not skipCompressionByType and not hasStrongEtag:
+  let compress = not isBodylessStatus and compressionThreshold > 0 and
+    body.len > compressionThreshold and not hasContentEncoding and
+    not hasContentLength and not skipCompressionByType and not hasStrongEtag
+  # Date is written by the encoder unless compression adds headers after it.
+  let tailDate = not compress and not hasDate and statusCode >= 200 and statusCode < 500
+  if not isInformational:
+    encodedResponse.closeConnection = finalizeConnectionAndDate(
+      request, headers, statusCode, respClose, hasDate or tailDate)
+  if compress:
     headers.ensureVaryAcceptEncoding()
     let encoding = negotiateEncoding(request.headers)
     if encoding != ceNone:
@@ -559,23 +560,20 @@ proc respond*(
         headers["Content-Encoding"] =
           if encoding == ceGzip: "gzip" else: "deflate"
       except CatchableError as e:
-        request.impl.server.log(
-          DebugLevel,
-          "Unexpected compression error: " & e.msg
-        )
+        request.impl.server.log(DebugLevel, "Unexpected compression error: " & e.msg)
 
   # Do not auto-add Content-Length on 1xx, 204, or 304 (RFC 9110 8.6 / 15.4.5).
-  if not hasContentLength and not isBodylessStatus:
-    headers["Content-Length"] = $body.len
-
-  if request.httpMethod == "HEAD" or isBodylessStatus:
-    # RFC 9110 9.3.2 / 6.4.1: HEAD, 1xx, 204, and 304 carry no message body.
-    encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
-  elif body.len < 32 * 1024:
-    encodedResponse.buffer1 = encodeResponse(statusCode, headers, body)
+  let contentLength = if hasContentLength or isBodylessStatus: -1 else: body.len
+  # RFC 9110 9.3.2 / 6.4.1: HEAD, 1xx, 204, and 304 carry no message body.
+  let sendBody = request.httpMethod != "HEAD" and not isBodylessStatus
+  if sendBody and body.len < 32 * 1024:
+    encodedResponse.buffer1 =
+      encodeResponseTail(statusCode, headers, body, tailDate, contentLength)
   else:
-    encodedResponse.buffer1 = encodeResponse(statusCode, headers, "")
-    encodedResponse.buffer2 = move body
+    encodedResponse.buffer1 =
+      encodeResponseTail(statusCode, headers, "", tailDate, contentLength)
+    if sendBody:
+      encodedResponse.buffer2 = move body
   encodedResponse.isWebSocketUpgrade = statusCode == 101
 
   if statusCode < 100 or statusCode >= 200:

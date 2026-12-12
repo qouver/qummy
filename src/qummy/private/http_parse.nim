@@ -414,12 +414,23 @@ var
   cachedDateSec {.threadvar.}: int64
   cachedDateStr {.threadvar.}: string
 
-proc httpDate*(): string {.raises: [], gcsafe.} =
-  ## The IMF-fixdate of RFC 9110 5.6.7, for the Date response header.
+const httpDateLen* = 29 ## formatHttpDate always returns this many bytes.
+
+proc refreshHttpDate() {.inline, raises: [], gcsafe.} =
   ## Cached once per second per thread to avoid per-request timezone lookups
   ## and string allocations without cross-thread synchronization.
   let sec = getTime().toUnix()
   if cachedDateStr.len == 0 or cachedDateSec != sec:
     cachedDateSec = sec
     cachedDateStr = formatHttpDate(sec)
+
+proc httpDate*(): string {.raises: [], gcsafe.} =
+  ## The IMF-fixdate of RFC 9110 5.6.7, for the Date response header.
+  refreshHttpDate()
   result = cachedDateStr
+
+proc copyHttpDate*(dst: var string, pos: int) {.inline, raises: [], gcsafe.} =
+  ## Writes the cached Date value into `dst[pos ..< pos + httpDateLen]`
+  ## without the string copy `httpDate` returns.
+  refreshHttpDate()
+  copyMem(dst[pos].addr, cachedDateStr[0].addr, httpDateLen)

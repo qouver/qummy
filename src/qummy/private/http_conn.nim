@@ -258,7 +258,9 @@ proc parseHeaders(
     status = prClose # Empty request line, close the connection
     return false
 
-  # Parse the header lines in place, avoiding excess allocations.
+  # Parse the header lines in place, avoiding excess allocations. Eight slots
+  # skip the 4 -> 8 regrowth a default seq takes for a typical client.
+  dataEntry.requestState.headers = newSeqOfCap[(string, string)](8).HttpHeaders
   var lineNum, lineStart: int
   while lineStart < headersEnd:
     var lineEnd = findCrLf(dataEntry.recvBuf, lineStart, headersEnd)
