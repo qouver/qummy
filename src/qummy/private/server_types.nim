@@ -322,6 +322,13 @@ type
 
   IncomingConnection* = tuple[clientSocket: SocketHandle, remoteAddress: string]
 
+  HotCountersObj* = object
+    ## Request-path counters with one writer thread each (bumpOwned, no RMW);
+    ## `metrics()` sums the slots. The pad keeps two slots 128 B apart.
+    bytesRead*, bytesWritten*, requests*, busy*: Atomic[int]
+    responses*: array[2..5, Atomic[int]]
+    pad: array[192, byte]
+
   ReactorObj* = object
     ## Owns one independent IO event loop: selector, client socket table,
     ## response/send queues, Dekker wakeup flags, and per-reactor pools.
@@ -367,6 +374,7 @@ type
     sendQueueNonEmptyPad: array[127, byte]
     incomingQueueNonEmpty*: Atomic[bool]
     incomingQueueNonEmptyPad: array[127, byte]
+    counters*: HotCountersObj # One writer: this reactor's IO thread
     queuedBytes*: Table[WebSocket, int]
     closingWebSockets*: HashSet[WebSocket]
     activeWebSockets*: HashSet[WebSocket]
@@ -445,6 +453,7 @@ type
       ## is per lane.
     laneAssignCounter*: Atomic[int]
       ## Round-robin claim counter handing each spawned worker its lane.
+    workerCounters*: seq[HotCountersObj] # One writer: the worker that claimed slot i
     requestPool*: array[requestPoolCap, Request]
     requestPoolLen*: int
     websocketClaimed*: Table[WebSocket, bool]
@@ -650,11 +659,25 @@ proc shouldLogRateLimited*(
     if stamp.compareExchange(prev, now, moRelaxed, moRelaxed):
       return true
 
+var hotSlot {.threadvar.}: tuple[server: Server, slot: ptr HotCountersObj] # nil = unbound
+
+proc bumpOwned*(counter: var Atomic[int], n = 1) {.inline, raises: [], gcsafe.} =
+  ## Add for a counter with one writer thread: relaxed load + store, no RMW.
+  counter.store(counter.load(moRelaxed) + n, moRelaxed)
+
+proc bindHotCounters*(server: Server, slot: ptr HotCountersObj) {.inline, raises: [], gcsafe.} =
+  ## Binds `slot` as this thread's counter slot for `server`; nil unbinds.
+  hotSlot = (server, slot)
+
 proc countStatusClass*(server: Server, statusCode: int) {.inline, raises: [].} =
-  ## One relaxed atomic add on response commit, so an operator can alert
-  ## on 5xx rate without a latency histogram on the hot path.
+  ## Counts the response class on commit in this thread's slot of `server`;
+  ## an unbound thread falls back to the shared atomics.
   if server == nil: return
-  case statusCode div 100
+  let cls = statusCode div 100
+  if hotSlot.server == server and hotSlot.slot != nil and cls in 2..5:
+    hotSlot.slot.responses[cls].bumpOwned()
+    return
+  case cls
   of 2: discard server.priv.responses2xx.fetchAdd(1, moRelaxed)
   of 3: discard server.priv.responses3xx.fetchAdd(1, moRelaxed)
   of 4: discard server.priv.responses4xx.fetchAdd(1, moRelaxed)
@@ -839,10 +862,18 @@ proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
       continue
     result += r.activeWebSocketsLen.load(moAcquire)
 
+proc addSlot(m: var ServerMetrics, c: var HotCountersObj) {.inline, raises: [], gcsafe.} =
+  m.busyWorkers += c.busy.load(moRelaxed); m.requestsTotal += c.requests.load(moRelaxed)
+  m.bytesReadTotal += c.bytesRead.load(moRelaxed); m.bytesWrittenTotal += c.bytesWritten.load(moRelaxed)
+  m.responses2xxTotal += c.responses[2].load(moRelaxed)
+  m.responses3xxTotal += c.responses[3].load(moRelaxed)
+  m.responses4xxTotal += c.responses[4].load(moRelaxed)
+  m.responses5xxTotal += c.responses[5].load(moRelaxed)
+
 proc metrics*(server: Server): ServerMetrics {.raises: [], gcsafe.} =
-  ## A weakly consistent snapshot of every counter. Each field is one atomic
-  ## load, so two fields can disagree by one event; nothing here takes a lock.
-  ServerMetrics(
+  ## A weakly consistent snapshot of every counter: relaxed loads, summed
+  ## over the per-thread slots, so two fields can disagree by one event.
+  result = ServerMetrics(
     activeConnections: server.priv.activeConnections.load(moRelaxed),
     activeWebSockets: server.activeWebSocketsTotal(),
     queuedTasks: server.priv.queuedTasks.load(moRelaxed),
@@ -863,4 +894,7 @@ proc metrics*(server: Server): ServerMetrics {.raises: [], gcsafe.} =
     retainedEventBytes: server.priv.retainedEventBytes.load(moRelaxed),
     eventBytesDroppedTotal: server.priv.eventBytesDropped.load(moRelaxed)
   )
+  for r in server.priv.reactors:
+    if r != nil: result.addSlot(r.counters)
+  for slot in server.priv.workerCounters.mitems: result.addSlot(slot)
 

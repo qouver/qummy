@@ -863,8 +863,8 @@ proc trySendHead*(
     var fileBytesSent = 0
     let fileResult = outgoingBuffer.trySendFile(clientSocket, fileBytesSent)
     if fileBytesSent > 0:
-      if reactor != nil and reactor.server != nil:
-        discard reactor.server.impl.totalBytesWritten.fetchAdd(fileBytesSent, moRelaxed)
+      if reactor != nil: # Select-loop only: the reactor's IO thread owns the slot
+        reactor.counters.bytesWritten.bumpOwned(fileBytesSent)
       let now = reactor.loopNow()
       dataEntry.lastActivityAt = now
       dataEntry.lastWriteAt = now
@@ -906,8 +906,8 @@ proc trySendHead*(
     ).int
   if bytesSent > 0:
     outgoingBuffer.bytesSent += bytesSent
-    if reactor != nil and reactor.server != nil:
-      discard reactor.server.impl.totalBytesWritten.fetchAdd(bytesSent.int, moRelaxed)
+    if reactor != nil: # Select-loop only: the reactor's IO thread owns the slot
+      reactor.counters.bytesWritten.bumpOwned(bytesSent.int)
     let now = reactor.loopNow()
     dataEntry.lastActivityAt = now
     dataEntry.lastWriteAt = now

@@ -811,7 +811,7 @@ proc handleClientRead(
         dataEntry.recvBuf[dataEntry.bytesReceived].addr, requested, 0
       )
     if bytesReceived > 0:
-      discard server.impl.totalBytesRead.fetchAdd(bytesReceived.int, moRelaxed)
+      reactor.counters.bytesRead.bumpOwned(bytesReceived.int) # IO thread only
       if not dataEntry.upgradedToWebSocket and not dataEntry.requestState.headersParsed and
         dataEntry.bytesReceived == 0:
         dataEntry.phaseStartedAt = passNow
@@ -915,6 +915,8 @@ proc closeMarkedConnections(
 
 proc loopForever*(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
   let server = reactor.server
+  server.bindHotCounters(addr reactor.counters) # This thread is the slot's one writer
+  defer: server.bindHotCounters(nil)
   var
     readyKeys: array[maxEventsPerSelectLoop, ReadyKey]
     receivedFrom, sentTo: seq[SocketHandle]

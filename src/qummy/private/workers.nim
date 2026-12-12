@@ -245,9 +245,15 @@ proc workerProc*(server: Server) {.raises: [].} =
     # A hand-built partially initialized server (see test_partial_init_destroy):
     # no lane storage exists, so there is nothing this thread could pop.
     return
-  let laneIdx =
-    server.impl.laneAssignCounter.fetchAdd(1, moRelaxed) mod server.impl.lanes.len
+  let claim = server.impl.laneAssignCounter.fetchAdd(1, moRelaxed)
+  let laneIdx = claim mod server.impl.lanes.len
   let lane = addr server.impl.lanes[laneIdx]
+  # Claims are unique, so this worker is the one writer of its slot.
+  let slot =
+    if claim < server.impl.workerCounters.len: addr server.impl.workerCounters[claim]
+    else: nil
+  server.bindHotCounters(slot)
+  defer: server.bindHotCounters(nil)
 
   proc runTask(task: WorkerTask): Request =
     if task.request != nil:
@@ -423,9 +429,11 @@ proc workerProc*(server: Server) {.raises: [].} =
       deallocShared(finishedRequest)
       finishedRequest = nil
 
-    discard server.impl.busyWorkers.fetchAdd(1, moRelaxed)
+    if slot != nil: slot.busy.bumpOwned(1)
+    else: discard server.impl.busyWorkers.fetchAdd(1, moRelaxed)
     finishedRequest = runTask(task)
-    discard server.impl.busyWorkers.fetchSub(1, moRelaxed)
+    if slot != nil: slot.busy.bumpOwned(-1)
+    else: discard server.impl.busyWorkers.fetchSub(1, moRelaxed)
 
 proc reserveQueuedTask*(server: Server): bool {.inline, raises: [].} =
   ## Atomically reserves one slot against `maxQueuedTasks` across all lanes,
@@ -639,7 +647,7 @@ proc executeInlineRequest*(
 ): bool {.inline, raises: [], gcsafe.} =
   ## Runs a parsed HTTP request directly on the owning reactor thread,
   ## bypassing the task queue, response queue, and SelectEvent wakeup.
-  discard reactor.server.impl.totalRequests.fetchAdd(1, moRelaxed)
+  reactor.counters.requests.bumpOwned() # Runs on the reactor's IO thread
   var needsClose = false
   dataEntry.inInlineHandler = true
   reactor.beginInlineRequest(dataEntry, request, addr needsClose)
@@ -686,7 +694,7 @@ proc dispatch*(
   ## the task queue is full. The request is freed either way: a rejected one
   ## never reaches a handler, so nothing else would free it.
   if reactor.server.postTask(WorkerTask(request: request)):
-    discard reactor.server.impl.totalRequests.fetchAdd(1, moRelaxed)
+    reactor.counters.requests.bumpOwned() # Runs on the reactor's IO thread
     return
   reactor.rejectTaskRequest(clientSocket, dataEntry, request)
 
@@ -728,7 +736,7 @@ proc flushPendingTasks*(
       toSignal = min(admitted, lane.waitingWorkers)
       wakeAllWaiting = toSignal == lane.waitingWorkers
   if admitted > 0:
-    discard server.impl.totalRequests.fetchAdd(admitted, moRelaxed)
+    reactor.counters.requests.bumpOwned(admitted) # Runs on the reactor's IO thread
     discard server.impl.enqueueEpoch.fetchAdd(admitted, moRelease)
   if toSignal == 1:
     signal(lane.cond)

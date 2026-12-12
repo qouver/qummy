@@ -304,6 +304,7 @@ proc newServer*(
         discard # Already rejected by validate()
 
   result.impl.workerThreads.setLen(workerThreads)
+  result.impl.workerCounters.setLen(workerThreads) # Before any worker claims a slot
   result.impl.reactors.setLen(ioThreadCount)
   if ioThreadCount > 1:
     result.impl.reactorThreads.setLen(ioThreadCount - 1)
