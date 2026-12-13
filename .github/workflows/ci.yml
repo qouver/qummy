@@ -27,6 +27,8 @@ jobs:
         nim-version: ['2.4.2']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Scan the tree for secrets (gitleaks)
         # Scans repo files, not compiler output. Gated on the first matrix
         # leg (strategy.job-index, not a Nim version) so a future second leg
@@ -111,6 +113,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-nim-deps
         with:
           nim-version: '2.4.2'
@@ -138,6 +142,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-nim-deps
         with:
           nim-version: '2.4.2'
@@ -163,6 +169,8 @@ jobs:
       NIM_SHA256: b28bf4da1fce46dba9d16685c981b3d5e98de8db1b60d66f279b0bd2af2d8211
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Cache the musl Nim build
         id: nim-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
