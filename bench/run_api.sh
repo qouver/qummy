@@ -285,9 +285,10 @@ else
 fi
 
 # cargo caches the build, but the target dir lives under $BIN so the checkout
-# stays clean; the lock file cargo writes next to Cargo.toml is gitignored.
+# stays clean. --locked builds the committed Cargo.lock (bench/opponents.lock)
+# or fails, which skips the row.
 if command -v cargo >/dev/null 2>&1 &&
-   (cd "$dir/srv_api_axum" && CARGO_TARGET_DIR="$BIN/api-axum-target" cargo build --release) >>"$BIN/build.log" 2>&1; then
+   (cd "$dir/srv_api_axum" && CARGO_TARGET_DIR="$BIN/api-axum-target" cargo build --release --locked) >>"$BIN/build.log" 2>&1; then
   measure_server "axum" "$BIN/api-axum-target/release/srv_api_axum"
 else
   skip "axum" "no working cargo toolchain here"
@@ -301,6 +302,37 @@ if command -v zig >/dev/null 2>&1 &&
   measure_server "zig" "$BIN/zig-out/bin/srv_api_zig"
 else
   skip "zig" "no working zig toolchain here"
+fi
+
+# Optional opponents pinned in bench/opponents.lock. None of them is prefork;
+# a prefork row must say so in its label. GOTOOLCHAIN=local stops go from
+# downloading a newer toolchain than the one recorded below.
+if command -v go >/dev/null 2>&1 &&
+   (cd "$dir/srv_api_fasthttp" && GOTOOLCHAIN=local go build -mod=readonly \
+      -o "$BIN/api_fasthttp" .) >>"$BIN/build.log" 2>&1; then
+  measure_server "fasthttp" "$BIN/api_fasthttp"
+else
+  skip "fasthttp" "no go >= 1.26.0 with fasthttp v1.82.0 fetchable here"
+fi
+
+if command -v cargo >/dev/null 2>&1 &&
+   (cd "$dir/srv_api_mayminihttp" && CARGO_TARGET_DIR="$BIN/api-mayminihttp-target" \
+      cargo build --release --locked) >>"$BIN/build.log" 2>&1; then
+  measure_server "may_minihttp" "$BIN/api-mayminihttp-target/release/srv_api_mayminihttp"
+else
+  skip "may_minihttp" "no working cargo toolchain here"
+fi
+
+if build_nim "$dir/srv_api_mummy.nim" api_mummy; then
+  measure_server "mummy" "$BIN/api_mummy"
+else
+  skip "mummy" "mummy did not build; needs nimble install mummy 0.4.8"
+fi
+
+if build_nim "$dir/srv_api_httpbeast.nim" api_httpbeast; then
+  measure_server "httpbeast" "$BIN/api_httpbeast"
+else
+  skip "httpbeast" "httpbeast did not build; needs nimble install httpbeast 0.4.1"
 fi
 
 # The fastify module must resolve from bench/servers (its node_modules or an
@@ -361,6 +393,7 @@ loadavg_end=$(loadavg_now)
   echo "| cargo | $cargo_version |"
   echo "| zig | $zig_version |"
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"
+  echo "| opponents.lock | $(git -C "$ROOT" hash-object bench/opponents.lock) |"
   echo "| command | PORT=$PORT WRK_RUNS=$WRK_RUNS BENCH_QUMMY_MODE=$QUMMY_MODE${BENCH_QUMMY_IO:+ BENCH_QUMMY_IO=$BENCH_QUMMY_IO}${QUMMY_WORKERS:+ QUMMY_WORKERS=$QUMMY_WORKERS} ./bench/run_api.sh |"
   echo "| qummy mode | $QUMMY_MODE |"
   [ -z "${BENCH_QUMMY_IO:-}" ] || echo "| qummy io threads | $BENCH_QUMMY_IO |"
