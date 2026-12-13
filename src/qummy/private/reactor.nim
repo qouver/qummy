@@ -869,6 +869,15 @@ proc resetNeedClosing(needClosing: var HashSet[SocketHandle]) {.inline.} =
   elif needClosing.len > 0:
     needClosing.clear()
 
+proc releaseSlots(server: Server, dataEntry: DataEntry) {.inline, raises: [].} =
+  ## Returns the maxConnections slot, then the per-peer slot, at most once.
+  if dataEntry.countedInActive:
+    dataEntry.countedInActive = false
+    discard server.impl.activeConnections.fetchSub(1, moRelaxed)
+  if dataEntry.countedInPeerTable:
+    dataEntry.countedInPeerTable = false
+    server.impl.peerLimiter.release(dataEntry.remoteAddress)
+
 proc closeMarkedConnections(
   reactor: Reactor, passNow: int64, needClosing: HashSet[SocketHandle]
 ) {.inline, raises: [IOSelectorsException], gcsafe.} =
@@ -888,12 +897,7 @@ proc closeMarkedConnections(
     finally:
       clientSocket.close()
       reactor.clientSockets.excl(clientSocket)
-      if dataEntry.countedInActive:
-        dataEntry.countedInActive = false
-        discard server.impl.activeConnections.fetchSub(1, moRelaxed)
-      if dataEntry.countedInPeerTable:
-        dataEntry.countedInPeerTable = false
-        server.impl.peerLimiter.release(dataEntry.remoteAddress)
+      server.releaseSlots(dataEntry)
     reactor.unregisterStream(clientSocket, dataEntry.clientId)
     let key = reactor.wsHandle(clientSocket, dataEntry.clientId)
     reactor.clearWebSocketState(key)
@@ -1170,12 +1174,7 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
           if dataEntry.closeReason == crNone:
             dataEntry.closeReason = crShutdown
           r.noteClose(dataEntry)
-          if dataEntry.countedInActive:
-            dataEntry.countedInActive = false
-            discard server.impl.activeConnections.fetchSub(1, moRelaxed)
-          if dataEntry.countedInPeerTable:
-            dataEntry.countedInPeerTable = false
-            server.impl.peerLimiter.release(dataEntry.remoteAddress)
+          server.releaseSlots(dataEntry)
           counted = true
           for outgoingBuffer in dataEntry.outgoingBuffers.mitems:
             closeOutgoingFile(addr outgoingBuffer)
