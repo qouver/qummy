@@ -730,23 +730,24 @@ proc drainResponseQueue(
     let
       clientSocket = encodedResponse.clientSocket
       clientId = encodedResponse.clientId
-    var delivered = false
-    if clientSocket notin needClosing and clientSocket in reactor.selector:
-      let clientDataEntry = reactor.selector.getData(clientSocket)
-      if clientId == clientDataEntry.clientId:
-        delivered = true
-        try:
-          if reactor.deliverResponse(clientSocket, clientDataEntry, move encodedResponse):
-            needClosing.incl(clientSocket)
-        except IOSelectorsException:
-          clientDataEntry.markClose(crSelectorError)
-          needClosing.incl(clientSocket)
+    var clientDataEntry: DataEntry = nil
+    var delivered = clientSocket notin needClosing and clientSocket in reactor.selector
+    if delivered:
+      clientDataEntry = reactor.selector.getData(clientSocket)
+      delivered = clientId == clientDataEntry.clientId
     if not delivered:
       server.log(DebugLevel, "Dropped response to disconnected client")
       reactor.forgetQueuedBytes(encodedResponse)
       closeOutgoingFile(addr encodedResponse)
       if encodedResponse.isStreamContinuation:
         reactor.unregisterStream(clientSocket, clientId)
+      continue
+    try:
+      if reactor.deliverResponse(clientSocket, clientDataEntry, move encodedResponse):
+        needClosing.incl(clientSocket)
+    except IOSelectorsException:
+      clientDataEntry.markClose(crSelectorError)
+      needClosing.incl(clientSocket)
 
 proc drainSendQueue(
   reactor: Reactor, triggered: bool, passNow: int64,
@@ -763,29 +764,30 @@ proc drainSendQueue(
       clientSocket = encodedFrame.clientSocket
       clientId = encodedFrame.clientId
       isCloseFrame = encodedFrame.isCloseFrame
-    var matched = false
-    if clientSocket notin needClosing and clientSocket in reactor.selector:
-      let clientDataEntry = reactor.selector.getData(clientSocket)
-      if clientId == clientDataEntry.clientId:
-        matched = true
-        if clientDataEntry.upgradedToWebSocket:
-          if clientDataEntry.closeFrameQueuedAt > 0:
-            server.log(DebugLevel, "Dropped message after WebSocket close")
-            reactor.forgetQueuedBytes(encodedFrame)
-          else:
-            if clientDataEntry.outgoingBuffers.len == 0:
-              clientDataEntry.lastActivityAt = passNow
-            clientDataEntry.outgoingBuffers.addLast(move encodedFrame)
-            if isCloseFrame:
-              reactor.noteCloseQueued(clientDataEntry)
-            if reactor.writeQueuedNow(clientSocket, clientDataEntry):
-              needClosing.incl(clientSocket)
-        else:
-          clientDataEntry.sendsWaitingForUpgrade.add(move encodedFrame)
+    var clientDataEntry: DataEntry = nil
+    var matched = clientSocket notin needClosing and clientSocket in reactor.selector
+    if matched:
+      clientDataEntry = reactor.selector.getData(clientSocket)
+      matched = clientId == clientDataEntry.clientId
     if not matched:
       if clientSocket notin needClosing:
         server.log(DebugLevel, "Dropped message to disconnected client")
       reactor.forgetQueuedBytes(encodedFrame)
+      continue
+    if not clientDataEntry.upgradedToWebSocket:
+      clientDataEntry.sendsWaitingForUpgrade.add(move encodedFrame)
+      continue
+    if clientDataEntry.closeFrameQueuedAt > 0:
+      server.log(DebugLevel, "Dropped message after WebSocket close")
+      reactor.forgetQueuedBytes(encodedFrame)
+      continue
+    if clientDataEntry.outgoingBuffers.len == 0:
+      clientDataEntry.lastActivityAt = passNow
+    clientDataEntry.outgoingBuffers.addLast(move encodedFrame)
+    if isCloseFrame:
+      reactor.noteCloseQueued(clientDataEntry)
+    if reactor.writeQueuedNow(clientSocket, clientDataEntry):
+      needClosing.incl(clientSocket)
 
 proc handleClientRead(
   reactor: Reactor, clientSocket: SocketHandle, dataEntry: DataEntry,
@@ -1164,24 +1166,23 @@ proc closeReactorResources*(server: Server) {.raises: [].} =
   ## Accounts for connections still open at teardown, prints close reasons
   ## if enabled, and closes selectors, listeners, and client sockets.
   for r in server.impl.reactors:
-    if r == nil:
+    if r == nil or r.selector == nil:
       continue
-    if r.selector != nil:
-      for clientSocket in r.clientSockets:
-        var counted = false
-        try:
-          let dataEntry = r.selector.getData(clientSocket)
-          if dataEntry.closeReason == crNone:
-            dataEntry.closeReason = crShutdown
-          r.noteClose(dataEntry)
-          server.releaseSlots(dataEntry)
-          counted = true
-          for outgoingBuffer in dataEntry.outgoingBuffers.mitems:
-            closeOutgoingFile(addr outgoingBuffer)
-        except CatchableError:
-          discard
-        if not counted:
-          inc r.closeReasons[crShutdown]
+    for clientSocket in r.clientSockets:
+      var counted = false
+      try:
+        let dataEntry = r.selector.getData(clientSocket)
+        if dataEntry.closeReason == crNone:
+          dataEntry.closeReason = crShutdown
+        r.noteClose(dataEntry)
+        server.releaseSlots(dataEntry)
+        counted = true
+        for outgoingBuffer in dataEntry.outgoingBuffers.mitems:
+          closeOutgoingFile(addr outgoingBuffer)
+      except CatchableError:
+        discard
+      if not counted:
+        inc r.closeReasons[crShutdown]
   server.printCloseReasons()
   for r in server.impl.reactors:
     if r == nil:
