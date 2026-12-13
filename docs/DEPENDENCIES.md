@@ -10,7 +10,7 @@ past a floor. What a bump involves is in
 
 | Package | Floor in `qummy.nimble` | CI pin | License | Upstream |
 | --- | --- | --- | --- | --- |
-| zippy | >= 0.10.20 | 0.10.20 | MIT | https://github.com/guzba/zippy |
+| zippy | `#e41dfa36` (commit pin) | 0.10.20 | MIT | https://github.com/guzba/zippy |
 | webby | >= 0.2.1 | 0.2.1 | MIT | https://github.com/treeform/webby |
 | crunchy | >= 0.1.11 | 0.1.11 | MIT | https://github.com/guzba/crunchy |
 | whisky (test-only) | >= 0.1.3 | 0.1.3 | MIT | https://github.com/guzba/whisky |
@@ -37,6 +37,17 @@ registry (`nim-lang/packages` `packages.json`), which is what a consumer's
 - Today every floor equals the latest upstream tag (checked 2026-12-11), so
   the tested set and the minimum set coincide. They drift apart when upstream
   tags a release; dep-drift is the control that notices.
+- zippy is the exception: `qummy.nimble` requires the commit
+  `e41dfa36a19d739a2be7493211decadbe451031d`, the merge of
+  [guzba/zippy#111](https://github.com/guzba/zippy/pull/111) on `master`
+  (2026-09-30). 0.10.20 counts Huffman code lengths in a `uint8`, so a body
+  with more than 255 symbols at one code length compresses to an invalid
+  gzip/zlib stream, also at the `BestSpeed` level Qummy uses
+  (`tests/test_zippy_huffman.nim`). No tag contains the fix yet. The commit
+  still reports version 0.10.20, and a commit requirement can conflict with
+  another package's `zippy >= x` range in a consumer's dependency graph.
+  When upstream tags 0.10.21, dep-drift reports it; return to
+  `requires "zippy >= 0.10.21"` and pin that tag.
 
 ## Not applicable
 

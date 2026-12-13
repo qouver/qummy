@@ -63,6 +63,10 @@ changes have upgrade recipes in
 - A WebSocket event dropped at the dispatch retry deadline is logged with that
   reason, not as "too many awaiting dispatch".
 - The Linux `-d:nimdoc` build compiles again.
+- Compressed responses are valid gzip/zlib again for bodies that put more than
+  255 Huffman symbols at one code length: `qummy.nimble` requires zippy commit
+  `e41dfa36` (guzba/zippy#111, untagged), because 0.10.20 emits an invalid
+  stream for such bodies, `BestSpeed` included.
 
 ### Changed
 
