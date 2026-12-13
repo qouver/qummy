@@ -94,6 +94,13 @@ shares the machine with the server.
   host; a delta read across two sittings can be that swing, not the change. A claim like "+13% hello req/s" means the
   pair-delta median of a committed paired file, with the pair count and
   scenario named.
+- **Only a quiet host is recorded.** `bench/paired_ab.sh`, `bench/run.sh` and
+  `bench/run_api.sh` refuse to start at 1-minute loadavg >= 4 and record the
+  start and end load. `BENCH_LOADAVG_FORCE=1` writes the file anyway under a
+  **NOT QUOTABLE** label. `paired_ab.sh` also discards a pair whose host did
+  not settle under the threshold, slept (`pmset -g log`, macOS only), or
+  collapsed (a side 40% below its own median), and writes no file when fewer
+  than half the pairs survive.
 - **Every published performance number cites a committed artifact.** A
   CHANGELOG, README, or doc claim that quotes req/s, latency, or memory
   must name a file under `bench/results/` that contains the number. A
@@ -246,7 +253,8 @@ hello and mix scenarios from `bench/api_mix.lua`, `wrk -t4 -c128 -d10s`,
 6 pairs each, Apple M2 on 2026-12-04. One caveat on what this measures:
 0.11.2 shipped the work-stealing restore in the same tag as the lanes, so
 the comparison is **lanes plus the stealing fix vs pre-lanes**, not lanes
-alone. Both runs started at loadavg < 4:
+alone. These files predate the start-load guard and record only the end
+load (14.43 and 19.48), so they are not quotable under the loadavg < 4 rule:
 
 | Scenario | 0.11.1 median req/s | 0.11.2 median req/s | pair-delta median (min..max) | Peak RSS (A / B) | File |
 | --- | ---: | ---: | --- | --- | --- |

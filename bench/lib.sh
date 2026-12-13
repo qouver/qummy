@@ -117,6 +117,63 @@ skip() {
   printf '| %s | %s |\n' "$1" "$2" >> "$SKIPPED"
 }
 
+# --- host load guard -------------------------------------------------------
+#
+# AGENTS.md: numbers only count from a quiet machine (1-minute loadavg < 4).
+#   BENCH_LOADAVG_MAX    threshold, default 4.
+#   BENCH_LOADAVG_FORCE  1 writes the file on a busy host anyway; the file is
+#                        then labelled NOT QUOTABLE.
+#   BENCH_LOADAVG_FAKE   self-check only: every 1-minute reading becomes this
+#                        value, so the guard can be tripped on a quiet host.
+#                        Any file written with it set is labelled NOT QUOTABLE.
+LOADAVG_MAX=${BENCH_LOADAVG_MAX:-4}
+NOT_QUOTABLE=
+
+# loadavg_now: "l1 l5 l15" from sysctl (macOS) or /proc (Linux), or "unknown".
+# BENCH_LOADAVG_FAKE replaces l1 and is named in the output.
+loadavg_now() {
+  { sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || true; } |
+    tr -d '{}' | awk -v fake="${BENCH_LOADAVG_FAKE:-}" '
+      NF >= 3 && !done {
+        if (fake != "") printf "%s %s %s (l1 faked by BENCH_LOADAVG_FAKE, real %s)", fake, $2, $3, $1
+        else printf "%s %s %s", $1, $2, $3
+        done = 1
+      }
+      END { if (!done) printf "unknown" }'
+}
+
+# load_busy <loadavg_now output>: true when l1 is at or above the threshold
+# (an unreadable load counts as busy: fail closed).
+load_busy() {
+  printf '%s\n' "$1" | awk -v max="$LOADAVG_MAX" '
+    { l = $1 } END { exit !(l == "unknown" || l + 0 >= max + 0) }'
+}
+
+# load_gate_start: the start-of-run guard. Sets LOADAVG_START; refuses the
+# run (exit 1, nothing written) on a busy host unless BENCH_LOADAVG_FORCE=1,
+# and sets NOT_QUOTABLE whenever an override is in play.
+load_gate_start() {
+  LOADAVG_START=$(loadavg_now)
+  [ -z "${BENCH_LOADAVG_FAKE:-}" ] ||
+    NOT_QUOTABLE="BENCH_LOADAVG_FAKE=$BENCH_LOADAVG_FAKE (self-check)"
+  if load_busy "$LOADAVG_START"; then
+    [ "${BENCH_LOADAVG_FORCE:-}" = 1 ] ||
+      die "start loadavg $LOADAVG_START >= $LOADAVG_MAX; refusing to record (BENCH_LOADAVG_FORCE=1 writes a NOT QUOTABLE file)"
+    NOT_QUOTABLE="${NOT_QUOTABLE:+$NOT_QUOTABLE; }start loadavg $LOADAVG_START >= $LOADAVG_MAX, written under BENCH_LOADAVG_FORCE=1"
+    echo "${BENCH_TAG:-bench}: busy host forced; the file will be labelled NOT QUOTABLE" >&2
+  fi
+}
+
+# quotable_banner: the label printed under a result file's title.
+quotable_banner() {
+  if [ -n "$NOT_QUOTABLE" ]; then
+    echo "**NOT QUOTABLE**: $NOT_QUOTABLE. Do not cite a number from this file."
+  else
+    echo "Quotable: started at 1-minute loadavg < $LOADAVG_MAX, no override set."
+  fi
+  echo
+}
+
 # verify_api <label>: curls every endpoint once and asserts the byte
 # counts, so a server that answers the wrong body never reaches the table.
 verify_api() {

@@ -67,6 +67,7 @@ docker run --rm \
   -e PORT="${PORT:-}" -e QUMMY_WORKERS="${QUMMY_WORKERS:-}" \
   -e BENCH_QUMMY_MODE="${BENCH_QUMMY_MODE:-}" -e BENCH_QUMMY_IO="${BENCH_QUMMY_IO:-}" \
   -e BENCH_SUITE="$SUITE" -e BENCH_VIRT_NOTE="${BENCH_VIRT_NOTE:-}" \
+  -e BENCH_LOADAVG_FORCE="${BENCH_LOADAVG_FORCE:-}" \
   "$IMAGE" sh -c '
     set -eu
     # deb.debian.org over plain http serves stale/403 pool files through some

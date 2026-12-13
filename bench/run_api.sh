@@ -17,6 +17,8 @@
 # kernel, different numbers. BENCH_VIRT_NOTE, when set (bench/
 # run_linux_container.sh sets it), is recorded as a `virtualization` row in
 # the machine table so container numbers cannot be mistaken for bare metal.
+# The run refuses to start at 1-minute loadavg >= 4 and records the start and
+# end load; see the host load guard in bench/lib.sh for BENCH_LOADAVG_FORCE.
 set -eu
 
 WRK_RUNS=${WRK_RUNS:-3}
@@ -73,6 +75,7 @@ command -v wrk >/dev/null 2>&1 || die "wrk not found.
 This script does not skip the benchmark when wrk is missing."
 command -v nim >/dev/null 2>&1 || die "nim not found: https://nim-lang.org/install.html"
 command -v curl >/dev/null 2>&1 || die "curl not found; it verifies every endpoint before benchmarking."
+load_gate_start
 
 mkdir -p "$BIN" "$ROOT/bench/results"
 : > "$RAW"
@@ -328,6 +331,7 @@ go_version=$(go version 2>/dev/null || echo "not installed")
 node_version=$(node --version 2>/dev/null || echo "not installed")
 cargo_version=$(cargo --version 2>/dev/null || echo "not installed")
 zig_version=$(zig version 2>/dev/null || echo "not installed")
+loadavg_end=$(loadavg_now)
 
 {
   echo "# API-mix benchmark results"
@@ -336,6 +340,7 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
   echo "after that commit and the run date. Do not edit by hand, re-run the"
   echo "script."
   echo
+  quotable_banner
   echo "## Machine"
   echo
   echo "| Field | Value |"
@@ -347,6 +352,8 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
   echo "| uname | $(uname -srm) |"
   echo "| cpu | $cpu |"
   echo "| cpus | $nproc |"
+  echo "| loadavg at start | $LOADAVG_START (threshold $LOADAVG_MAX) |"
+  echo "| loadavg at end | $loadavg_end |"
   [ -z "${BENCH_VIRT_NOTE:-}" ] || echo "| virtualization | $BENCH_VIRT_NOTE |"
   echo "| nim | $(nim -v 2>/dev/null | head -1) |"
   echo "| go | $go_version |"
