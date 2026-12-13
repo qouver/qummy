@@ -235,6 +235,51 @@ suite "quality gate rules":
     check pySplitLines("a\r\nb\rc") == @["a", "b", "c"]
     check parseNimLines("x\n").len == 1
 
+proc branchyProc(name: string, branches: int, base = 0): string =
+  ## A proc with `branches` sequential ifs: cyclomatic branches + 1,
+  ## cognitive branches, nesting 1.
+  result = "proc " & name & "(x: int): int =\n"
+  for i in 1 .. branches:
+    result.add "  if x == " & $(i + base) & ": result = " & $i & "\n"
+
+suite "complexity ratchet":
+  test "metrics match the cxscan counting rules":
+    let procs = scanComplexity("src/qummy.nim", branchyProc("busy", 16) &
+      "proc nested(x: int) =\n  if x > 0:\n    for i in 0 ..< x:\n" &
+      "      if i > 1 and i < 5 and i != 3:\n        echo i\n")
+    check procs.len == 2
+    check (procs[0].cyclo, procs[0].cognitive, procs[0].nesting) == (17, 16, 1)
+    # if(1) + for(2) + if(3) + one `and` run(1) = 7; cyclo 1 + 3 + 2.
+    check (procs[1].cyclo, procs[1].cognitive, procs[1].nesting) == (6, 7, 3)
+
+  test "a new over-limit proc fails and a frozen one passes":
+    let root = newTmpRoot()
+    writeFileAt(root, "src/qummy.nim", branchyProc("busy", 16))
+    let fresh = runGate(root)
+    check not fresh.passed
+    check fresh.violations.mapIt(it.format) ==
+      @["QG-COMPLEXITY | src/qummy.nim:1 | busy cognitive 16 vs <= 15 | new"]
+
+    check runCli(@["--root", root, "--write-baseline"]).stdout ==
+      "quality_gate: froze 1 procs in tests/complexity_baseline.txt\n"
+    let frozen = runGate(root)
+    check frozen.passed
+    check frozen.procsFrozen == 1
+
+    # A frozen proc may not grow past its recorded value.
+    writeFileAt(root, "src/qummy.nim", branchyProc("busy", 17))
+    check runGate(root).violations.mapIt(it.format) == @[
+      "QG-COMPLEXITY | src/qummy.nim:1 | busy cognitive 17 vs <= 16 (frozen) | baseline"]
+
+    # A second over-limit proc beside the frozen one is still new.
+    writeFileAt(root, "src/qummy.nim",
+      branchyProc("busy", 16) & branchyProc("busy", 16, 100) & branchyProc("other", 26, 200))
+    check runGate(root).violations.mapIt(it.format) == @[
+      "QG-COMPLEXITY | src/qummy.nim:18 | busy cognitive 16 vs <= 15 | new",
+      "QG-COMPLEXITY | src/qummy.nim:35 | other cyclomatic 27 vs <= 25 | new",
+      "QG-COMPLEXITY | src/qummy.nim:35 | other cognitive 26 vs <= 15 | new"]
+    removeDir(root)
+
 suite "unused import canary":
   test "nim warningAsError UnusedImport is not a no-op":
     ## QG-3 canary: `--warningAsError:UnusedImport` fails on an unused import.

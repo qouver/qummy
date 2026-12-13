@@ -5,11 +5,14 @@
 ##   QG-DUPLICATION  : < 3.0% duplicated normalized lines across >= 10-line sliding windows.
 ##   QG-TODO         : Zero TODO / FIXME / XXX markers in src/.
 ##   QG-BARE-DISCARD : Zero bare `discard` without inline `#` justification in new modules.
+##   QG-COMPLEXITY   : Per-proc cyclomatic <= 25, cognitive <= 15, nesting <= 4;
+##                     procs frozen in tests/complexity_baseline.txt may not
+##                     exceed their recorded values (ratchet, D14).
 ##
 ## Failure lines follow:
 ##   rule_id | file:line | actual vs limit | new vs baseline
 ##
-## Run: `nim r --hints:off tests/quality_gate.nim [--root <dir>]`.
+## Run: `nim r --hints:off tests/quality_gate.nim [--root <dir>] [--write-baseline]`.
 ## Text handling follows Python str semantics (code points, `splitlines`,
 ## `isspace`) so results match the former tests/quality_gate.py exactly.
 
@@ -19,6 +22,10 @@ const
   NewModuleMaxLines* = 600
   DuplicationWindowLines* = 10
   DuplicationMaxPct* = 3.0
+  CyclomaticLimit* = 25
+  CognitiveLimit* = 15
+  NestingLimit* = 4
+  ComplexityBaselinePath* = "tests/complexity_baseline.txt"
 
 # Legacy modules retain "baseline" scope (exempt from QG-BARE-DISCARD).
 # Sub-600 legacy modules are capped at NewModuleMaxLines; the seven larger
@@ -51,10 +58,16 @@ type
     raw*, code*, maskedCode*, inlineComment*: string
     startedInMultilineStr*: bool
 
+  ProcMetrics* = object
+    file*, name*, key*: string ## key: "<file> <name>[#n]", n = overload ordinal
+    line*, lines*, cyclo*, cognitive*, nesting*: int
+
   GateReport* = object
     filesChecked*, totalCodeLines*, duplicatedLines*: int
     duplicationPct*: float
     violations*: seq[Violation]
+    procs*: seq[ProcMetrics]
+    procsFrozen*: int
 
   CliResult* = object
     code*: int
@@ -423,6 +436,199 @@ proc checkDuplication(files: seq[(string, seq[ParsedLine])]):
           $startLine & "-L" & $endLine & ") vs < " & pct(DuplicationMaxPct, 1) & "%",
         scope: scope)
 
+# Complexity -----------------------------------------------------------------
+# Port of the audit's cxscan (docs/internal/2026-12-11-audit/sector-CX.md):
+# heuristic and indentation-based, not a Nim parser. Keep the numbers stable;
+# the frozen baseline depends on them.
+
+const
+  defKeywords = ["proc", "func", "method", "iterator", "template", "macro", "converter"]
+  nestKeywords = ["if", "when", "case", "for", "while", "try"]
+
+proc cxStripLine(s: string): string =
+  ## Drops string/char literals and trailing comments.
+  var i = 0
+  while i < s.len:
+    let c = s[i]
+    if c == '#': break
+    if c == '"':
+      if i + 2 < s.len and s[i + 1] == '"' and s[i + 2] == '"':
+        let j = s.find("\"\"\"", i + 3)
+        i = (if j < 0: s.len else: j + 3)
+        result.add "\"\""
+        continue
+      inc i
+      while i < s.len and s[i] != '"':
+        if s[i] == '\\': inc i
+        inc i
+      inc i
+      result.add "\"\""
+      continue
+    if c == '\'' and i + 2 < s.len and (s[i + 2] == '\'' or s[i + 1] == '\\'):
+      let j = s.find('\'', i + 2)
+      i = (if j < 0: s.len else: j + 1)
+      result.add "' '"
+      continue
+    result.add c
+    inc i
+
+proc indentOf(s: string): int =
+  while result < s.len and s[result] == ' ': inc result
+
+proc cxWords(s: string): seq[string] =
+  ## All `[A-Za-z_][A-Za-z0-9_]*` matches, left to right.
+  var i = 0
+  while i < s.len:
+    if s[i] in {'A'..'Z', 'a'..'z', '_'}:
+      var j = i + 1
+      while j < s.len and s[j] in IdentChars: inc j
+      result.add s[i ..< j]
+      i = j
+    else:
+      inc i
+
+proc defName(t: string): string =
+  ## Returns the routine name if the stripped line starts a definition.
+  let ws = t.strip.cxWords
+  if ws.len >= 2 and ws[0] in defKeywords:
+    let rest = t.strip[ws[0].len .. ^1].strip
+    if rest.len > 0 and (rest[0].isAlphaAscii or rest[0] in {'`', '_'}):
+      return ws[1]
+  ""
+
+proc analyzeProc(file: string, src: seq[string], body: seq[int], name: string,
+                 defLine: int): ProcMetrics =
+  result = ProcMetrics(file: file, name: name, line: defLine + 1, cyclo: 1)
+  result.lines = (if body.len > 0: body[^1] - defLine + 1 else: 1)
+  var stack: seq[int] # indents of enclosing control structures
+  var lastBool = ""   # Sonar: a run of the same boolean operator counts once
+  for k, ln in body:
+    let t = src[ln]
+    if t.strip.len == 0: continue
+    let ind = t.indentOf
+    while stack.len > 0 and stack[^1] >= ind: discard stack.pop # drop closed scopes
+    let ws = t.cxWords
+    let first = (if ws.len > 0: ws[0] else: "")
+    if first in defKeywords and defName(t) != "": break # nested routine: stop
+    for idx, w in ws:
+      if w in ["if", "when", "for", "while", "try", "case", "elif", "return",
+               "let", "var", "result"]:
+        lastBool = ""
+      case w
+      of "if", "when", "for", "while", "try", "case":
+        if w != "case": inc result.cyclo
+        result.cognitive += 1 + stack.len
+      of "elif":
+        inc result.cyclo
+        inc result.cognitive
+      of "else":
+        inc result.cognitive
+      of "of":
+        if idx == 0: inc result.cyclo
+      of "except":
+        inc result.cyclo
+        inc result.cognitive
+      of "and", "or":
+        inc result.cyclo
+        if w != lastBool: inc result.cognitive
+        lastBool = w
+      of "return":
+        if k < body.len - 1: inc result.cyclo
+      else: discard # not a complexity keyword
+    if first in nestKeywords:
+      stack.add ind
+      result.nesting = max(result.nesting, stack.len)
+
+proc scanComplexity*(relPath, text: string): seq[ProcMetrics] =
+  ## Per-routine metrics for one file, in source order.
+  var raw = text.splitLines
+  if raw.len > 0 and raw[^1].len == 0: raw.setLen(raw.len - 1)
+  var src = newSeq[string](raw.len)
+  var inBlockComment = 0
+  for i, l in raw:
+    if l.strip.startsWith("#["): inc inBlockComment
+    if inBlockComment > 0:
+      if l.contains("]#"): dec inBlockComment
+      continue
+    src[i] = cxStripLine(l)
+  # Crude triple-quoted multi-line string removal.
+  var inTriple = false
+  for i, l in raw:
+    if inTriple: src[i] = ""
+    if l.count("\"\"\"") mod 2 == 1: inTriple = not inTriple
+  var seen: CountTable[string]
+  var i = 0
+  while i < src.len:
+    let name = defName(src[i])
+    if name == "":
+      inc i
+      continue
+    let di = src[i].indentOf
+    # The signature ends on a line ending with '=' (may span lines).
+    var j = i
+    while j < src.len and not src[j].strip(leading = false).endsWith("=") and
+        (j == i or src[j].indentOf > di):
+      inc j
+    if j >= src.len or not src[j].strip(leading = false).endsWith("="):
+      inc i
+      continue
+    var body: seq[int]
+    var k = j + 1
+    while k < src.len:
+      if src[k].strip.len == 0:
+        inc k
+        continue
+      if src[k].indentOf <= di: break
+      body.add k
+      inc k
+    var m = analyzeProc(relPath, src, body, name, i)
+    seen.inc name
+    m.key = relPath & " " & name & (if seen[name] > 1: "#" & $seen[name] else: "")
+    result.add m
+    i = j + 1 # descend: nested routines are scanned separately
+
+proc overLimit*(m: ProcMetrics): bool =
+  m.cyclo > CyclomaticLimit or m.cognitive > CognitiveLimit or m.nesting > NestingLimit
+
+proc loadBaseline*(path: string): Table[string, ProcMetrics] =
+  ## Parses "<file> <name>[#n] <cyclomatic> <cognitive> <nesting>" lines.
+  if not fileExists(path): return
+  for line in readFile(path).splitLines:
+    let s = line.strip
+    if s.len == 0 or s.startsWith("#"): continue
+    let f = strutils.splitWhitespace(s)
+    if f.len != 5: continue
+    result[f[0] & " " & f[1]] = ProcMetrics(file: f[0], key: f[0] & " " & f[1],
+      cyclo: parseInt(f[2]), cognitive: parseInt(f[3]), nesting: parseInt(f[4]))
+
+proc formatBaseline*(procs: seq[ProcMetrics]): string =
+  result = "# Complexity ratchet (D14): procs over a limit when frozen, with their\n" &
+    "# values. A listed proc may not exceed its values; every other proc must\n" &
+    "# stay within cyclomatic " & $CyclomaticLimit & ", cognitive " &
+    $CognitiveLimit & ", nesting " & $NestingLimit & ". Lower or delete rows,\n" &
+    "# never raise them. Written by: nim r tests/quality_gate.nim --write-baseline\n" &
+    "# file name cyclomatic cognitive nesting\n"
+  for m in procs:
+    if m.overLimit:
+      result.add m.key & " " & $m.cyclo & " " & $m.cognitive & " " & $m.nesting & "\n"
+
+proc checkComplexity(procs: seq[ProcMetrics],
+                     baseline: Table[string, ProcMetrics]): seq[Violation] =
+  for m in procs:
+    let frozen = m.key in baseline
+    let base = baseline.getOrDefault(m.key)
+    for (metric, actual, limit, recorded) in [
+        ("cyclomatic", m.cyclo, CyclomaticLimit, base.cyclo),
+        ("cognitive", m.cognitive, CognitiveLimit, base.cognitive),
+        ("nesting", m.nesting, NestingLimit, base.nesting)]:
+      let allowed = (if frozen: max(limit, recorded) else: limit)
+      if actual > allowed:
+        result.add Violation(ruleId: "QG-COMPLEXITY",
+          location: m.file & ":" & $m.line,
+          actualVsLimit: m.name & " " & metric & " " & $actual & " vs <= " & $allowed &
+            (if frozen: " (frozen)" else: ""),
+          scope: (if frozen: "baseline" else: "new"))
+
 proc runGate*(root: string): GateReport =
   ## Runs all deterministic quality-gate checks against `root`.
   let sources = discoverSourceFiles(root)
@@ -432,13 +638,18 @@ proc runGate*(root: string): GateReport =
       scope: "baseline")])
   var parsed: seq[(string, seq[ParsedLine])]
   for (relPath, absPath) in sources:
-    let lines = parseNimLines(readFile(absPath))
+    let text = readFile(absPath)
+    let lines = parseNimLines(text)
     parsed.add (relPath, lines)
     result.violations.add checkFileLength(relPath, lines.len)
     result.violations.add checkTodoMarkers(relPath, lines)
     result.violations.add checkBareDiscard(relPath, lines)
+    result.procs.add scanComplexity(relPath, text)
   let dup = checkDuplication(parsed)
   result.violations.add dup.violations
+  let baseline = loadBaseline(root / ComplexityBaselinePath)
+  result.procsFrozen = baseline.len
+  result.violations.add checkComplexity(result.procs, baseline)
   result.filesChecked = sources.len
   result.totalCodeLines = dup.total
   result.duplicatedLines = dup.duplicated
@@ -446,19 +657,24 @@ proc runGate*(root: string): GateReport =
 
 # CLI ------------------------------------------------------------------------
 
-const Usage = "usage: quality_gate [-h] [--root ROOT]\n"
+const Usage = "usage: quality_gate [-h] [--root ROOT] [--write-baseline]\n"
 
 proc runCli*(args: seq[string]): CliResult =
   ## Runs the gate for `args` and returns exit code and output text.
   var root = currentSourcePath().parentDir.parentDir
+  var writeBaseline = false
   var i = 0
   while i < args.len:
     let a = args[i]
     if a in ["-h", "--help"]:
       return CliResult(code: 0, stdout: Usage &
         "\nQummy deterministic quality gate.\n\n" &
-        "options:\n  --root ROOT  Repository root directory containing " &
-        "src/qummy.nim and src/qummy/*.nim\n")
+        "options:\n  --root ROOT       Repository root directory containing " &
+        "src/qummy.nim and src/qummy/*.nim\n" &
+        "  --write-baseline  Freeze today's over-limit procs into " &
+        ComplexityBaselinePath & "\n")
+    elif a == "--write-baseline":
+      writeBaseline = true
     elif a == "--root" and i + 1 < args.len:
       root = args[i + 1]
       inc i
@@ -470,8 +686,16 @@ proc runCli*(args: seq[string]): CliResult =
     inc i
 
   let report = runGate(root)
+  if writeBaseline:
+    let text = formatBaseline(report.procs)
+    createDir((root / ComplexityBaselinePath).parentDir)
+    writeFile(root / ComplexityBaselinePath, text)
+    return CliResult(stdout: "quality_gate: froze " &
+      $report.procs.countIt(it.overLimit) & " procs in " & ComplexityBaselinePath & "\n")
+  let complexityLine = "quality_gate complexity: " & $report.procs.len &
+    " procs scanned, " & $report.procsFrozen & " frozen in " & ComplexityBaselinePath & "\n"
   if report.passed:
-    result.stdout = "quality_gate PASS: " & $report.filesChecked & " files checked, " &
+    result.stdout = complexityLine & "quality_gate PASS: " & $report.filesChecked & " files checked, " &
       $report.totalCodeLines & " code lines, " & pct(report.duplicationPct, 2) &
       "% duplication (" & $report.duplicatedLines & "/" & $report.totalCodeLines &
       "), 0 violations\n"
@@ -479,6 +703,7 @@ proc runCli*(args: seq[string]): CliResult =
   result.code = 1
   result.stderr = "rule_id | file:line | actual vs limit | new vs baseline\n"
   for v in report.violations: result.stderr.add v.format & "\n"
+  result.stderr.add complexityLine
   result.stderr.add "quality_gate FAIL: " & $report.violations.len &
     " violation(s) across " & $report.filesChecked & " files (duplication " &
     pct(report.duplicationPct, 2) & "%)\n"
