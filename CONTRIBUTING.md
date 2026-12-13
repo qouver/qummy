@@ -12,7 +12,7 @@ vulnerability. Never open a public issue for one.
 
 ## Local setup
 
-Nim 2.2.6 or newer; CI tests 2.2.6 and 2.4.2. Production runs on Alpine/musl,
+Nim 2.4.2 or newer; CI tests 2.4.2. Production runs on Alpine/musl,
 so the musl build is a supported target. Install the same exact versions CI
 pins, read from `.github/actions/setup-nim-deps/pins.txt` (the list and the
 licenses are in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md)):
@@ -100,7 +100,7 @@ commits lack the trailer; it does not verify the certificate itself.
 ## Pull requests
 
 - One topic per pull request, from a branch into `main`.
-- `main` requires six checks: `test` on Nim 2.2.6 and 2.4.2, `asan`, `musl`,
+- `main` requires five checks: `test` on Nim 2.4.2, `asan`, `musl`,
   `mutation`, and `api-surface`. The branch must be up to date with `main`.
 - No secrets, tokens, `.env` files or connection strings, ever. The repository
   is public, and secret scanning and push protection are on.
