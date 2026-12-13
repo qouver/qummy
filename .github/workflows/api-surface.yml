@@ -7,7 +7,7 @@ name: API surface
 # reported without failing (see MIGRATING.md). Removing a deprecated symbol
 # still fails the check.
 #
-# Runs on all pull requests (no path filter; the Python diff over git archive
+# Runs on all pull requests (no path filter; the Nim diff over git archive
 # is fast) and on direct pushes to main.
 on:
   pull_request:
@@ -32,12 +32,15 @@ jobs:
         with:
           # Full history so the previous tag is reachable for the diff.
           fetch-depth: 0
+      - uses: ./.github/actions/setup-nim-deps
+        # The gate and the lints below are Nim programs (stdlib only), run
+        # with `nim r`.
       - name: Self-test the gate parser fixtures
         # Synthetic module pairs pin the parser's verdicts (comma-grouped
         # fields, deprecation classification, fail-closed unknown shapes), so
         # a parser regression fails here instead of silently green-lighting
         # a breaking change below.
-        run: python3 tests/api_surface_gate.py --self-test
+        run: nim r --hints:off tests/api_surface_gate.nim --self-test
       - name: Diff exported API surface against the previous tag
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -55,9 +58,7 @@ jobs:
             exit 0
           fi
           echo "comparing $tag .. HEAD"
-          python3 tests/api_surface_gate.py "$tag" HEAD
-      - uses: ./.github/actions/setup-nim-deps
-        # The lints below are Nim programs (stdlib only), run with `nim r`.
+          nim r --hints:off tests/api_surface_gate.nim "$tag" HEAD
       - name: Lint test-header requirement IDs against the registry
         # One direction only: a header ID must resolve to a row in
         # docs/REQUIREMENTS.md; ID-less regression tests stay intentional.
