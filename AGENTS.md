@@ -5,7 +5,7 @@ checks, do not re-derive them from prose.
 
 Verify before claiming done: `nimble test`, `nim r tests/quality_gate.nim`,
 `python3 tests/api_surface_gate.py 0.13.0 HEAD`, and the lints
-`nim r tests/{requirements,port}_lint.nim` and `tests/{docs,lock_order}_lint.py`. Concurrency changes
+`nim r tests/{requirements,port,docs}_lint.nim` and `tests/lock_order_lint.py`. Concurrency changes
 also run `bash tests/tsan_suite.sh` and `python3 tests/soak.py --duration 30`.
 Never conclude "compiles" from one Nim version; CI tests 2.2.6 and 2.4.2.
 

@@ -69,7 +69,7 @@ jobs:
       - name: Lint the docs voice
         # Checks tracked prose docs for em/en dashes outside code and
         # marketing filler.
-        run: python3 tests/docs_lint.py
+        run: nim r --hints:off tests/docs_lint.nim
       - name: Lint the lock order
         # responseQueueLock -> sendQueueLock, never the reverse; the one
         # sanctioned nesting is dispatchStream. Site counts are pinned:

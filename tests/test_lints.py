@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the Python lints in tests/ (lock order, docs)."""
+"""Unit tests for the Python lints in tests/ (lock order)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import docs_lint as dl
 import lock_order_lint as lol
 
 
@@ -75,28 +74,6 @@ class LockOrderLintTest(unittest.TestCase):
                 violations[0].startswith("src/qummy/private/stream_registry.nim:9: call to takeSend()"),
                 violations[0],
             )
-
-
-class DocsLintTest(unittest.TestCase):
-    def test_handles_nested_fences_and_double_backtick_spans(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            doc = Path(tmp) / "doc.md"
-            doc.write_text(
-                "````markdown\n"
-                "```nim\n"
-                'let x = "a — b"\n'
-                "```\n"
-                "~~~\n"
-                "````\n"
-                "Keep ``foo `bar` — baz`` clean.\n"
-                "Real — dash.\n",
-                encoding="utf-8",
-            )
-            prose = dl.prose_lines(doc)
-            self.assertEqual([num for num, _ in prose], [7, 8])
-            self.assertIsNone(dl.DASH.search(prose[0][1]))
-            self.assertIsNotNone(dl.DASH.search(prose[1][1]))
-
 
 
 if __name__ == "__main__":
