@@ -48,3 +48,17 @@ suite "lock order lint":
     check violations[0].startsWith(
       "src/qummy/private/stream_registry.nim:9: call to takeSend()")
     removeDir(root)
+
+  test "sees a call after a triple-quoted string holding quotes and hash":
+    let root = newTmpRoot("triple")
+    writeFileAt(root, "src/qummy/a.nim", [
+      "proc enqueueResponse(r: int) =",
+      "  withLock r.responseQueueLock:",
+      "    discard",
+      "proc sendPath(r: int) =",
+      "  withLock r.sendQueueLock:",
+      "    let body = \"\"\"{\"a\":\"#\"}\"\"\"; r.enqueueResponse()"].join("\n") & "\n")
+    let (violations, _, _) = checkLockOrder(root, some(1), some(1))
+    check violations.len == 1 and
+      violations[0].startsWith("src/qummy/a.nim:6: call to enqueueResponse()")
+    removeDir(root)
