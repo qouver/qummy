@@ -158,35 +158,7 @@ proc formDataValue(
     while pos < contentDisposition.len and contentDisposition[pos] in whitespace:
       inc pos
 
-    if pos < contentDisposition.len and contentDisposition[pos] == '"':
-      inc pos
-      var value = ""
-      var closed = false
-      while pos < contentDisposition.len:
-        let ch = contentDisposition[pos]
-        if ch == '"':
-          inc pos
-          closed = true
-          break
-        if ch == '\\' and pos + 1 < contentDisposition.len and
-            contentDisposition[pos + 1] in {'"', '\\'}:
-          inc pos
-          if isMatch:
-            value.add(contentDisposition[pos])
-          inc pos
-        else:
-          if isMatch:
-            value.add(ch)
-          inc pos
-      if not closed:
-        raiseInvalidContentDisposition()
-      while pos < contentDisposition.len and contentDisposition[pos] in whitespace:
-        inc pos
-      if pos < contentDisposition.len and contentDisposition[pos] != ';':
-        raiseInvalidContentDisposition()
-      if isMatch:
-        result = some(move value)
-    else:
+    if pos >= contentDisposition.len or contentDisposition[pos] != '"':
       let valStart = pos
       while pos < contentDisposition.len and contentDisposition[pos] != ';':
         inc pos
@@ -195,6 +167,34 @@ proc formDataValue(
         dec valEnd
       if isMatch and valEnd > valStart:
         result = some(contentDisposition[valStart ..< valEnd])
+      continue
+    inc pos
+    var value = ""
+    var closed = false
+    while pos < contentDisposition.len:
+      let ch = contentDisposition[pos]
+      if ch == '"':
+        inc pos
+        closed = true
+        break
+      if ch == '\\' and pos + 1 < contentDisposition.len and
+          contentDisposition[pos + 1] in {'"', '\\'}:
+        inc pos
+        if isMatch:
+          value.add(contentDisposition[pos])
+        inc pos
+      else:
+        if isMatch:
+          value.add(ch)
+        inc pos
+    if not closed:
+      raiseInvalidContentDisposition()
+    while pos < contentDisposition.len and contentDisposition[pos] in whitespace:
+      inc pos
+    if pos < contentDisposition.len and contentDisposition[pos] != ';':
+      raiseInvalidContentDisposition()
+    if isMatch:
+      result = some(move value)
 
 proc extractBoundary(contentType: string): string {.raises: [QummyError].} =
   ## RFC 2046 5.1.1 / RFC 7578: strip OWS around the media type and extract
