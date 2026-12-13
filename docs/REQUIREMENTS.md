@@ -2,7 +2,7 @@
 
 One row per requirement ID cited in the repository (test headers, inline test
 citations, `CHANGELOG.md`), so every ID resolves here. Run
-`python3 tests/requirements_lint.py` for the current resolvable-ID count.
+`nim r tests/requirements_lint.nim` for the current resolvable-ID count.
 
 ## Rules
 
@@ -18,7 +18,7 @@ citations, `CHANGELOG.md`), so every ID resolves here. Run
 - **ID-less tests are intentional.** Tests for planned work carry an ID;
   opportunistic regression tests carry none. `TS-` markers such as
   test_lane_stealing's are test-suite finding labels, not registry families.
-- **Enforcement is one-directional.** `tests/requirements_lint.py` fails when
+- **Enforcement is one-directional.** `tests/requirements_lint.nim` fails when
   a test header cites an ID absent from this table (aliases resolve). It
   never requires an ID on a test, and existing headers are not renamed.
 

@@ -88,14 +88,14 @@ proc classifyFile*(relPath: string): tuple[scope: string, maxLines: int] =
 
 # Python str helpers -------------------------------------------------------
 
-proc pyIsSpace(r: Rune): bool =
+proc pyIsSpace*(r: Rune): bool =
   ## Mirrors Python `str.isspace` (and `\s` in a str regex).
   let c = int(r)
   c in 9..13 or c in 0x1C..0x20 or c == 0x85 or c == 0xA0 or c == 0x1680 or
     c in 0x2000..0x200A or c == 0x2028 or c == 0x2029 or c == 0x202F or
     c == 0x205F or c == 0x3000
 
-proc pyIsWord(r: Rune): bool =
+proc pyIsWord*(r: Rune): bool =
   ## Mirrors `\w` in a Python str regex closely enough for comment text.
   let c = int(r)
   if c < 128:
@@ -103,7 +103,7 @@ proc pyIsWord(r: Rune): bool =
   else:
     r.isAlpha
 
-proc pyStrip(s: string): string =
+proc pyStrip*(s: string): string =
   let rs = s.toRunes
   var a = 0
   var b = rs.len
@@ -145,6 +145,18 @@ proc pySplitLines*(text: string): seq[string] =
       inc i
   if start < text.len: result.add text[start .. ^1]
 
+proc pyReadText*(path: string): string =
+  ## Python `read_text(errors="ignore")`: invalid UTF-8 bytes are dropped.
+  let raw = readFile(path)
+  var i = 0
+  while i < raw.len:
+    let bad = validateUtf8(raw.toOpenArray(i, raw.high))
+    if bad < 0:
+      result.add raw[i .. ^1]
+      break
+    result.add raw[i ..< i + bad]
+    i += bad + 1
+
 proc isCh(s: seq[Rune], i: int, ch: char): bool =
   i >= 0 and i < s.len and int(s[i]) == ord(ch)
 
@@ -161,7 +173,7 @@ proc slice(s: seq[Rune], a, b: int): string =
 
 # Discovery ----------------------------------------------------------------
 
-proc cmpParts(a, b: seq[string]): int =
+proc cmpParts*(a, b: seq[string]): int =
   ## Python Path ordering: element-wise comparison of path parts.
   for k in 0 ..< min(a.len, b.len):
     let c = cmp(a[k], b[k])

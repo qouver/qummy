@@ -56,10 +56,12 @@ jobs:
           fi
           echo "comparing $tag .. HEAD"
           python3 tests/api_surface_gate.py "$tag" HEAD
+      - uses: ./.github/actions/setup-nim-deps
+        # The lints below are Nim programs (stdlib only), run with `nim r`.
       - name: Lint test-header requirement IDs against the registry
         # One direction only: a header ID must resolve to a row in
         # docs/REQUIREMENTS.md; ID-less regression tests stay intentional.
-        run: python3 tests/requirements_lint.py
+        run: nim r --hints:off tests/requirements_lint.nim
       - name: Lint the test port registry
         # Fixed ports in tests/*.nim must be unique across files and inside
         # 8000-8999; a collision hangs suites running in two worktrees.

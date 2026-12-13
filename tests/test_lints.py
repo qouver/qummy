@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the Python lints in tests/ (lock order, requirements, ports, docs)."""
+"""Unit tests for the Python lints in tests/ (lock order, ports, docs)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs_lint as dl
 import lock_order_lint as lol
 import port_lint as pl
-import requirements_lint as rl
 
 
 def _write_file(root: Path, rel_path: str, content: str) -> None:
@@ -77,29 +76,6 @@ class LockOrderLintTest(unittest.TestCase):
                 violations[0].startswith("src/qummy/private/stream_registry.nim:9: call to takeSend()"),
                 violations[0],
             )
-
-
-class RequirementsLintTest(unittest.TestCase):
-    def test_closes_multiline_docstring_ending_on_text_line(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            sample = Path(tmp) / "test_sample.py"
-            sample.write_text(
-                '"""Checks QG-3.\n'
-                'Closes on non-empty line."""\n'
-                'body_ref = "SEC-999"\n',
-                encoding="utf-8",
-            )
-            pattern = rl.build_id_pattern({"QG-3": "QG-3", "SEC-1": "SEC-1"})
-            self.assertEqual(len(rl.header_lines(sample)), 2)
-            self.assertEqual(rl.cited_ids(sample, pattern), [(1, "QG-3")])
-
-    def test_derives_id_families_from_registry(self) -> None:
-        lookup = rl.load_registry(rl.REGISTRY)
-        self.assertEqual(len(lookup), 91)
-        pattern = rl.build_id_pattern(lookup)
-        self.assertIsNotNone(pattern.search("AUD-SEC-04"))
-        self.assertIsNone(pattern.search("SR-1"))
-        self.assertIsNone(pattern.search("DRY-2"))
 
 
 class PortLintTest(unittest.TestCase):
