@@ -29,22 +29,23 @@ const
 
 # Legacy modules retain "baseline" scope (exempt from QG-BARE-DISCARD).
 # Sub-600 legacy modules are capped at NewModuleMaxLines; the seven larger
-# legacy modules keep their locked ceilings. Every other module is "new" and
+# legacy modules keep ceilings equal to their size at 0.14.0 (CX-012: no
+# growth; trade a line in the same file). Every other module is "new" and
 # capped at NewModuleMaxLines. Never raise a ceiling to fit a change.
 const BaselineFileLimits* = {
   "src/qummy.nim": NewModuleMaxLines,
-  "src/qummy/private/reactor.nim": 1240,
+  "src/qummy/private/reactor.nim": 1239,
   "src/qummy/private/common.nim": NewModuleMaxLines,
   "src/qummy/private/compression.nim": NewModuleMaxLines,
   "src/qummy/fileloggers.nim": NewModuleMaxLines,
-  "src/qummy/private/http_conn.nim": 900,
+  "src/qummy/private/http_conn.nim": 761,
   "src/qummy/private/http_parse.nim": NewModuleMaxLines,
   "src/qummy/private/internal.nim": NewModuleMaxLines,
-  "src/qummy/multipart.nim": 900,
+  "src/qummy/multipart.nim": 749,
   "src/qummy/private/response_io.nim": 925,
-  "src/qummy/routers.nim": 900,
-  "src/qummy/private/server_types.nim": 900,
-  "src/qummy/private/workers.nim": 900,
+  "src/qummy/routers.nim": 745,
+  "src/qummy/private/server_types.nim": 897,
+  "src/qummy/private/workers.nim": 832,
   "src/qummy/private/ws_conn.nim": NewModuleMaxLines,
   "src/qummy/private/ws_frames.nim": NewModuleMaxLines,
 }.toTable
