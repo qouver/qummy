@@ -1,0 +1,33 @@
+# Benchmark opponents: the single list of pinned versions (PERF-005).
+#
+# One line per opponent or toolchain: <kind> <name> <version> <where it is
+# enforced>. The build files named in the last column are the enforcement;
+# this list is the one place to read them all. A bump changes both the build
+# file and this line in the same commit. A result file is only comparable to
+# another one made with the same lines here.
+#
+# kind: toolchain | go | rust | nim | zig
+#
+# Rows are optional in bench/run_api.sh: a missing toolchain writes a
+# Skipped row with the reason. No row here runs prefork; a prefork row must
+# say so in its label.
+
+toolchain go 1.27.5 local go; bench/servers/srv_api_fasthttp/go.mod needs >= 1.26.0
+toolchain rust 1.100.1 rustup stable on 2026-12-13 (cargo 1.100.1)
+toolchain zig 0.17.1 bench/run_linux_container.sh (sha256 pinned); http.zig targets 0.17
+toolchain nim 2.4.2 same as CI; 2.2.6 also tested
+
+go fasthttp v1.82.0 bench/servers/srv_api_fasthttp/go.mod + go.sum
+go gnet v2.10.0 pinned only; no gnet server in the suite yet
+go net/http stdlib bench/servers/srv_api_go.go, follows the go toolchain line
+
+rust axum 0.8.9 bench/servers/srv_api_axum/Cargo.lock, bench/servers/srv_axum/Cargo.lock
+rust hyper 1.13.1 same Cargo.lock files (axum dependency)
+rust tokio 1.54.2 same Cargo.lock files
+rust may_minihttp 0.1.11 bench/servers/srv_api_mayminihttp/Cargo.toml (=0.1.11) + Cargo.lock
+rust may 0.3.53 bench/servers/srv_api_mayminihttp/Cargo.lock
+
+nim httpbeast 0.4.1 nimble install httpbeast@0.4.1 (user nimble dir)
+nim mummy 0.4.8 nimble install mummy@0.4.8 (user nimble dir)
+
+zig http.zig 6270ec583174d3063171e359b3e1f9acf294af5b bench/servers/srv_api_zig/build.zig.zon (url + hash)
