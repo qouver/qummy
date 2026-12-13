@@ -21,3 +21,17 @@ suite "requirements lint":
     check citations("AUD-SEC-04", families).len > 0
     check citations("SR-1", families).len == 0
     check citations("DRY-2", families).len == 0
+
+  test "dependency pins agree with pins.txt":
+    check pinMismatches().len == 0
+    let dir = getTempDir() / ("qummy_pins_" & $getCurrentProcessId())
+    createDir(dir / "docs")
+    createDir(dir / PinsPath.parentDir)
+    writeFile(dir / PinsPath, "# list\nruntime zippy@1.2.3\ntest jsony@1.1.6\n")
+    writeFile(dir / "docs" / "DEPENDENCIES.md",
+      "| zippy | >= 1.2.3 | 1.2.3 | MIT |\n| jsony (test-only) | >= 1 | 1.1.5 | MIT |\n")
+    writeFile(dir / "CONTRIBUTING.md", "nimble install \"zippy@1.2.2\" xzippy@9\n")
+    check pinMismatches(dir) == @[
+      "CONTRIBUTING.md:1: zippy@1.2.2 (pins.txt: 1.2.3)",
+      "docs/DEPENDENCIES.md:2: CI pin jsony 1.1.5 (pins.txt: 1.1.6)"]
+    removeDir(dir)

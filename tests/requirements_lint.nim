@@ -10,10 +10,14 @@
 ## none (see the policy section of docs/REQUIREMENTS.md), so a reverse check would flag
 ## intentional ID-less files.
 ##
+## It also checks that every copy of a tested dependency pin (docs table,
+## workflows, bench scripts, docs) agrees with the single list in
+## `.github/actions/setup-nim-deps/pins.txt` (DOC-003, DEP-007).
+##
 ## Run: `nim r --hints:off tests/requirements_lint.nim`. Text handling follows
 ## Python str semantics so results match the former tests/requirements_lint.py.
 
-import std/[algorithm, os, sets, strutils, tables, unicode]
+import std/[algorithm, os, sequtils, sets, strutils, tables, unicode]
 from ./quality_gate import pyReadText, pySplitLines, pyStrip
 
 const
@@ -143,7 +147,68 @@ proc testFiles(dir, suffix: string): seq[string] =
       result.add path
   result.sort(proc (a, b: string): int = cmp(a.extractFilename, b.extractFilename))
 
+const
+  PinsPath* = ".github/actions/setup-nim-deps/pins.txt"
+  VersionChars = {'0'..'9', '.'}
+
+proc loadPins*(path: string): Table[string, string] =
+  ## `name -> version` from the `<kind> <name>@<version>` lines of pins.txt.
+  for line in readFile(path).splitLines:
+    let fields = strutils.splitWhitespace(line)
+    if fields.len == 2 and not fields[0].startsWith("#"):
+      let at = fields[1].find('@')
+      if at > 0: result[fields[1][0 ..< at]] = fields[1][at + 1 .. ^1]
+
+proc pinCopyFiles(root: string): seq[string] =
+  ## Files that may mention a pinned `name@version`; each must agree.
+  for pattern in [".github/workflows/*.yml", ".github/actions/*/action.yml",
+                  "bench/*.sh", "*.md", "docs/*.md"]:
+    for path in walkFiles(root / pattern):
+      if path.extractFilename != "CHANGELOG.md": result.add path
+  result.sort
+
+proc pinMismatches*(root = Root): seq[string] =
+  ## Every copy of a pin that disagrees with pins.txt: a `name@version` in a
+  ## workflow, action, bench script or doc, or a CI pin cell (third column)
+  ## of the docs/DEPENDENCIES.md table. Each pin needs a table row.
+  let pins = loadPins(root / PinsPath)
+  if pins.len == 0: return @[PinsPath & ": no pins parsed"]
+  for path in pinCopyFiles(root):
+    let rel = path.relativePath(root)
+    for number, line in readFile(path).splitLines.toSeq:
+      for name, version in pins:
+        var at = line.find(name & "@")
+        while at >= 0:
+          let start = at + name.len + 1
+          var stop = start
+          while stop < line.len and line[stop] in VersionChars: inc stop
+          let found = line[start ..< stop].strip(leading = false, chars = {'.'})
+          if (at == 0 or line[at - 1] notin IdentChars) and found.len > 0 and
+              found != version:
+            result.add rel & ":" & $(number + 1) & ": " & name & "@" & found &
+              " (pins.txt: " & version & ")"
+          at = line.find(name & "@", stop)
+  var rows: HashSet[string]
+  for number, line in readFile(root / "docs" / "DEPENDENCIES.md").splitLines.toSeq:
+    let cells = line.strip(chars = {'|', ' '}).split('|')
+    if not line.startsWith("|") or cells.len < 3: continue
+    let name = cells[0].strip.split(' ')[0]
+    if name notin pins: continue
+    rows.incl name
+    if cells[2].strip != pins[name]:
+      result.add "docs/DEPENDENCIES.md:" & $(number + 1) & ": CI pin " & name &
+        " " & cells[2].strip & " (pins.txt: " & pins[name] & ")"
+  for name in pins.keys:
+    if name notin rows:
+      result.add "docs/DEPENDENCIES.md: no table row for pin " & name
+
 proc runLint*(root = Root): tuple[code: int, stdout, stderr: string] =
+  let pinErrors = pinMismatches(root)
+  if pinErrors.len > 0:
+    result.code = 1
+    result.stdout = "dependency pins disagree with " & PinsPath & ":\n"
+    for e in pinErrors: result.stdout.add "  " & e & "\n"
+    return
   let registry = root / "docs" / "REQUIREMENTS.md"
   let lookup = loadRegistry(registry)
   if lookup.len == 0:
@@ -164,7 +229,7 @@ proc runLint*(root = Root): tuple[code: int, stdout, stderr: string] =
     for orphan in orphans: result.stdout.add "  " & orphan & "\n"
     return
   result.stdout = "requirements lint: OK (" & $lookup.len & " resolvable IDs, " &
-    $checked & " ID-bearing test files)\n"
+    $checked & " ID-bearing test files, dependency pins agree)\n"
 
 when isMainModule:
   let r = runLint()

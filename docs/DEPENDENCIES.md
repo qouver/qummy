@@ -27,10 +27,13 @@ registry (`nim-lang/packages` `packages.json`), which is what a consumer's
 - The floors in `qummy.nimble` are consumer minimums. `nimble install qummy`
   resolves the newest version satisfying each floor, so two consumers can
   build qummy against different dependency code.
-- The CI pins are the tested set. Workflows install exact versions through
-  `.github/actions/setup-nim-deps/action.yml` (the musl job in `ci.yml` pins
-  the same versions inline), so a new upstream release cannot change a CI
-  build on its own.
+- The CI pins are the tested set, listed once in
+  `.github/actions/setup-nim-deps/pins.txt`. The setup action, the musl job
+  in `ci.yml` and the bench container install from that file, so a new
+  upstream release cannot change a CI build on its own.
+  `tests/requirements_lint.nim` fails when the CI pin column above, or any
+  `name@version` in the workflows, bench scripts or CONTRIBUTING.md,
+  disagrees with it.
 - Today every floor equals the latest upstream tag (checked 2026-12-11), so
   the tested set and the minimum set coincide. They drift apart when upstream
   tags a release; dep-drift is the control that notices.

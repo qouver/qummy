@@ -22,18 +22,26 @@ runs:
       uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
       with:
         path: ~/.nimble
-        # Key on qummy.nimble and this action (the single source of truth for
+        # Key on qummy.nimble, this action and pins.txt (the single list of
         # pinned versions), not the calling workflow file.
-        key: ${{ runner.os }}-nimble-${{ inputs.nim-version }}-${{ inputs.with-test-deps }}-${{ hashFiles('qummy.nimble', '.github/actions/setup-nim-deps/action.yml') }}
+        key: ${{ runner.os }}-nimble-${{ inputs.nim-version }}-${{ inputs.with-test-deps }}-${{ hashFiles('qummy.nimble', '.github/actions/setup-nim-deps/action.yml', '.github/actions/setup-nim-deps/pins.txt') }}
         restore-keys: ${{ runner.os }}-nimble-${{ inputs.nim-version }}-
     - name: Install dependencies at the pinned versions
       shell: bash
       env:
         WITH_TEST_DEPS: ${{ inputs.with-test-deps }}
+        # Repo-relative (callers check out first); action_path is a
+        # backslash path on Windows.
+        PINS: .github/actions/setup-nim-deps/pins.txt
       run: |
         set -euo pipefail
-        pkgs=("zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11")
-        if [ "$WITH_TEST_DEPS" = "true" ]; then
-          pkgs+=("whisky@0.1.3" "jsony@1.1.6")
-        fi
+        # A read loop, not mapfile: macOS may run bash 3.2. The \r strip
+        # covers a CRLF checkout on Windows.
+        pkgs=()
+        while read -r kind pkg; do
+          pkg=${pkg%$'\r'}
+          if [ "$kind" = runtime ] || { [ "$kind" = test ] && [ "$WITH_TEST_DEPS" = "true" ]; }; then
+            pkgs+=("$pkg")
+          fi
+        done < "$PINS"
         nimble install -y "${pkgs[@]}"

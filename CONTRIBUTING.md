@@ -14,12 +14,12 @@ vulnerability. Never open a public issue for one.
 
 Nim 2.2.6 or newer; CI tests 2.2.6 and 2.4.2. Production runs on Alpine/musl,
 so the musl build is a supported target. Install the same exact versions CI
-pins:
+pins, read from `.github/actions/setup-nim-deps/pins.txt` (the list and the
+licenses are in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md)):
 
 ```
 git clone https://github.com/qouver/qummy && cd qummy
-nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" \
-                  "whisky@0.1.3" "jsony@1.1.6"
+nimble install -y $(sed -n 's/^[a-z]* //p' .github/actions/setup-nim-deps/pins.txt)
 ```
 
 There is no committed `nimble.lock`: Nim's lock pins the compiler version and
