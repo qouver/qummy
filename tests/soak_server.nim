@@ -1,4 +1,4 @@
-# Probe server for tests/soak.py, which builds and runs it. Not a test: it has
+# Probe server for tests/soak.nim, which builds and runs it. Not a test: it has
 # no pass/fail verdict, and `nimble test` only discovers tests/test_*.nim.
 #
 # Routes:
