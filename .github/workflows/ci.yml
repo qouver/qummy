@@ -28,11 +28,13 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Scan the tree for secrets (gitleaks)
-        # Runs on one matrix leg because it scans repo files, not compiler
-        # output. The binary is pinned by version and verified against the
-        # release SHA-256. `.gitleaksignore` holds fingerprints rather than
+        # Scans repo files, not compiler output. Gated on the first matrix
+        # leg (strategy.job-index, not a Nim version) so a future second leg
+        # does not run it twice and a floor change cannot skip it. The
+        # binary is pinned by version and verified against the release
+        # SHA-256. `.gitleaksignore` holds fingerprints rather than
         # paths so new findings in the same file still fail the job.
-        if: matrix.nim-version == '2.2.6'
+        if: strategy.job-index == 0
         env:
           GITLEAKS_VERSION: 8.30.1
           GITLEAKS_LINUX_X64_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -45,14 +47,14 @@ jobs:
           tar -xzf "/tmp/$archive" -C /tmp gitleaks
           /tmp/gitleaks dir . --redact --exit-code 1
       - name: Lint the PR title (conventional commits)
-        # Runs on one matrix leg. Passes the PR title via env to avoid shell
+        # Runs on the first matrix leg only (see gitleaks). Passes the PR title via env to avoid shell
         # injection. The title becomes the squash subject on main.
         #
         # Dependabot is exempt by PR author because its grouped titles ("Bump
         # the actions group with N updates") do not use conventional commit
         # syntax. Uses pull_request.user.login instead of github.actor so a
         # human re-run or edit on a bot PR stays exempt.
-        if: github.event_name == 'pull_request' && matrix.nim-version == '2.2.6' && github.event.pull_request.user.login != 'dependabot[bot]'
+        if: github.event_name == 'pull_request' && strategy.job-index == 0 && github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: bash tests/commit_lint.sh --title "$PR_TITLE"
