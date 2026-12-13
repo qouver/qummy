@@ -3,17 +3,21 @@
 ##   QUMMY_WORKERS     worker pool size (default 100)
 ##   QUMMY_INLINE      1/true/yes/on runs handlers on the reactor thread
 ##   QUMMY_IO_THREADS  reactor count (default 1)
+## `default` for QUMMY_WORKERS or QUMMY_IO_THREADS keeps the library default
+## from defaultServerConfig() (bench/run.sh uses it for both).
 
 import qummy, std/[os, strutils]
 
+proc envCount(name: string, fallback, libDefault: int): int =
+  let raw = getEnv(name)
+  result = if raw.len == 0: fallback
+           elif raw == "default": libDefault
+           else: parseInt(raw)
+  if result < 1:
+    raise newException(ValueError, name & " must be >= 1, got " & $result)
+
 proc benchQummyConfig*(): ServerConfig =
   result = defaultServerConfig()
-  let workersEnv = getEnv("QUMMY_WORKERS")
-  result.workerThreads = if workersEnv.len > 0: parseInt(workersEnv) else: 100
-  if result.workerThreads < 1:
-    raise newException(ValueError, "QUMMY_WORKERS must be >= 1, got " & $result.workerThreads)
+  result.workerThreads = envCount("QUMMY_WORKERS", 100, result.workerThreads)
   result.inlineHandler = getEnv("QUMMY_INLINE").toLowerAscii() in ["1", "true", "yes", "on"]
-  let ioThreadsEnv = getEnv("QUMMY_IO_THREADS")
-  result.ioThreads = if ioThreadsEnv.len > 0: parseInt(ioThreadsEnv) else: 1
-  if result.ioThreads < 1:
-    raise newException(ValueError, "QUMMY_IO_THREADS must be >= 1, got " & $result.ioThreads)
+  result.ioThreads = envCount("QUMMY_IO_THREADS", 1, result.ioThreads)

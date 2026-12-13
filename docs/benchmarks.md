@@ -23,6 +23,10 @@ WRK_ARGS="-t10 -c100 -d30s --latency" WRK_RUNS=5 PORT=9090 QUMMY_WORKERS=16 ./be
 Each server in `bench/servers/` is built once per workload (`plain` and
 `-d:sleep10`), driven for `WRK_RUNS` passes (default 3), and reported as median
 req/s (with min-max range), median `p50`/`p99` latency, and peak RSS.
+Qummy runs the library default (`ioThreads` = cpus, `workerThreads` =
+cpus * 10) unless `QUMMY_IO_THREADS` or `QUMMY_WORKERS` is set, and the
+`plain` workload adds a `qummy-inline` row. Result files from before this
+change ran qummy as 1 reactor and 100 workers with no inline row.
 
 For a Linux table from a machine that does not run Linux, or that lacks the
 optional toolchains:
