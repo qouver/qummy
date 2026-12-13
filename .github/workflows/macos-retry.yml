@@ -27,7 +27,7 @@ jobs:
       github.event.workflow_run.conclusion == 'failure') &&
       github.event.workflow_run.run_attempt < 3
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Rerun only when no step ever executed
         env:

@@ -24,8 +24,9 @@ jobs:
     runs-on: macos-15
     # Pinned to macos-15 (Apple Silicon) instead of macos-latest (macOS 26,
     # heavily contended) or retired macos-14. These tests only need kqueue,
-    # sendfile, and AF_UNIX.
-    timeout-minutes: 30
+    # sendfile, and AF_UNIX. Successful runs took 8.7 minutes on average and
+    # 11.9 at most (23 runs, 2026-12).
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: ./.github/actions/setup-nim-deps
