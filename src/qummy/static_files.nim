@@ -546,11 +546,11 @@ proc staticDirHandler*(
               resolved.relPath & (if coding == "br": ".br" else: ".gz"),
               sidecarCfg
             )
+            if sidecar.fd < 0 and sidecar.fdExhausted:
+              closeFd(resolved.fd)
+              request.respondFdExhausted(headers)
+              return
             if sidecar.fd < 0:
-              if sidecar.fdExhausted:
-                closeFd(resolved.fd)
-                request.respondFdExhausted(headers)
-                return
               continue
             headers["Content-Encoding"] = coding
             request.serveOpenedFile(
