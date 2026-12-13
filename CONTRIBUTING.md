@@ -13,13 +13,14 @@ vulnerability. Never open a public issue for one.
 ## Local setup
 
 Nim 2.4.2 or newer; CI tests 2.4.2. Production runs on Alpine/musl,
-so the musl build is a supported target. Install the same exact versions CI
-pins, read from `.github/actions/setup-nim-deps/pins.txt` (the list and the
-licenses are in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md)):
+so the musl build is a supported target. Install the same exact commits CI
+pins, read from `.github/actions/setup-nim-deps/pins.txt` (the list, the
+vetted commit SHAs and the licenses are in
+[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md)):
 
 ```
 git clone https://github.com/qouver/qummy && cd qummy
-nimble install -y $(sed -n 's/^[a-z]* //p' .github/actions/setup-nim-deps/pins.txt)
+nimble install -y $(sed -n 's/^[a-z]* \([a-z]*\)@[0-9.]* /\1@#/p' .github/actions/setup-nim-deps/pins.txt)
 ```
 
 There is no committed `nimble.lock`: Nim's lock pins the compiler version and

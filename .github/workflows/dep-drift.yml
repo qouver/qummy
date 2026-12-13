@@ -75,18 +75,33 @@ jobs:
             if [ "$floor" != "$latest" ] && [ "$newest" = "$latest" ]; then
               drift="${drift}- \`$dep\`: floor \`$floor\`, latest \`$latest\` ($repo)"$'\n'
             fi
+            # SEC-009: CI installs the vetted commit from pins.txt; report a
+            # pinned tag that no longer resolves to it (a re-pointed tag).
+            # A commit pin past its tag (zippy) is not the tag's commit.
+            pin=$(sed -nE "s/^[a-z]+ $dep@([0-9.]+) ([0-9a-f]{40})\$/\1 \2/p" .github/actions/setup-nim-deps/pins.txt)
+            if [ -z "$pin" ]; then
+              echo "no vetted commit for $dep in pins.txt" >&2
+              exit 1
+            fi
+            if ! grep -qE "\"$dep#[0-9a-f]{40}\"" qummy.nimble; then
+              tagsha=$(gh api "repos/$repo/commits/${pin% *}" --jq .sha)
+              echo "$dep: tag ${pin% *} -> $tagsha, vetted ${pin#* }"
+              if [ "$tagsha" != "${pin#* }" ]; then
+                drift="${drift}- \`$dep\`: tag \`${pin% *}\` now resolves to \`$tagsha\`, vetted \`${pin#* }\` ($repo)"$'\n'
+              fi
+            fi
           done
           existing=$(gh issue list --state open --search '"Dependency drift" in:title' \
             --json number,title --jq '.[] | select(.title == "Dependency drift") | .number' | head -n1)
           if [ -z "$drift" ]; then
-            echo "no drift: every floor equals the latest upstream tag"
+            echo "no drift: every floor equals the latest upstream tag and every pinned tag its vetted commit"
             if [ -n "$existing" ]; then
               gh issue close "$existing" --comment "Resolved: every floor in qummy.nimble matches the latest upstream tag."
               echo "closed resolved issue #$existing"
             fi
             exit 0
           fi
-          body=$(printf 'Floors in `qummy.nimble` behind the latest upstream tags:\n\n%s\nCI pins and licences are recorded in `docs/DEPENDENCIES.md`; what a bump takes is analysed in `docs/RELEASING.md`.\n' "$drift")
+          body=$(printf 'Floors in `qummy.nimble` behind the latest upstream tags, or pinned tags that moved off their vetted commit in `pins.txt`:\n\n%s\nCI pins and licences are recorded in `docs/DEPENDENCIES.md`; what a bump takes is analysed in `docs/RELEASING.md`.\n' "$drift")
           if [ -n "$existing" ]; then
             gh issue edit "$existing" --body "$body"
             echo "updated issue #$existing"

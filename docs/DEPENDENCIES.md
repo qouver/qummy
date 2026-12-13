@@ -8,13 +8,13 @@ past a floor. What a bump involves is in
 
 ## The five packages
 
-| Package | Floor in `qummy.nimble` | CI pin | License | Upstream |
-| --- | --- | --- | --- | --- |
-| zippy | `#e41dfa36` (commit pin) | 0.10.20 | MIT | https://github.com/guzba/zippy |
-| webby | >= 0.2.1 | 0.2.1 | MIT | https://github.com/treeform/webby |
-| crunchy | >= 0.1.11 | 0.1.11 | MIT | https://github.com/guzba/crunchy |
-| whisky (test-only) | >= 0.1.3 | 0.1.3 | MIT | https://github.com/guzba/whisky |
-| jsony (test-only) | >= 1.1.6 | 1.1.6 | MIT | https://github.com/treeform/jsony |
+| Package | Floor in `qummy.nimble` | CI pin | Vetted commit (CI installs this) | License | Upstream |
+| --- | --- | --- | --- | --- | --- |
+| zippy | `#e41dfa36` (commit pin) | 0.10.20 | `e41dfa36a19d739a2be7493211decadbe451031d` | MIT | https://github.com/guzba/zippy |
+| webby | >= 0.2.1 | 0.2.1 | `325d6ade0970562bee7d7d53961a2c3287f0c4bc` | MIT | https://github.com/treeform/webby |
+| crunchy | >= 0.1.11 | 0.1.11 | `98eb6526982bb8aae8eec6e8781f4539fa19e049` | MIT | https://github.com/guzba/crunchy |
+| whisky (test-only) | >= 0.1.3 | 0.1.3 | `774f3274f5dc2c738f36e19d22291eca344b9f8e` | MIT | https://github.com/guzba/whisky |
+| jsony (test-only) | >= 1.1.6 | 1.1.6 | `bb647e1ca21af25ffdc423bcb96feeeeae963ca2` | MIT | https://github.com/treeform/jsony |
 
 Licenses come from the GitHub license API
 (`gh api repos/<owner>/<repo>/license`). Upstream URLs match the Nimble
@@ -34,6 +34,17 @@ registry (`nim-lang/packages` `packages.json`), which is what a consumer's
   `tests/requirements_lint.nim` fails when the CI pin column above, or any
   `name@version` in the workflows, bench scripts or CONTRIBUTING.md,
   disagrees with it.
+- Each pin installs by commit (`nimble install <name>@#<sha>`), not by tag:
+  every upstream here has a single maintainer, and a re-pointed tag would
+  otherwise change what CI builds with no diff in this repository. The SHA
+  is the commit the tag pointed at when vetted (zippy: the fix commit), read
+  with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha` and matching the
+  `vcsRevision` nimble records. The lint checks the column above against
+  pins.txt, and dep-drift reports a tag that no longer resolves to its vetted
+  commit. Consumers still resolve the `>=` floors, not these commits.
+- No `nimble.lock`: nimble 0.26 can write one (`nimble lock`), but the lock
+  pins the compiler and turns off `nimblePath` (see CONTRIBUTING.md), so the
+  commit pins above are the lock for CI.
 - Today every floor equals the latest upstream tag (checked 2026-12-11), so
   the tested set and the minimum set coincide. They drift apart when upstream
   tags a release; dep-drift is the control that notices.

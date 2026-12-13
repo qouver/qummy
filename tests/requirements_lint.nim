@@ -12,7 +12,8 @@
 ##
 ## It also checks that every copy of a tested dependency pin (docs table,
 ## workflows, bench scripts, docs) agrees with the single list in
-## `.github/actions/setup-nim-deps/pins.txt` (DOC-003, DEP-007).
+## `.github/actions/setup-nim-deps/pins.txt` (DOC-003, DEP-007), and that
+## every pin carries a vetted commit SHA the docs table repeats.
 ##
 ## Run: `nim r --hints:off tests/requirements_lint.nim`. Text handling follows
 ## Python str semantics so results match the former tests/requirements_lint.py.
@@ -151,13 +152,16 @@ const
   PinsPath* = ".github/actions/setup-nim-deps/pins.txt"
   VersionChars = {'0'..'9', '.'}
 
-proc loadPins*(path: string): Table[string, string] =
-  ## `name -> version` from the `<kind> <name>@<version>` lines of pins.txt.
+proc loadPins*(path: string, sha = false): Table[string, string] =
+  ## `name -> version`, or `name -> commit SHA` ("" when absent) with `sha`,
+  ## from the `<kind> <name>@<version> <sha>` lines of pins.txt.
   for line in readFile(path).splitLines:
     let fields = strutils.splitWhitespace(line)
-    if fields.len == 2 and not fields[0].startsWith("#"):
+    if fields.len in 2 .. 3 and not fields[0].startsWith("#"):
       let at = fields[1].find('@')
-      if at > 0: result[fields[1][0 ..< at]] = fields[1][at + 1 .. ^1]
+      if at > 0:
+        result[fields[1][0 ..< at]] = (if not sha: fields[1][at + 1 .. ^1]
+                                       elif fields.len == 3: fields[2] else: "")
 
 proc pinCopyFiles(root: string): seq[string] =
   ## Files that may mention a pinned `name@version`; each must agree.
@@ -170,9 +174,14 @@ proc pinCopyFiles(root: string): seq[string] =
 proc pinMismatches*(root = Root): seq[string] =
   ## Every copy of a pin that disagrees with pins.txt: a `name@version` in a
   ## workflow, action, bench script or doc, or a CI pin cell (third column)
-  ## of the docs/DEPENDENCIES.md table. Each pin needs a table row.
+  ## of the docs/DEPENDENCIES.md table. Each pin needs a table row, and a
+  ## 40-hex commit SHA in pins.txt that the row's fourth column repeats.
   let pins = loadPins(root / PinsPath)
   if pins.len == 0: return @[PinsPath & ": no pins parsed"]
+  let shas = loadPins(root / PinsPath, sha = true)
+  for name, sha in shas:
+    if sha.len != 40 or not sha.allIt(it in {'0'..'9', 'a'..'f'}):
+      result.add PinsPath & ": " & name & " has no vetted commit SHA"
   for path in pinCopyFiles(root):
     let rel = path.relativePath(root)
     for number, line in readFile(path).splitLines.toSeq:
@@ -198,6 +207,9 @@ proc pinMismatches*(root = Root): seq[string] =
     if cells[2].strip != pins[name]:
       result.add "docs/DEPENDENCIES.md:" & $(number + 1) & ": CI pin " & name &
         " " & cells[2].strip & " (pins.txt: " & pins[name] & ")"
+    if cells.len < 4 or cells[3].strip(chars = {' ', '`'}) != shas[name]:
+      result.add "docs/DEPENDENCIES.md:" & $(number + 1) & ": vetted commit of " &
+        name & " differs from pins.txt"
   for name in pins.keys:
     if name notin rows:
       result.add "docs/DEPENDENCIES.md: no table row for pin " & name

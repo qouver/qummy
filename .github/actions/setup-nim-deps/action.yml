@@ -36,12 +36,17 @@ runs:
       run: |
         set -euo pipefail
         # A read loop, not mapfile: macOS may run bash 3.2. The \r strip
-        # covers a CRLF checkout on Windows.
+        # covers a CRLF checkout on Windows. Install by the vetted commit
+        # (<name>@#<sha>), not the tag, which upstream can re-point.
         pkgs=()
-        while read -r kind pkg; do
-          pkg=${pkg%$'\r'}
+        while read -r kind pkg sha; do
+          sha=${sha%$'\r'}
           if [ "$kind" = runtime ] || { [ "$kind" = test ] && [ "$WITH_TEST_DEPS" = "true" ]; }; then
-            pkgs+=("$pkg")
+            if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "pins.txt: $pkg has no vetted commit SHA" >&2
+              exit 1
+            fi
+            pkgs+=("${pkg%@*}@#$sha")
           fi
         done < "$PINS"
         nimble install -y "${pkgs[@]}"

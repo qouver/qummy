@@ -133,8 +133,9 @@ docker run --rm \
     fi
     # nimble install must run outside /work: inside the checkout it loads
     # qummy.nimble and the solver fails on the local package instead of
-    # installing the runtime pins (read from the one list CI installs).
-    nimble install -y $(sed -n "s/^runtime //p" /src/.github/actions/setup-nim-deps/pins.txt) >/dev/null
+    # installing the runtime pins (read from the one list CI installs, by
+    # vetted commit: <name>@#<sha>).
+    nimble install -y $(sed -n "s/^runtime \([a-z]*\)@[0-9.]* /\1@#/p" /src/.github/actions/setup-nim-deps/pins.txt) >/dev/null
     cp -a /src /work
     cd /work
     # The distro node is 18, so fastify stays on 4.x (5.x wants node 20+).
