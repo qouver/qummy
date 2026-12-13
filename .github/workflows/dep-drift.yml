@@ -1,6 +1,6 @@
 name: Dependency drift
 
-# Weekly supply-chain watcher for the five Nim dependencies. Dependabot has
+# Weekly supply-chain watcher for the six Nim dependencies. Dependabot has
 # no Nimble ecosystem (see dependabot.yml), so nothing else notices upstream
 # releases between releases of qummy itself. On drift this opens or updates
 # one issue titled "Dependency drift" and still exits green: drift is a
@@ -39,7 +39,7 @@ jobs:
           # upstream org names are verified against the package homepages
           # (recorded in docs/DEPENDENCIES.md).
           drift=""
-          for dep in zippy webby crunchy whisky jsony; do
+          for dep in zippy webby crunchy nimsimd whisky jsony; do
             case "$dep" in
               zippy)   repo=guzba/zippy ;;
               # treeform, not guzba: the Nimble registry (packages.json)
@@ -47,18 +47,19 @@ jobs:
               # mirror with no tags.
               webby)   repo=treeform/webby ;;
               crunchy) repo=guzba/crunchy ;;
+              nimsimd) repo=guzba/nimsimd ;;
               whisky)  repo=guzba/whisky ;;
               jsony)   repo=treeform/jsony ;;
             esac
             floor=$(grep -E "\"$dep >= " qummy.nimble | sed -E 's/.*>= ([0-9.]+)"/\1/' || true)
-            # A commit pin ("zippy#<sha>", DEP-001) has no floor: compare the
-            # tag it builds on (its pins.txt version), so the next tag shows
-            # up as drift and the pin can return to a ">=" floor.
-            if [ -z "$floor" ] && grep -qE "\"$dep#[0-9a-f]{40}\"" qummy.nimble; then
+            # A commit pin ("zippy#<sha>", DEP-001) or a transitive dependency
+            # (nimsimd) has no floor here: compare its pins.txt version, so
+            # the next tag shows up as drift (for zippy: return to ">=").
+            if [ -z "$floor" ]; then
               floor=$(sed -nE "s/^[a-z]+ $dep@([0-9.]+).*/\1/p" .github/actions/setup-nim-deps/pins.txt)
             fi
             if [ -z "$floor" ]; then
-              echo "no floor for $dep in qummy.nimble" >&2
+              echo "no floor for $dep in qummy.nimble or pins.txt" >&2
               exit 1
             fi
             # The tags endpoint pages newest first; 100 covers every repo here.

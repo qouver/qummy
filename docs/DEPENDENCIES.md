@@ -6,13 +6,14 @@ Maintained by hand; the weekly dep-drift workflow
 past a floor. What a bump involves is in
 [RELEASING.md](RELEASING.md#dependencies-and-advisories).
 
-## The five packages
+## The six packages
 
 | Package | Floor in `qummy.nimble` | CI pin | Vetted commit (CI installs this) | License | Upstream |
 | --- | --- | --- | --- | --- | --- |
 | zippy | `#e41dfa36` (commit pin) | 0.10.20 | `e41dfa36a19d739a2be7493211decadbe451031d` | MIT | https://github.com/guzba/zippy |
 | webby | >= 0.2.1 | 0.2.1 | `325d6ade0970562bee7d7d53961a2c3287f0c4bc` | MIT | https://github.com/treeform/webby |
 | crunchy | >= 0.1.11 | 0.1.11 | `98eb6526982bb8aae8eec6e8781f4539fa19e049` | MIT | https://github.com/guzba/crunchy |
+| nimsimd (transitive, via crunchy) | none (crunchy: >= 1.2.4) | 1.3.2 | `3f6b2668ffb0867d0bf786a658b817763e611350` | MIT | https://github.com/guzba/nimsimd |
 | whisky (test-only) | >= 0.1.3 | 0.1.3 | `774f3274f5dc2c738f36e19d22291eca344b9f8e` | MIT | https://github.com/guzba/whisky |
 | jsony (test-only) | >= 1.1.6 | 1.1.6 | `bb647e1ca21af25ffdc423bcb96feeeeae963ca2` | MIT | https://github.com/treeform/jsony |
 
@@ -20,7 +21,9 @@ Licenses come from the GitHub license API
 (`gh api repos/<owner>/<repo>/license`). Upstream URLs match the Nimble
 registry (`nim-lang/packages` `packages.json`), which is what a consumer's
 `nimble install` resolves. For webby the registry points at
-`treeform/webby`; `guzba/webby` is a fork mirror with no tags.
+`treeform/webby`; `guzba/webby` is a fork mirror with no tags. nimsimd is
+not in `qummy.nimble`; crunchy pulls it in, and its license also reads MIT
+in `nimsimd.nimble` at the vetted commit.
 
 ## Floors versus pins
 
@@ -69,7 +72,7 @@ registry (`nim-lang/packages` `packages.json`), which is what a consumer's
   repository already has (full-SHA-pinned actions, least-privilege
   `permissions:` blocks, a version-pinned, checksum-verified gitleaks). Revisit before 1.0;
   if adopted, run it weekly and add the badge to the README.
-- **SBOM: this table is the lightweight form.** Five dependencies, all MIT. A
+- **SBOM: this table is the lightweight form.** Six dependencies, all MIT. A
   generated SPDX or CycloneDX pipeline is out of proportion at this scale; if
   a machine-readable inventory is ever needed, render this table as a release
   asset.

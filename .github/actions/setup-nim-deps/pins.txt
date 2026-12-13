@@ -7,6 +7,9 @@
 # builds (SEC-009); <version> is the tag the commit carries or builds on.
 runtime zippy@0.10.20 e41dfa36a19d739a2be7493211decadbe451031d
 runtime webby@0.2.1 325d6ade0970562bee7d7d53961a2c3287f0c4bc
+# nimsimd is transitive (crunchy requires nimsimd >= 1.2.4). Installed with
+# this list, crunchy resolves to the pinned commit (nimble 0.26.2, fresh dir).
+runtime nimsimd@1.3.2 3f6b2668ffb0867d0bf786a658b817763e611350
 runtime crunchy@0.1.11 98eb6526982bb8aae8eec6e8781f4539fa19e049
 test whisky@0.1.3 774f3274f5dc2c738f36e19d22291eca344b9f8e
 test jsony@1.1.6 bb647e1ca21af25ffdc423bcb96feeeeae963ca2
