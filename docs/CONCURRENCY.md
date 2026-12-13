@@ -27,7 +27,7 @@ All other locks are leaf locks and must never acquire another lock while held:
 Work stealing never holds two lane locks: a worker releases its own `lane.lock`
 before probing foreign lanes with `tryAcquire(victim.lock)`.
 
-`python3 tests/lock_order_lint.py` enforces this order and pins the
+`nim r tests/lock_order_lint.nim` enforces this order and pins the
 acquisition site count of each queue lock; its output prints the current
 counts.
 
@@ -207,4 +207,4 @@ in `src/qummy/private/workers.nim`).
   - I9: `test_stream_lifetime`, `test_inline_stream_backpressure`
   - I12, I15: `test_websocket_never_reads`, `test_websocket_upgrade_race`
   - I13: `test_max_connections`, `test_per_peer_limit`, `test_metrics`
-- `python3 tests/lock_order_lint.py` checks I10 statically across `src/`.
+- `nim r tests/lock_order_lint.nim` checks I10 statically across `src/`.

@@ -77,7 +77,6 @@ jobs:
             nim check --hints:off --os:windows --cpu:amd64 "$f"
           done
           nim r --hints:off tests/test_quality_gate.nim
-          python3 -m unittest tests/test_lints.py
           nim r --hints:off tests/quality_gate.nim
       - name: Check examples compile
         # Skip examples that depend on optional third-party packages not in

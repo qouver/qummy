@@ -74,7 +74,7 @@ jobs:
         # responseQueueLock -> sendQueueLock, never the reverse; the one
         # sanctioned nesting is dispatchStream. Site counts are pinned:
         # a new acquisition site forces a human re-audit.
-        run: python3 tests/lock_order_lint.py
+        run: nim r --hints:off tests/lock_order_lint.nim
       - name: Lint the PR commits (conventional + sign-off)
         # ci.yml lints the PR TITLE (the future squash subject); this lints
         # the commits themselves, so a branch of fixups cannot hide behind a
