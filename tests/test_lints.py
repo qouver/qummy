@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the Python lints in tests/ (lock order, ports, docs)."""
+"""Unit tests for the Python lints in tests/ (lock order, docs)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs_lint as dl
 import lock_order_lint as lol
-import port_lint as pl
 
 
 def _write_file(root: Path, rel_path: str, content: str) -> None:
@@ -75,26 +74,6 @@ class LockOrderLintTest(unittest.TestCase):
             self.assertTrue(
                 violations[0].startswith("src/qummy/private/stream_registry.nim:9: call to takeSend()"),
                 violations[0],
-            )
-
-
-class PortLintTest(unittest.TestCase):
-    def test_ignores_comments_and_strings_but_keeps_code_after_hash_in_string(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tests_dir = Path(tmp)
-            _write_file(
-                tests_dir,
-                "a.nim",
-                '## Defaults: port=8300\n'
-                'let msg = "Port(8301)"\n'
-                'let tag = "a#b"; let p = Port(8302)  # Port(8303)\n',
-            )
-            _write_file(tests_dir, "b.nim", "let p = Port(8300)\nlet q = Port(8301)\n")
-            owners, out_of_range = pl.scan_ports(tests_dir)
-            self.assertEqual(out_of_range, [])
-            self.assertEqual(
-                owners,
-                {8300: {"b.nim"}, 8301: {"b.nim"}, 8302: {"a.nim"}},
             )
 
 

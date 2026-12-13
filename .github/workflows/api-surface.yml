@@ -65,7 +65,7 @@ jobs:
       - name: Lint the test port registry
         # Fixed ports in tests/*.nim must be unique across files and inside
         # 8000-8999; a collision hangs suites running in two worktrees.
-        run: python3 tests/port_lint.py
+        run: nim r --hints:off tests/port_lint.nim
       - name: Lint the docs voice
         # Checks tracked prose docs for em/en dashes outside code and
         # marketing filler.
