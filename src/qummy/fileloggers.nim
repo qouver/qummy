@@ -218,16 +218,19 @@ proc writerProc(logger: FileLogger) {.raises: [].} =
 
     release(logger.queueLock)
 
-    if logLines.len > 0:
-      try:
-        withLock logger.writeLock:
-          if logger.file != nil:
-            for line in logLines:
-              write(logger.file, line)
-            flushFile(logger.file)
-      except CatchableError as e:
-        logger.reportWriteError(e)
-      logLines.setLen(0)
+    if logLines.len == 0:
+      if exitLoop:
+        return
+      continue
+    try:
+      withLock logger.writeLock:
+        if logger.file != nil:
+          for line in logLines:
+            write(logger.file, line)
+          flushFile(logger.file)
+    except CatchableError as e:
+      logger.reportWriteError(e)
+    logLines.setLen(0)
 
     if exitLoop:
       return
