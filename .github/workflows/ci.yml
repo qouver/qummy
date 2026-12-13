@@ -26,7 +26,7 @@ jobs:
       matrix:
         nim-version: ['2.4.2']
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Scan the tree for secrets (gitleaks)
         # Scans repo files, not compiler output. Gated on the first matrix
         # leg (strategy.job-index, not a Nim version) so a future second leg
@@ -110,7 +110,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-nim-deps
         with:
           nim-version: '2.4.2'
@@ -137,7 +137,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-nim-deps
         with:
           nim-version: '2.4.2'
@@ -162,15 +162,15 @@ jobs:
       NIM_VERSION: 2.4.2
       NIM_SHA256: b28bf4da1fce46dba9d16685c981b3d5e98de8db1b60d66f279b0bd2af2d8211
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Cache the musl Nim build
         id: nim-cache
-        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .nim-musl
           key: ${{ runner.os }}-nim-musl-${{ env.NIM_VERSION }}-${{ env.NIM_SHA256 }}-${{ env.ALPINE_IMAGE }}
       - name: Cache Nimble packages
-        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .nimble-musl
           key: ${{ runner.os }}-nimble-musl-${{ env.NIM_VERSION }}-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml', '.github/actions/setup-nim-deps/pins.txt') }}
