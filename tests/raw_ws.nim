@@ -5,7 +5,7 @@
 
 import ./raw_tcp
 export raw_tcp
-import std/base64, std/nativesockets
+import std/[atomics, base64, nativesockets, os]
 
 proc nonce*(): string =
   ## The handshake key is built here instead of written as a literal: a base64
@@ -142,3 +142,34 @@ proc closeCode*(list: seq[ServerFrame]): int =
         return -2
       return (frame.payload[0].uint8.int shl 8) or frame.payload[1].uint8.int
   -1
+
+template withNeverReadingPeer*(port: Port, openEvents: var Atomic[int],
+    openTimeoutMs: int, body: untyped) =
+  ## Opens `stuck`, a WebSocket whose 1 KiB receive buffer keeps the kernel
+  ## from swallowing queued server frames, waits for onOpen, runs `body` while
+  ## the peer reads nothing, and closes the socket however `body` exits.
+  block:
+    let stuck {.inject.} = openWebSocket(port, receiveBufferBytes = 1024)
+    try:
+      doAssert waitFor(openEvents, 1, openTimeoutMs), "onOpen did not fire"
+      body
+    finally:
+      stuck.close()
+
+proc expectOneClose*(closeEvents: var Atomic[int], windowMs: int,
+    timeoutMessage: string) =
+  ## onClose fires within `windowMs` and no duplicate follows within 200 ms.
+  doAssert waitFor(closeEvents, 1, windowMs), timeoutMessage
+  sleep(200) # window for a duplicate onClose to show up
+  doAssert closeEvents.load(moRelaxed) == 1,
+    "onClose fired " & $closeEvents.load(moRelaxed) & " times, want exactly 1"
+
+proc expectServed*(port: Port, path = "/", message = "") =
+  ## A fresh connection gets 200 for `path`: with `maxConnections` 1 this
+  ## proves the stuck peer's slot was released.
+  let fresh = exchange(
+    port,
+    "GET " & path & " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+  )
+  doAssert fresh.startsWith("HTTP/1.1 200"),
+    (if message.len > 0: message else: repr(fresh))

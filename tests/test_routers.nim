@@ -4,18 +4,40 @@ import std/[atomics, strutils], qummy, qummy/routers, webby/urls, ./raw_tcp
 # any other AssertionDefect from the router still fails the test.
 type NotFoundHit = object of CatchableError
 
+const
+  served = true # the route handler runs and nothing raises
+  missed = false # the 404 handler raises NotFoundHit
+
 proc handler(request: Request) =
   discard
 
-block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
+proc strictRouter(): Router =
+  ## A router whose 404 raises NotFoundHit, whose 405 fails the test, and
+  ## whose error handler re-raises.
+  result.notFoundHandler = proc(request: Request) =
     raise newException(NotFoundHit, request.path)
-  router.methodNotAllowedHandler = proc(request: Request) =
+  result.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
+  result.errorHandler = proc(request: Request, e: ref Exception) =
     raise e
 
+proc checkGets(router: Router, cases: openArray[(string, bool)]) =
+  ## GETs each path in order on one request: `served` must dispatch without
+  ## raising, `missed` must reach the 404 handler.
+  let routerHandler = router.toHandler()
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
+  request.httpMethod = "GET"
+  for (path, found) in cases:
+    request.path = path
+    if found:
+      routerHandler(request)
+    else:
+      doAssertRaises NotFoundHit:
+        routerHandler(request)
+
+block:
+  var router = strictRouter()
   router.get("/", handler)
   router.get("/page.html", handler)
   router.get("/*.js", handler)
@@ -43,129 +65,42 @@ block:
     let s = "abc"
     router.get(s, handler)
 
-  let routerHandler = router.toHandler()
-
-  let request = newTestRequest()
-
-  defer: freeTestRequest(request)
-  request.httpMethod = "GET"
-
-  request.path = ""
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "page.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/"
-  routerHandler(request)
-
-  request.path = "/a"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/page.html"
-  routerHandler(request)
-
-  request.path = "/script.js"
-  routerHandler(request)
-
-  request.path = "/.js"
-  routerHandler(request)
-
-  request.path = "/script.j"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/script.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/script"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/min.js"
-  routerHandler(request)
-
-  request.path = "/index.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/a/index.html"
-  routerHandler(request)
-
-  request.path = "/b/index.html"
-  routerHandler(request)
-
-  request.path = "/a/b/index.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/styles/index.css"
-  routerHandler(request)
-
-  request.path = "/styles/2/index.css"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/styles/script.js"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/partial"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/partial/something"
-  routerHandler(request)
-
-  request.path = "/partial/more/here"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/literal*"
-  routerHandler(request)
-
-  request.path = "/literal*asdf&asdf"
-  routerHandler(request)
-
-  request.path = "/literalasdf"
-  routerHandler(request)
-
-  request.path = "/adoubleb"
-  routerHandler(request)
-
-  request.path = "/longerdoubleevenmore"
-  routerHandler(request)
-
-  request.path = "/doubleb"
-  routerHandler(request)
-
-  request.path = "/adouble"
-  routerHandler(request)
-
-  request.path = "/double"
-  routerHandler(request)
-
-  request.path = "/doubl"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  block:
-    let url = parseUrl("/%E8%B3%AA%E5%95%8F/%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AEURL%E3%81%AF%E3%81%A9%E3%81%86%E3%81%99%E3%82%8B")
-    request.path = url.path
-    routerHandler(request)
+  router.checkGets([
+    ("", missed),
+    ("page.html", missed),
+    ("/", served),
+    ("/a", missed),
+    ("/page.html", served),
+    ("/script.js", served),
+    ("/.js", served),
+    ("/script.j", missed),
+    ("/script.html", missed),
+    ("/script", missed),
+    ("/min.js", served),
+    ("/index.html", missed),
+    ("/a/index.html", served),
+    ("/b/index.html", served),
+    ("/a/b/index.html", missed),
+    ("/styles/index.css", served),
+    ("/styles/2/index.css", missed),
+    ("/styles/script.js", missed),
+    ("/partial", missed),
+    ("/partial/something", served),
+    ("/partial/more/here", missed),
+    ("/literal*", served),
+    ("/literal*asdf&asdf", served),
+    ("/literalasdf", served),
+    ("/adoubleb", served),
+    ("/longerdoubleevenmore", served),
+    ("/doubleb", served),
+    ("/adouble", served),
+    ("/double", served),
+    ("/doubl", missed),
+    (parseUrl("/%E8%B3%AA%E5%95%8F/%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AEURL%E3%81%AF%E3%81%A9%E3%81%86%E3%81%99%E3%82%8B").path, served),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    raise newException(NotFoundHit, request.path)
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    raise e
+  var router = strictRouter()
 
   proc badHandler(request: Request) =
     doAssert false
@@ -173,308 +108,98 @@ block:
   router.get("/**", handler)
   router.get("/**", badHandler)
 
-  let routerHandler = router.toHandler()
-
-  let request = newTestRequest()
-
-  defer: freeTestRequest(request)
-  request.httpMethod = "GET"
-
-  request.path = "/"
-  routerHandler(request)
-
-  request.path = "/index.html"
-  routerHandler(request)
-
-  request.path = "/path"
-  routerHandler(request)
-
-  request.path = "/path/to/thing.html"
-  routerHandler(request)
-
-  request.path = "/a/b/c/d/e/f/g/h.txt"
-  routerHandler(request)
+  router.checkGets([
+    ("/", served),
+    ("/index.html", served),
+    ("/path", served),
+    ("/path/to/thing.html", served),
+    ("/a/b/c/d/e/f/g/h.txt", served),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    raise newException(NotFoundHit, request.path)
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    raise e
-
+  var router = strictRouter()
   router.get("/**/TEST/**", handler)
-
-  let routerHandler = router.toHandler()
-
-  let request = newTestRequest()
-
-  defer: freeTestRequest(request)
-  request.httpMethod = "GET"
-
-  request.path = "/"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/TEST/page.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/TEST/a/b/c/d.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/a/TEST/b.html"
-  routerHandler(request)
+  router.checkGets([
+    ("/", missed),
+    ("/TEST/page.html", missed),
+    ("/TEST/a/b/c/d.html", missed),
+    ("/a/TEST/b.html", served),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    raise newException(NotFoundHit, request.path)
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    raise e
-
+  var router = strictRouter()
   router.get("/**/TEST/**/TEST2/**", handler)
-
-  let routerHandler = router.toHandler()
-
-  let request = newTestRequest()
-
-  defer: freeTestRequest(request)
-  request.httpMethod = "GET"
-
-  request.path = "/"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/index.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/path"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/path/to/thing.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/a/b/c/d/e/f/g/h.txt"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/a/b/TEST/d/f/g.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/a/TEST/page.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/a/b/TEST/d/f/g/TEST2/page.html"
-  routerHandler(request)
-
-  request.path = "/a/TEST/b/TEST2/page.html"
-  routerHandler(request)
-
-  request.path = "/TEST/page.html&3"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/TEST/TEST2/"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/TEST/TEST2/page.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/a/TEST/TEST2/"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/a/TEST/TEST2/page.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
+  router.checkGets([
+    ("/", missed),
+    ("/index.html", missed),
+    ("/path", missed),
+    ("/path/to/thing.html", missed),
+    ("/a/b/c/d/e/f/g/h.txt", missed),
+    ("/a/b/TEST/d/f/g.html", missed),
+    ("/a/TEST/page.html", missed),
+    ("/a/b/TEST/d/f/g/TEST2/page.html", served),
+    ("/a/TEST/b/TEST2/page.html", served),
+    ("/TEST/page.html&3", missed),
+    ("/TEST/TEST2/", missed),
+    ("/TEST/TEST2/page.html", missed),
+    ("/a/TEST/TEST2/", missed),
+    ("/a/TEST/TEST2/page.html", missed),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    raise newException(NotFoundHit, request.path)
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    raise e
-
+  var router = strictRouter()
   router.get("/*page/**/*.html", handler)
-
-  let routerHandler = router.toHandler()
-
-  let request = newTestRequest()
-
-  defer: freeTestRequest(request)
-  request.httpMethod = "GET"
-
-  request.path = "/"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/page/thing/do.html"
-  routerHandler(request)
-
-  request.path = "/2page/thing/do.html"
-  routerHandler(request)
-
-  request.path = "/wowpage/do.html"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/wowpage/a/do.htm"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
+  router.checkGets([
+    ("/", missed),
+    ("/page/thing/do.html", served),
+    ("/2page/thing/do.html", served),
+    ("/wowpage/do.html", missed),
+    ("/wowpage/a/do.htm", missed),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    raise newException(NotFoundHit, request.path)
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    raise e
-
+  var router = strictRouter()
   router.get("/*a", handler)
-
-  let routerHandler = router.toHandler()
-
-  let request = newTestRequest()
-
-  defer: freeTestRequest(request)
-  request.httpMethod = "GET"
-
-  request.path = "/a"
-  routerHandler(request)
-
-  request.path = "/aa"
-  routerHandler(request)
-
-  request.path = "/somethinga"
-  routerHandler(request)
-
-  request.path = "/a/"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/something"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
+  router.checkGets([
+    ("/a", served),
+    ("/aa", served),
+    ("/somethinga", served),
+    ("/a/", missed),
+    ("/something", missed),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    raise newException(NotFoundHit, request.path)
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    raise e
-
+  var router = strictRouter()
   router.get("/*something*", handler)
-
-  let routerHandler = router.toHandler()
-
-  let request = newTestRequest()
-
-  defer: freeTestRequest(request)
-  request.httpMethod = "GET"
-
-  request.path = "/something"
-  routerHandler(request)
-
-  request.path = "/asomething"
-  routerHandler(request)
-
-  request.path = "/somethingb"
-  routerHandler(request)
-
-  request.path = "/asomethingb"
-  routerHandler(request)
-
-  request.path = "/something/"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/something/else"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
+  router.checkGets([
+    ("/something", served),
+    ("/asomething", served),
+    ("/somethingb", served),
+    ("/asomethingb", served),
+    ("/something/", missed),
+    ("/something/else", missed),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    raise newException(NotFoundHit, request.path)
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    raise e
-
+  var router = strictRouter()
   router.get("/a*b", handler) # Not a wildcard here
-
-  let routerHandler = router.toHandler()
-
-  let request = newTestRequest()
-
-  defer: freeTestRequest(request)
-  request.httpMethod = "GET"
-
-  request.path = "/a"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/ab"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/asomethingb"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/a*b"
-  routerHandler(request)
+  router.checkGets([
+    ("/a", missed),
+    ("/ab", missed),
+    ("/asomethingb", missed),
+    ("/a*b", served),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    raise newException(NotFoundHit, request.path)
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    raise e
-
+  var router = strictRouter()
   router.get("/**z", handler) # Not a wildcard here
   router.get("/a**b", handler) # Not a wildcard here
-
-  let routerHandler = router.toHandler()
-
-  let request = newTestRequest()
-
-  defer: freeTestRequest(request)
-  request.httpMethod = "GET"
-
-  request.path = "/a"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/ab"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/asomethingb"
-  doAssertRaises NotFoundHit:
-    routerHandler(request)
-
-  request.path = "/a**b"
-  routerHandler(request)
+  router.checkGets([
+    ("/a", missed),
+    ("/ab", missed),
+    ("/asomethingb", missed),
+    ("/a**b", served),
+  ])
 
 block:
   var pathParams: PathParams
@@ -485,13 +210,7 @@ block:
   doAssert pathParams["foo"] == "bar"
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    raise newException(NotFoundHit, request.path)
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    raise e
+  var router = strictRouter()
 
   proc routeHandler1(request: Request) =
     doAssert "id" in request.pathParams
@@ -534,27 +253,13 @@ block:
 
   router.get("/a/**/literal/@name", routeHandler5)
 
-  let routerHandler = router.toHandler()
-
-  let request = newTestRequest()
-
-  defer: freeTestRequest(request)
-  request.httpMethod = "GET"
-
-  request.path = "/123"
-  routerHandler(request)
-
-  request.path = "/abc/123"
-  routerHandler(request)
-
-  request.path = "/a/zzz/b"
-  routerHandler(request)
-
-  request.path = "/a/wild/b"
-  routerHandler(request)
-
-  request.path = "/a/b/c/d/literal/bob"
-  routerHandler(request)
+  router.checkGets([
+    ("/123", served),
+    ("/abc/123", served),
+    ("/a/zzz/b", served),
+    ("/a/wild/b", served),
+    ("/a/b/c/d/literal/bob", served),
+  ])
 
 proc testWildcardBeforeStatic() =
   # Wildcard / dynamic before static preserves registration-order precedence.

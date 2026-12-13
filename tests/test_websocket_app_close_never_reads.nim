@@ -2,7 +2,7 @@
 ## deadline, and the connection slot is freed for a fresh connection.
 
 import qummy, ./raw_ws
-import std/atomics, std/nativesockets, std/os
+import std/atomics, std/nativesockets
 
 const
   port = Port(8118)
@@ -59,18 +59,12 @@ var requesterThread: Thread[void]
 proc requesterProc() =
   server.waitUntilReady()
 
-  let stuck = openWebSocket(port, receiveBufferBytes = 1024)
-  try:
-    doAssert waitFor(openEvents, 1, 2000), "onOpen did not fire"
-
+  withNeverReadingPeer(port, openEvents, 2000):
     # From here the peer reads nothing. The application's Close frame is queued
     # behind the frames above it and cannot be written.
-    doAssert waitFor(closeEvents, 1, closeWindowMs),
+    expectOneClose(closeEvents, closeWindowMs,
       "onClose did not fire within the close deadline + 2s for an app close " &
-      "behind unread bytes"
-    sleep(200)
-    doAssert closeEvents.load(moRelaxed) == 1,
-      "onClose fired " & $closeEvents.load(moRelaxed) & " times, want exactly 1"
+      "behind unread bytes")
     doAssert errorEvents.load(moRelaxed) == 1,
       "onError was " & $errorEvents.load(moRelaxed) &
       ", want 1: the connection was torn down with the Close frame still queued"
@@ -80,14 +74,8 @@ proc requesterProc() =
     echo "  onClose once after " & $closeDeadlineMs &
       "ms for an application close the peer never read"
 
-    let fresh = exchange(
-      port,
-      "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    )
-    doAssert fresh.startsWith("HTTP/1.1 200"), repr(fresh)
+    expectServed(port)
     echo "  a fresh connection is served after the stuck one was closed"
-  finally:
-    stuck.close()
 
   echo "Done, shut down the server"
   server.close()

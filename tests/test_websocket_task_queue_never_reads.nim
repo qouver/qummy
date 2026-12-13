@@ -63,11 +63,7 @@ var requesterThread: Thread[void]
 proc requesterProc() =
   server.waitUntilReady()
 
-  # Small receive buffer: the frames the server queues stay here, unread.
-  let stuck = openWebSocket(port, receiveBufferBytes = 1024)
-  try:
-    doAssert waitFor(openEvents, 1, 3000), "onOpen did not fire"
-
+  withNeverReadingPeer(port, openEvents, 3000):
     # Hold the only worker, then fill the queue behind it. From here no
     # WebSocket update can get a task, so the frame this peer sends is the
     # update that triggers the protective close.
@@ -87,23 +83,15 @@ proc requesterProc() =
 
       # The peer reads nothing at all from here. Only the queue-time deadline
       # can close this connection.
-      doAssert waitFor(closeEvents, 1, closeWindowMs),
-        "onClose did not fire within the close deadline with the peer not reading"
-      sleep(200) # window for a duplicate onClose to show up
-      doAssert closeEvents.load(moRelaxed) == 1,
-        "onClose fired " & $closeEvents.load(moRelaxed) & " times, want exactly 1"
+      expectOneClose(closeEvents, closeWindowMs,
+        "onClose did not fire within the close deadline with the peer not reading")
       echo "  onClose once on the task-queue-full path with the peer reading nothing"
     finally:
       busy.close()
       waiting.close()
-  finally:
-    stuck.close()
 
   # The server still serves after the stuck connection is gone.
-  doAssert exchange(
-    port,
-    "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-  ).startsWith("HTTP/1.1 200"), "the server stopped serving"
+  expectServed(port, "/ok", "the server stopped serving")
 
   echo "Done, shut down the server"
   server.close()
