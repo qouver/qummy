@@ -23,6 +23,16 @@ proc stripCode*(line: string): string =
   ## Remove string literals and trailing `#` comments.
   var i = 0
   while i < line.len:
+    if line.continuesWith("\"\"\"", i):
+      # Triple-quoted: skip to the closing `"""` plus any trailing quotes;
+      # an unterminated one runs to the end of the line.
+      var j = line.find("\"\"\"", i + 3)
+      result.add "\"\""
+      if j < 0: return
+      j += 3
+      while j < line.len and line[j] == '"': inc j
+      i = j
+      continue
     if line[i] == '"':
       # `"(?:[^"\\]|\\.)*"`: an unterminated literal is left as is.
       var j = i + 1

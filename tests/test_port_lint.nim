@@ -16,3 +16,8 @@ suite "port lint":
     check owners == {8300: ["b.nim"].toHashSet, 8301: ["b.nim"].toHashSet,
       8302: ["a.nim"].toHashSet}.toTable
     removeDir(dir)
+
+  test "keeps code after a triple-quoted string holding quotes and hash":
+    let line = "let body = \"\"\"{\"a\":\"#\"}\"\"\"; let srv = Port(8123)"
+    check findPorts(stripCode(line)) == @[8123]
+    check findPorts(stripCode("let s = \"\"\"a\"\"\"\" # Port(8124)")).len == 0
