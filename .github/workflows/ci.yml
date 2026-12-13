@@ -62,7 +62,7 @@ jobs:
           with-test-deps: 'true'
       - name: Check the style of src/
         # Runs compiler style and unused-import checks, Windows cross-target
-        # typecheck, and quality_gate.py on the Nim 2.4.2 leg (2.4.2 rejects
+        # typecheck, and quality_gate.nim on the Nim 2.4.2 leg (2.4.2 rejects
         # `openarray`, while 2.2.6 accepts it). Kept in this job to preserve
         # the six required check contexts.
         # Do NOT pass `--warnings:off`: it silences
@@ -76,8 +76,9 @@ jobs:
           for f in src/qummy.nim src/qummy/*.nim; do
             nim check --hints:off --os:windows --cpu:amd64 "$f"
           done
-          python3 -m unittest tests/test_quality_gate.py
-          python3 tests/quality_gate.py
+          nim r --hints:off tests/test_quality_gate.nim
+          python3 -m unittest tests/test_lints.py
+          nim r --hints:off tests/quality_gate.nim
       - name: Check examples compile
         # Skip examples that depend on optional third-party packages not in
         # qummy.nimble (`basic_database.nim` -> waterpark/sqlite,

@@ -3,7 +3,7 @@
 Nim HTTP/WebSocket server library. The repo enforces its own rules; run the
 checks, do not re-derive them from prose.
 
-Verify before claiming done: `nimble test`, `python3 tests/quality_gate.py`,
+Verify before claiming done: `nimble test`, `nim r tests/quality_gate.nim`,
 `python3 tests/api_surface_gate.py 0.13.0 HEAD`, and the lints
 `tests/{requirements,port,docs,lock_order}_lint.py`. Concurrency changes
 also run `bash tests/tsan_suite.sh` and `python3 tests/soak.py --duration 30`.
@@ -12,7 +12,7 @@ Never conclude "compiles" from one Nim version; CI tests 2.2.6 and 2.4.2.
 Rules no check can enforce:
 
 - Do not push, tag, or open PRs unless the owner says so in the session.
-- The line ceilings in tests/quality_gate.py are deliberate: trade a line
+- The line ceilings in tests/quality_gate.nim are deliberate: trade a line
   in the same file, do not raise a ceiling to fit a change.
 - Do not add parameters to exported procs (the api gate fails them); add
   fields with defaults instead.

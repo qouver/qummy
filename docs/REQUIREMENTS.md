@@ -150,7 +150,7 @@ reconstructed from the 0.10.0 changelog and the proving files.
 
 | ID | Aliases | Statement | Source | Proving test |
 | --- | --- | --- | --- | --- |
-| QG-3 | | Canary proving `--warningAsError:UnusedImport` fails the build on an unused import. | Test docstring | `tests/test_quality_gate.py` |
+| QG-3 | | Canary proving `--warningAsError:UnusedImport` fails the build on an unused import. | Test docstring | `tests/test_quality_gate.nim` |
 
 ### X (cross-cutting)
 
