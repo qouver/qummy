@@ -233,6 +233,132 @@ proc parseHeaderField(
   ))
   true
 
+type HeaderScan = object
+  ## What the header step has seen so far across one request's fields.
+  foundContentLength, foundTransferEncoding: bool
+  foundExpect, unknownExpect: bool
+  hostCount: int
+  hostValue: string
+
+proc parseContentLength(v: string): int {.raises: [].} =
+  ## RFC 9110 8.6: Content-Length is 1*DIGIT (non-negative, leading zeros
+  ## legal). Returns the value, or -1 when `v` is not one.
+  if v.len == 0 or v[0] == '-':
+    return -1
+  var clStart = 0
+  while clStart < v.len - 1 and v[clStart] == '0':
+    inc clStart
+  if v[clStart] notin {'0'..'9'}:
+    return -1
+  try:
+    strictParseInt(v.toOpenArray(clStart, v.len - 1))
+  except ValueError:
+    # strictParseInt raises ValueError only; a Defect here is our bug and
+    # must surface rather than be answered with a closed connection.
+    -1
+
+proc applyHeader(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  scan: var HeaderScan,
+  k, v: string,
+  status: var ParseResult
+): bool {.inline, raises: [], gcsafe.} =
+  ## Applies one field to `scan` and the request state. False ends the
+  ## request with `status` set.
+  let server = reactor.server
+  if cmpIgnoreCase(k, "Host") == 0:
+    inc scan.hostCount
+    scan.hostValue = v
+  elif cmpIgnoreCase(k, "Content-Length") == 0:
+    if scan.foundContentLength:
+      status = prClose
+      return false
+    scan.foundContentLength = true
+    let contentLength = parseContentLength(v)
+    if contentLength < 0:
+      status = prClose
+      return false
+    dataEntry.requestState.contentLength = contentLength
+  elif cmpIgnoreCase(k, "Transfer-Encoding") == 0:
+    if dataEntry.requestState.httpVersion == Http10:
+      # RFC 9112 6.1: HTTP/1.0 does not define Transfer-Encoding.
+      server.log(
+        DebugLevel,
+        "Dropped connection, Transfer-Encoding on HTTP/1.0"
+      )
+      reactor.rejectHttp(clientSocket, dataEntry, 400)
+      status = prRejected
+      return false
+    if scan.foundTransferEncoding:
+      status = prClose
+      return false
+    scan.foundTransferEncoding = true
+    if not transferEncodingIsChunkedOnly(v):
+      # RFC 9112 6.1: reading a coding we do not decode as identity framing
+      # is what lets the bytes behind the body be served as a second request.
+      server.log(
+        DebugLevel,
+        "Dropped connection, unsupported Transfer-Encoding: ", v
+      )
+      reactor.rejectHttp(clientSocket, dataEntry, 400)
+      status = prRejected
+      return false
+    dataEntry.requestState.chunked = true
+  elif cmpIgnoreCase(k, "Connection") == 0:
+    if valueContainsToken(v, "close"):
+      dataEntry.requestState.reqClose = true
+    elif valueContainsToken(v, "keep-alive"):
+      dataEntry.requestState.reqKeepAlive = true
+  elif cmpIgnoreCase(k, "Expect") == 0:
+    scan.foundExpect = true
+    if cmpIgnoreCase(v, "100-continue") != 0:
+      scan.unknownExpect = true
+  true
+
+proc checkHost(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  scan: HeaderScan,
+  status: var ParseResult
+): bool {.inline, raises: [], gcsafe.} =
+  ## Host count, Host syntax, then the absolute-form authority, in that
+  ## order. False ends the request with `status` set.
+  let server = reactor.server
+  if scan.hostCount > 1 or
+    (dataEntry.requestState.httpVersion == Http11 and scan.hostCount == 0):
+    # RFC 9112 3.2: HTTP/1.1 requires exactly one Host; duplicate Host is
+    # rejected on HTTP/1.0 as well.
+    server.log(DebugLevel, "Dropped connection, Host count is ", $scan.hostCount)
+    reactor.rejectHttp(clientSocket, dataEntry, 400)
+    status = prRejected
+    return false
+
+  if scan.hostCount == 1 and not validHost(scan.hostValue):
+    # RFC 9112 3.2: Host is uri-host[:port] (RFC 3986 3.2.2). An empty value
+    # is a legal empty reg-name to RFC 9110 4.2.3, but there is nothing to
+    # route on, so it is refused here on purpose.
+    server.log(DebugLevel, "Dropped connection, malformed Host: ", scan.hostValue)
+    reactor.rejectHttp(clientSocket, dataEntry, 400)
+    status = prRejected
+    return false
+
+  var authorityStart, authorityStop: int
+  if targetAuthority(dataEntry.requestState.uri, authorityStart, authorityStop):
+    # RFC 9112 3.2.2: for an absolute-form target the server MUST ignore Host
+    # and use the target's authority, so Host readers see the routed host.
+    let authority =
+      dataEntry.requestState.uri[authorityStart ..< authorityStop]
+    if not validHost(authority):
+      server.log(DebugLevel, "Dropped connection, malformed target authority")
+      reactor.rejectHttp(clientSocket, dataEntry, 400)
+      status = prRejected
+      return false
+    dataEntry.requestState.headers["Host"] = authority
+  true
+
 proc parseHeaders(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -280,109 +406,19 @@ proc parseHeaders(
     lineStart = lineEnd + 2
     inc lineNum
 
-  var
-    foundContentLength, foundTransferEncoding: bool
-    foundExpect, unknownExpect: bool
-    hostCount: int
-    hostValue: string
+  var scan: HeaderScan
   for (k, v) in dataEntry.requestState.headers:
-    if cmpIgnoreCase(k, "Host") == 0:
-      inc hostCount
-      hostValue = v
-    elif cmpIgnoreCase(k, "Content-Length") == 0:
-      if foundContentLength:
-        status = prClose
-        return false
-      foundContentLength = true
-      # RFC 9110 8.6: Content-Length is 1*DIGIT (non-negative, leading zeros legal).
-      if v.len == 0 or v[0] == '-':
-        status = prClose
-        return false
-      var clStart = 0
-      while clStart < v.len - 1 and v[clStart] == '0':
-        inc clStart
-      if v[clStart] notin {'0'..'9'}:
-        status = prClose
-        return false
-      try:
-        dataEntry.requestState.contentLength =
-          strictParseInt(v.toOpenArray(clStart, v.len - 1))
-      except ValueError:
-        # strictParseInt raises ValueError only; a Defect here is our bug and
-        # must surface rather than be answered with a closed connection.
-        status = prClose
-        return false
-    elif cmpIgnoreCase(k, "Transfer-Encoding") == 0:
-      if dataEntry.requestState.httpVersion == Http10:
-        # RFC 9112 6.1: HTTP/1.0 does not define Transfer-Encoding.
-        server.log(
-          DebugLevel,
-          "Dropped connection, Transfer-Encoding on HTTP/1.0"
-        )
-        reactor.rejectHttp(clientSocket, dataEntry, 400)
-        status = prRejected
-        return false
-      if foundTransferEncoding:
-        status = prClose
-        return false
-      foundTransferEncoding = true
-      if not transferEncodingIsChunkedOnly(v):
-        # RFC 9112 6.1: reading a coding we do not decode as identity framing
-        # is what lets the bytes behind the body be served as a second request.
-        server.log(
-          DebugLevel,
-          "Dropped connection, unsupported Transfer-Encoding: ", v
-        )
-        reactor.rejectHttp(clientSocket, dataEntry, 400)
-        status = prRejected
-        return false
-      dataEntry.requestState.chunked = true
-    elif cmpIgnoreCase(k, "Connection") == 0:
-      if valueContainsToken(v, "close"):
-        dataEntry.requestState.reqClose = true
-      elif valueContainsToken(v, "keep-alive"):
-        dataEntry.requestState.reqKeepAlive = true
-    elif cmpIgnoreCase(k, "Expect") == 0:
-      foundExpect = true
-      if cmpIgnoreCase(v, "100-continue") != 0:
-        unknownExpect = true
+    if not reactor.applyHeader(clientSocket, dataEntry, scan, k, v, status):
+      return false
 
-  if foundContentLength and foundTransferEncoding:
+  if scan.foundContentLength and scan.foundTransferEncoding:
     status = prClose
     return false
 
-  if hostCount > 1 or
-    (dataEntry.requestState.httpVersion == Http11 and hostCount == 0):
-    # RFC 9112 3.2: HTTP/1.1 requires exactly one Host; duplicate Host is
-    # rejected on HTTP/1.0 as well.
-    server.log(DebugLevel, "Dropped connection, Host count is ", $hostCount)
-    reactor.rejectHttp(clientSocket, dataEntry, 400)
-    status = prRejected
+  if not reactor.checkHost(clientSocket, dataEntry, scan, status):
     return false
 
-  if hostCount == 1 and not validHost(hostValue):
-    # RFC 9112 3.2: Host is uri-host[:port] (RFC 3986 3.2.2). An empty value
-    # is a legal empty reg-name to RFC 9110 4.2.3, but there is nothing to
-    # route on, so it is refused here on purpose.
-    server.log(DebugLevel, "Dropped connection, malformed Host: ", hostValue)
-    reactor.rejectHttp(clientSocket, dataEntry, 400)
-    status = prRejected
-    return false
-
-  var authorityStart, authorityStop: int
-  if targetAuthority(dataEntry.requestState.uri, authorityStart, authorityStop):
-    # RFC 9112 3.2.2: for an absolute-form target the server MUST ignore Host
-    # and use the target's authority, so Host readers see the routed host.
-    let authority =
-      dataEntry.requestState.uri[authorityStart ..< authorityStop]
-    if not validHost(authority):
-      server.log(DebugLevel, "Dropped connection, malformed target authority")
-      reactor.rejectHttp(clientSocket, dataEntry, 400)
-      status = prRejected
-      return false
-    dataEntry.requestState.headers["Host"] = authority
-
-  if unknownExpect:
+  if scan.unknownExpect:
     server.log(DebugLevel, "Rejected connection, unsupported Expect header")
     reactor.rejectHttp(clientSocket, dataEntry, 417)
     status = prRejected
@@ -400,7 +436,7 @@ proc parseHeaders(
 
   # RFC 9110 10.1.1: send 100 Continue on HTTP/1.1 when body bytes are still
   # awaited after header validation succeeds.
-  if foundExpect and dataEntry.requestState.httpVersion == Http11 and
+  if scan.foundExpect and dataEntry.requestState.httpVersion == Http11 and
     ((dataEntry.requestState.chunked and dataEntry.bytesReceived == 0) or
       (not dataEntry.requestState.chunked and
         dataEntry.requestState.contentLength > 0 and
