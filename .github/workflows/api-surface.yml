@@ -76,6 +76,10 @@ jobs:
         # sanctioned nesting is dispatchStream. Site counts are pinned:
         # a new acquisition site forces a human re-audit.
         run: nim r --hints:off tests/lock_order_lint.nim
+      - name: Self-test the commit lint
+        # Fixture subjects through --title and temp-repo commits with and
+        # without sign-off pin the lint's verdicts before it gates the PR.
+        run: bash tests/test_commit_lint.sh
       - name: Lint the PR commits (conventional + sign-off)
         # ci.yml lints the PR TITLE (the future squash subject); this lints
         # the commits themselves, so a branch of fixups cannot hide behind a
