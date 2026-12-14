@@ -192,7 +192,6 @@ proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
   ## connection closes when they cannot be written within `webSocketCloseDeadline`.
   discard websocket.enqueueClose(0)
 
-
 proc findHeader(headers: var HttpHeaders, key: string): int {.raises: [], gcsafe.} =
   for i, (k, _) in headers:
     if cmpIgnoreCase(k, key) == 0:
@@ -766,29 +765,30 @@ proc rejectHttp*(
   reactor.server.countStatusClass(statusCode)
   reactor.enqueueResponse(move encodedResponse)
 
+proc selectedSubprotocol(request: Request): string {.raises: [BadRequestError], gcsafe.} =
+  ## The handler's subprotocol; RFC 6455 4.2.2 step 4 requires one the client offered.
+  result = request.responseHeaders["Sec-WebSocket-Protocol"]
+  if result.len > 0 and (',' in result or
+      not request.headers.headerContainsToken("Sec-WebSocket-Protocol", result)):
+    raise newException(BadRequestError, "Invalid request to upgrade, subprotocol not offered by the client")
+
 proc upgradeToWebSocket*(
   request: Request
 ): WebSocket {.raises: [QummyError], gcsafe.} =
   ## Upgrades the request to a WebSocket connection. You can immediately start
-  ## calling send().
-  ## Future updates for this WebSocket will be calls to the websocketHandler
-  ## provided to `newServer`. The first event will be onOpen.
-  ## Note: if the client disconnects before receiving this upgrade response,
-  ## no onOpen event will be received.
+  ## calling send(). Later events for it go to the websocketHandler given to
+  ## `newServer`, starting with onOpen (none if the client disconnects first).
+  ## To select a subprotocol, set `request.responseHeaders["Sec-WebSocket-Protocol"]`
+  ## to one token the client offered in its `Sec-WebSocket-Protocol` header
+  ## before calling this; the 101 echoes it. A token the client did not offer
+  ## raises `BadRequestError` (answered 400). Unset, the 101 names none.
   if not request.isRequestLive() or request.impl.server == nil:
-    raise newException(
-      QummyError,
-      "Cannot upgrade a request after its handler has returned"
-    )
+    raise newException(QummyError, "Cannot upgrade a request after its handler has returned")
   if request.impl.responseState != rsFresh:
-    request.impl.server.log(
-      ErrorLevel,
-      "Ignoring upgradeToWebSocket() on a request that has already responded, started streaming, or upgraded"
-    )
-    raise newException(
-      QummyError,
-      "Cannot upgrade a request that has already responded, started streaming, or upgraded"
-    )
+    request.impl.server.log(ErrorLevel,
+      "Ignoring upgradeToWebSocket() on a request that has already responded, started streaming, or upgraded")
+    raise newException(QummyError,
+      "Cannot upgrade a request that has already responded, started streaming, or upgraded")
 
   if request.httpMethod != "GET":
     raise newException(BadRequestError, "Invalid request to upgrade, method must be GET")
@@ -813,6 +813,7 @@ proc upgradeToWebSocket*(
   let websocketVersion = request.headers["Sec-WebSocket-Version"]
   if websocketVersion != "13":
     raise newException(WebSocketVersionError, "Unsupported Sec-WebSocket-Version: " & websocketVersion)
+  let subprotocol = request.selectedSubprotocol()
 
   result = initWebSocket(WebSocketInternalObj(
     server: request.impl.server,
@@ -830,15 +831,14 @@ proc upgradeToWebSocket*(
     reactor.activeWebSocketsLen.store(reactor.activeWebSockets.len, moRelease)
 
   let hash = sha1(websocketKey & "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
-
   var headers: HttpHeaders
   headers["Connection"] = "Upgrade"
   headers["Upgrade"] = "websocket"
   headers["Sec-WebSocket-Accept"] = base64.encode(hash)
+  if subprotocol.len > 0: headers["Sec-WebSocket-Protocol"] = subprotocol
 
   request.impl.wsUpgradeAccepted = true
   request.respond(101, headers)
-
 
 proc syscallLen*(remaining: int): cint {.inline, raises: [], gcsafe.} =
   ## One send/recv syscall length, clamped to `cint.high`: the conversion
