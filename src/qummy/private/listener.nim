@@ -198,6 +198,16 @@ proc unlinkUnixSocketIfOwned*(
       current.st_dev.uint64 == dev and current.st_ino.uint64 == ino:
       discard unlink(socketPath.cstring) # A failed unlink leaves the file, nothing to report
 
+proc addrStringOrEmpty(sockAddr: ptr SockAddr): string {.raises: [].} =
+  ## The address text for logs, or "" when the OS cannot format it. Windows
+  ## binds getAddrString with an unlisted `Exception` effect, but its only raise
+  ## is raiseOSError (a CatchableError), so the cast does not hide a real Exception.
+  {.cast(raises: []).}:
+    try:
+      result = getAddrString(sockAddr)
+    except CatchableError:
+      result = ""
+
 proc createListenerSocket*(
   address: string,
   port: Port,
@@ -261,11 +271,7 @@ when defined(windows) and not defined(nimdoc):
     )
     if socket == osInvalidSocket:
       return (osInvalidSocket, "")
-    let sockAddrStr =
-      try:
-        getAddrString(cast[ptr SockAddr](sockAddr.addr))
-      except CatchableError:
-        ""
+    let sockAddrStr = addrStringOrEmpty(cast[ptr SockAddr](sockAddr.addr))
     (socket, sockAddrStr)
 
 proc acceptClient*(
