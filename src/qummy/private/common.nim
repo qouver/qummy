@@ -19,6 +19,7 @@ type
     entries: seq[(string, string)]
 
 proc len*(locals: RequestLocals): int {.inline, raises: [], gcsafe.} =
+  ## Number of entries stored in `locals`.
   locals.entries.len
 
 proc `[]`*(locals: RequestLocals, key: string): string {.raises: [], gcsafe.} =
@@ -36,6 +37,7 @@ proc `[]=`*(locals: var RequestLocals, key, value: string) {.raises: [], gcsafe.
   locals.entries.add((key, value))
 
 proc contains*(locals: RequestLocals, key: string): bool {.raises: [], gcsafe.} =
+  ## True when `locals` holds `key`.
   for pair in locals.entries:
     if pair[0] == key:
       return true
@@ -44,18 +46,21 @@ proc getOrDefault*(
   locals: RequestLocals,
   key, default: string
 ): string {.raises: [], gcsafe.} =
+  ## Returns the value for `key`, or `default` if `key` is not present.
   for pair in locals.entries:
     if pair[0] == key:
       return pair[1]
   default
 
 proc del*(locals: var RequestLocals, key: string) {.raises: [], gcsafe.} =
+  ## Removes `key` from `locals`; a missing key is a no-op.
   for i in 0 ..< locals.entries.len:
     if locals.entries[i][0] == key:
       locals.entries.delete(i)
       return
 
 proc clear*(locals: var RequestLocals) {.inline, raises: [], gcsafe.} =
+  ## Removes every entry from `locals`.
   locals.entries.setLen(0)
 
 iterator items*(locals: RequestLocals): (string, string) {.raises: [], gcsafe.} =
@@ -64,6 +69,7 @@ iterator items*(locals: RequestLocals): (string, string) {.raises: [], gcsafe.} 
     yield pair
 
 proc len*(pathParams: PathParams): int {.inline, raises: [], gcsafe.} =
+  ## Number of path parameters captured by the matched route.
   pathParams.distinctBase.len
 
 iterator items*(pathParams: PathParams): (string, string) {.raises: [], gcsafe.} =
@@ -72,6 +78,7 @@ iterator items*(pathParams: PathParams): (string, string) {.raises: [], gcsafe.}
     yield pair
 
 proc clear*(pathParams: var PathParams) {.inline, raises: [], gcsafe.} =
+  ## Removes every path parameter.
   pathParams.distinctBase.setLen(0)
 
 proc `[]`*(pathParams: PathParams, key: string): string {.raises: [], gcsafe.} =
@@ -90,11 +97,13 @@ proc `[]=`*(pathParams: var PathParams, key, value: string) {.raises: [], gcsafe
   pathParams.distinctBase.add((key, value))
 
 proc contains*(pathParams: PathParams, key: string): bool {.raises: [], gcsafe.} =
+  ## True when `pathParams` holds `key`.
   for pair in pathParams.distinctBase:
     if pair[0] == key:
       return true
 
 proc getOrDefault*(pathParams: PathParams, key, default: string): string {.raises: [], gcsafe.} =
+  ## Returns the value for `key`, or `default` if `key` is not present.
   for (k, v) in pathParams.distinctBase:
     if k == key:
       return v

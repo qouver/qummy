@@ -38,6 +38,7 @@ type
     middlewares: seq[Middleware]
 
 proc routeCount*(router: Router): int {.inline, raises: [], gcsafe.} =
+  ## Number of routes registered on `router`, including those added by groups.
   router.routes.len
 
 proc normalizePrefix(prefix: string): string {.raises: [QummyError], gcsafe.} =
@@ -160,12 +161,7 @@ proc addRoute*(
   if group.router == nil:
     raise newException(QummyError, "RouteGroup is not attached to a Router")
   let fullPath = joinRoutePath(group.prefix, route)
-  group.router[].addRouteInternal(
-    httpMethod,
-    fullPath,
-    handler,
-    group.middlewares
-  )
+  group.router[].addRouteInternal(httpMethod, fullPath, handler, group.middlewares)
 
 proc group*(
   router: var Router,
@@ -615,6 +611,8 @@ proc compileRoutes(
       entry.allowHeader = methods.join(", ")
 
 proc toHandler*(router: Router): RequestHandler {.raises: [].} =
+  ## Compiles the routes registered so far into a dispatching handler wrapped
+  ## in the router's middleware; routes added afterwards are not seen by it.
   var
     staticRoutes = initTable[string, StaticEntry]()
     fallbackRoutes: seq[CompiledRoute]
@@ -742,4 +740,5 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
   wrapMiddlewares(dispatchHandler, router.middlewares)
 
 converter convertToHandler*(router: Router): RequestHandler =
+  ## Lets a `Router` be passed where a `RequestHandler` is expected (`toHandler`).
   router.toHandler()
