@@ -119,6 +119,15 @@ try:
       "post-close frame reached websocketHandler: " & $(msgCount.load(moAcquire) - before)
     echo "  post-Close reads halted: ok"
 
+  # Block 2 leaves its close task on the single worker's queue. Wait for the
+  # server to go idle, or the next handshake can be answered 503 by the full
+  # queue (maxQueuedTasks is 1) before it is ever upgraded.
+  var idleChecks = 0
+  while server.metrics().queuedTasks > 0 or server.metrics().busyWorkers > 0:
+    inc idleChecks
+    doAssert idleChecks <= 600, "server did not go idle after the close block"
+    sleep(5)
+
   # 3. P0-03: 0-byte frames count against maxQueuedEventBytes and trigger 1013 close.
   block:
     let wsSock = openTcpSocket(port)
