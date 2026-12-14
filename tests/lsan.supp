@@ -1,4 +1,3 @@
 leak:newServer
 leak:initReactor
 leak:acquireRequest
-leak:refreshHttpDate

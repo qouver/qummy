@@ -131,18 +131,19 @@ jobs:
             -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
       - name: Lifecycle tests under AddressSanitizer with leak detection
         # LeakSanitizer reports at exit and fails the run (exit code 23).
-        # refreshHttpDate: each thread's cached Date text holds a std/times TimeZone
-        # whose ORC cycle record is allocated once per thread and never freed (about 33 KB
-        # in the lifecycle tests, not per request). Suppressed here only; any other leak still fails.
-        # tests/lsan.supp covers only the stuck-worker shutdown, which leaves
-        # the server allocated on purpose (lifecycle.nim `destroy`), so it is
-        # passed to test_server_lifecycle alone. A canary leak must be
-        # reported first, so a silently disabled LSan fails the step.
+        # tests/lsan_date.supp: the per-thread Date cache (refreshHttpDate) keeps a
+        # std/times TimeZone whose ORC cycle record is allocated once per thread and never
+        # freed (about 33 KB per test, not per request). It is passed to every lifecycle test.
+        # tests/lsan.supp covers only the stuck-worker shutdown, which leaves the server
+        # allocated on purpose (lifecycle.nim `destroy`), so it is passed to
+        # test_server_lifecycle alone. A canary leak must be reported first, so a silently
+        # disabled LSan fails the step.
         env:
           ASAN_OPTIONS: detect_leaks=1
         run: |
           set -euo pipefail
           test -s tests/lsan.supp
+          test -s tests/lsan_date.supp
           asan=(nim c -d:useMalloc --hints:off
             --passC:-fsanitize=address --passL:-fsanitize=address)
           printf 'for i in 1 .. 100: discard allocShared0(64)\n' > /tmp/lsan_canary.nim
@@ -153,7 +154,7 @@ jobs:
           grep -q "detected memory leaks" /tmp/lsan_canary.log
           for t in test_server_lifecycle test_close_drain \
               test_partial_init_destroy test_sendfile test_static_fd_exhausted; do
-            supp=""
+            supp="suppressions=$PWD/tests/lsan_date.supp:print_suppressions=1"
             if [ "$t" = test_server_lifecycle ]; then
               supp="suppressions=$PWD/tests/lsan.supp:print_suppressions=1"
             fi
