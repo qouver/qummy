@@ -37,6 +37,19 @@ tests=(
   # guard and inline stream backpressure under maxQueuedBytes.
   test_request_lifetime
   test_inline_stream_backpressure
+  # Shutdown, signal, accept-backoff and overload paths (REL-005): the
+  # signal watcher's close(), destroy racing stuck workers, the WS queue
+  # caps under websocketQueuesLock, and write/stream timeouts.
+  test_accept_backoff
+  test_sigterm
+  test_server_lifecycle
+  test_partial_init_destroy
+  test_websocket_inbound_queue_bound
+  test_websocket_awaiting_dispatch_cap
+  test_websocket_queue_full_close
+  test_streaming_response
+  test_overload_shedding
+  test_write_timeout
 )
 
 work="$(mktemp -d)"
