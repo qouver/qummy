@@ -4,7 +4,7 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
-## 0.14.0 - 2026-12-10
+## 0.14.0 - 2026-12-14
 
 Removes the APIs deprecated in 0.13.0, trims the internal surface that was
 exported by accident, and fixes defects found by the 0.14.0 audit. The breaking

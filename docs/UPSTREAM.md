@@ -41,5 +41,7 @@ the fork.
   here. Decision: implemented (0.4.9), no action.
 - **2026-12-11:** `guzba/mummy` master HEAD still `01deb1ff69` (2026-04-30),
   the fork point; no new commits since the 2026-12-04 check. No action.
+- **2026-12-14 (0.14.0 tagging):** `guzba/mummy` master HEAD still `01deb1ff69`
+  (2026-04-30), the fork point; no upstream change to take.
 - **0.14.0 release:** re-check due at tagging; record the date and the
   `guzba/mummy` HEAD here when it is run.
