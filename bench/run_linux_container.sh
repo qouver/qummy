@@ -19,8 +19,9 @@
 set -eu
 
 # nimlang/nim publishes no arm64 image for 2.4.x (2.4.0/2.4 are amd64-only),
-# so the default is the newest 2.2.x, which qummy.nimble's `nim >= 2.2.6`
-# floor allows; the exact compiler version lands in the result file header.
+# so the default is the newest 2.2.x, below qummy.nimble's `nim >= 2.4.2`
+# floor; set BENCH_IMAGE to a 2.4.2 image for a supported toolchain. The
+# exact compiler version lands in the result file header.
 IMAGE=${BENCH_IMAGE:-nimlang/nim:2.2.14}
 SUITE=${BENCH_SUITE:-hello}
 # shellcheck disable=SC1007

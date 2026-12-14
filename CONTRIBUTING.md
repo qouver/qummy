@@ -12,7 +12,8 @@ vulnerability. Never open a public issue for one.
 
 ## Local setup
 
-Nim 2.4.2 or newer; CI tests 2.4.2. Production runs on Alpine/musl,
+The Nim version policy is in the README's
+[Requirements](README.md#requirements). Production runs on Alpine/musl,
 so the musl build is a supported target. Install the same exact commits CI
 pins, read from `.github/actions/setup-nim-deps/pins.txt` (the list, the
 vetted commit SHAs and the licenses are in
@@ -24,7 +25,7 @@ nimble install -y $(sed -n 's/^[a-z]* \([a-z]*\)@[0-9.]* /\1@#/p' .github/action
 ```
 
 There is no committed `nimble.lock`: Nim's lock pins the compiler version and
-turns off `nimblePath`, which conflicts with the two-version matrix. Do not add
+turns off `nimblePath`, which conflicts with testing more than one Nim version. Do not add
 one without changing the workflows in the same pull request.
 
 ## Running the tests

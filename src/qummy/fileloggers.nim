@@ -185,7 +185,7 @@ proc destroy(logger: FileLogger, closeFile = true) {.raises: [], gcsafe.} =
   deinitLock(logger.writeLock)
   deinitCond(logger.cond)
   {.gcsafe.}:
-    # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
+    # Nim cannot prove a synthesized `=destroy` on a `ptr` object is gcsafe.
     `=destroy`(logger[])
   deallocShared(logger)
 

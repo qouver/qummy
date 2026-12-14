@@ -1233,7 +1233,7 @@ proc destroyReactor*(r: Reactor) {.raises: [], gcsafe.} =
   closeEvent(r.shutdown)
   closeEvent(r.incomingEvent)
   {.gcsafe.}:
-    # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
+    # Nim cannot prove a synthesized `=destroy` on a `ptr` object is gcsafe.
     `=destroy`(r[])
   deallocShared(r)
 

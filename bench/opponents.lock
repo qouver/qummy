@@ -15,7 +15,7 @@
 toolchain go 1.27.5 local go; bench/servers/srv_api_fasthttp/go.mod needs >= 1.26.0
 toolchain rust 1.100.1 rustup stable on 2026-12-13 (cargo 1.100.1)
 toolchain zig 0.17.1 bench/run_linux_container.sh (sha256 pinned); http.zig targets 0.17
-toolchain nim 2.4.2 same as CI; 2.2.6 also tested
+toolchain nim 2.4.2 same as CI (the floor)
 
 go fasthttp v1.82.0 bench/servers/srv_api_fasthttp/go.mod + go.sum
 go gnet v2.10.0 pinned only; no gnet server in the suite yet

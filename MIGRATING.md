@@ -467,10 +467,9 @@ tree does not have.
 
 ## Requirements change
 
-Since 0.6.0 Qummy requires Nim 2.2.6 or newer, `--threads:on` and `--mm:orc`
-(or `--mm:arc`). A project still on Nim 1.6.x cannot install it; raise the
-toolchain first. On the 2.4 line use 2.4.2; see the
-[README](README.md#quick-start) for why not 2.4.0.
+The supported Nim versions and build flags are in the README's
+[Requirements](README.md#requirements); 0.14.0 raises the floor to Nim 2.4.2.
+A project on an older toolchain cannot install it; raise the toolchain first.
 
 ## Compatibility policy
 

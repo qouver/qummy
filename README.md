@@ -12,7 +12,7 @@
   <a href="https://github.com/qouver/qummy/actions/workflows/ci.yml"><img src="https://github.com/qouver/qummy/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="https://github.com/qouver/qummy/releases/latest"><img src="https://img.shields.io/github/v/release/qouver/qummy" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License MIT">
-  <img src="https://img.shields.io/badge/nim-%3E%3D%202.2.6-yellow" alt="Nim >= 2.2.6">
+  <img src="https://img.shields.io/badge/nim-%3E%3D%202.4.2-yellow" alt="Nim >= 2.4.2">
 </p>
 
 ## Why Qummy
@@ -61,10 +61,11 @@ the socket after writing the response.
 
 ### Requirements
 
-Nim 2.2.6 or newer, built with `--threads:on` and `--mm:orc` (or `--mm:arc`).
-On the 2.4 line, use 2.4.2: 2.4.0 has an ORC destructor segfault under
-`-d:release` ([nim-lang/Nim#26707](https://github.com/nim-lang/Nim/issues/26707),
-fixed in 2.4.2). No 2.4.1 release exists.
+Nim 2.4.2 or newer, built with `--threads:on` and `--mm:orc` (or `--mm:arc`).
+2.4.0 is not supported: it has an ORC destructor segfault under `-d:release`
+([nim-lang/Nim#26707](https://github.com/nim-lang/Nim/issues/26707), fixed in
+2.4.2). No 2.4.1 release exists. CI tests Nim 2.4.2 on glibc and on
+Alpine/musl, the production target.
 
 ### Pin a release
 
@@ -73,8 +74,8 @@ nimble install qummy@0.14.0
 ```
 
 The dependency floors in `qummy.nimble` are minimums. The exact CI-tested pins are
-in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md). CI tests Nim 2.2.6 and 2.4.2 on
-glibc, and Nim 2.2.6 on Alpine/musl, the production target.
+in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md). The Nim version policy is
+in [Requirements](#requirements).
 
 ### Examples
 
@@ -147,7 +148,7 @@ on macOS and the BSDs, `select` on Windows (no IOCP).
 
 | Platform | Selector backend | Evidence | Known deltas | Status |
 | --- | --- | --- | --- | --- |
-| Linux glibc (amd64) | epoll | `ci.yml` full suite on Nim 2.2.6 and 2.4.2 | none known | supported |
+| Linux glibc (amd64) | epoll | `ci.yml` full suite on Nim 2.4.2 | none known | supported |
 | Linux musl (Alpine, amd64) | epoll | `ci.yml` `musl`: overlapping-recv, HTTP, router, helpers, middlewares, cookies suites | production target; WebSocket and static-file paths untested on musl | supported |
 | macOS | kqueue | `macos.yml` (non-required): style, quality gate, `test_sendfile`, `test_unix_socket` | only the sendfile and AF_UNIX suites run on kqueue; the HTTP and WebSocket suites are Linux-only | best-effort |
 | Windows | `select` | `windows.yml` (non-required): typecheck plus ten portable suites | closing a connection with unread data sends RST, which can discard a queued response | best-effort |

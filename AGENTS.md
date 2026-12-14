@@ -7,7 +7,7 @@ Verify before claiming done: `nimble test`, `nim r tests/quality_gate.nim`,
 `nim r tests/api_surface_gate.nim 0.13.0 HEAD`, and the lints
 `nim r tests/{requirements,port,docs,lock_order}_lint.nim`. Concurrency changes
 also run `bash tests/tsan_suite.sh` and `nim r --hints:off tests/soak.nim --duration 30`.
-Never conclude "compiles" from one Nim version; CI tests 2.2.6 and 2.4.2.
+CI tests Nim 2.4.2, the floor (README#requirements).
 
 Rules no check can enforce:
 
