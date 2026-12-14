@@ -49,6 +49,11 @@ proc rawPath*(request: Request): string {.raises: [], gcsafe.} =
     inc stop
   uri[start ..< stop]
 
+proc log*(request: Request, level: LogLevel, args: varargs[string]) {.raises: [], gcsafe.} =
+  ## Sends a line to the log handler of the server that owns `request`, so
+  ## add-ons log the same way the bundled ones do. A nil handler drops it.
+  request.impl.server.log(level, args)
+
 proc isDraining*(server: Server): bool {.raises: [], gcsafe.} =
   ## True once `close()` has begun shutting the server down: the flag is
   ## stored before the drain wait starts, so a readiness probe flips to 503

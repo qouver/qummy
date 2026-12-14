@@ -31,6 +31,7 @@ proc sampleHttpHandler(request: Request) {.gcsafe.} =
   discard request.isResponded
   discard request.allowedMethods()
   discard $request
+  request.log(DebugLevel, "facade ", request.path)
 
   var h: HttpHeaders
   h["Content-Type"] = "text/plain"
