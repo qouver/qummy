@@ -4,7 +4,7 @@
 ## pseudo-random inputs. Run it the way `nimble test` would run any test.
 
 import qummy, qummy/cookies, qummy/private/internal, qummy/multipart,
-  qummy/trusted_proxy, std/[random, strutils], ./raw_tcp
+  qummy/trusted_proxy, std/random, ./raw_tcp
 
 proc originAllowed(origin: string): bool =
   let request = newTestRequest(path = "/ws")
