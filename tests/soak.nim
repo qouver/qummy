@@ -596,6 +596,20 @@ proc acceptCapFdExhaustion(binary, workdir: string): (int, bool) =
       for s in socks: s.close()
       if acceptLines == 0:
         echo "accept-cap diagnostic: probe log was: " & repr(probe.logText)
+        # Check that the fd limit reached the server: a server that never hit
+        # EMFILE logs no accept failure, whatever the driver does.
+        when defined(linux):
+          let limitsPath = "/proc/" & $probe.pid & "/limits"
+          try:
+            for line in readFile(limitsPath).splitLines:
+              if "open files" in line:
+                echo "accept-cap diagnostic: " & line
+            var fds = 0
+            for _ in walkDir("/proc/" & $probe.pid & "/fd"):
+              inc fds
+            echo "accept-cap diagnostic: server holds " & $fds & " open descriptors"
+          except OSError as e:
+            echo "accept-cap diagnostic: /proc unreadable: " & e.msg
 
     sleep(1000)
     try:
