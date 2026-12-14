@@ -213,10 +213,12 @@ type
     ## the CPU count; start from `defaultServerConfig()` and override fields.
     ## Call `validate(config)` to check bounds and timeouts.
     workerThreads*: int
-      ## Default `max(countProcessors() * 10, 1)`, set by `defaultServerConfig`.
+      ## Default `max(countProcessors() * 10, 1)`, set by `defaultServerConfig`
+      ## (a field default cannot call `countProcessors()`: compile-time only).
       ## 0 = no worker pool; valid only with `inlineHandler`.
     ioThreads*: int
-      ## Default `max(countProcessors(), 1)`, set by `defaultServerConfig`.
+      ## Default `max(countProcessors(), 1)`, set by `defaultServerConfig`
+      ## (a field default cannot call `countProcessors()`: compile-time only).
       ## 0 is invalid (`validate` requires 1..65535).
     inlineHandler*: bool = false
       ## Runs handlers on the reactor threads instead of the worker pool.

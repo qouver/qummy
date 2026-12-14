@@ -22,9 +22,10 @@ type
     ## A monotonic clock in nanoseconds. `nil` uses `getMonoTime()`.
 
   RateLimitConfig* = object
-    requestsPerSecond*: float64
-    burst*: int
-    maxKeys*: int
+    ## `RateLimitConfig()` equals `defaultRateLimitConfig()`.
+    requestsPerSecond*: float64 = 100.0
+    burst*: int = 200
+    maxKeys*: int = 65_536
     keyExtractor*: RateLimitKeyExtractor
       ## `nil` keys by `normalizePeerKey(clientIp())`, i.e. per transport peer.
     clock*: ClockProc
@@ -55,13 +56,7 @@ type
 
 proc defaultRateLimitConfig*(): RateLimitConfig {.raises: [], gcsafe.} =
   ## 100 requests per second with a burst of 200, keeping up to 65,536 keys.
-  RateLimitConfig(
-    requestsPerSecond: 100.0,
-    burst: 200,
-    maxKeys: 65_536,
-    keyExtractor: nil,
-    clock: nil
-  )
+  RateLimitConfig()
 
 proc unlink(shard: var Shard, idx: int) {.raises: [].} =
   let

@@ -1,7 +1,8 @@
 ## BK-01 / ARCH-5: verifies ServerConfig defaults, field overrides on
 ## defaultServerConfig(), fail-closed validate() bounds, and non-ambiguous newServer().
 
-import qummy, qummy/fileloggers, qummy/static_files, std/cpuinfo
+import qummy, qummy/fileloggers, qummy/middlewares, qummy/static_files,
+  std/cpuinfo
 
 proc noopHandler(request: Request) {.gcsafe.} =
   request.respond(200, body = "ok")
@@ -54,7 +55,11 @@ block:
   doAssert zero == cfg
   zero.validate()
   doAssert StaticDirConfig() == defaultStaticDirConfig()
-  echo "  ServerConfig() / StaticDirConfig() zero values: ok"
+  doAssert AccessLogConfig() == defaultAccessLogConfig()
+  doAssert CorsConfig() == defaultCorsConfig()
+  doAssert SecurityHeadersConfig() == defaultSecurityHeadersConfig()
+  doAssert RateLimitConfig() == defaultRateLimitConfig()
+  echo "  T() == defaultT() for every config type: ok"
 
 # 2. Field overrides on defaultServerConfig(), the only constructor left.
 block:

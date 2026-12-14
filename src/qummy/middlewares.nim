@@ -14,19 +14,21 @@ type
   CorsConfig* = object
     ## `allowOrigins` is the only required field. CORS stays off until you list
     ## an origin. `"*"` sends `"*"` unless `allowCredentials` is true.
-    allowOrigins*: seq[string]
-    allowMethods*: seq[string]
-    allowHeaders*: seq[string]
-    exposeHeaders*: seq[string]
-    allowCredentials*: bool
-    maxAge*: int
+    ## `CorsConfig()` equals `defaultCorsConfig()`.
+    allowOrigins*: seq[string] = @[]
+    allowMethods*: seq[string] = @["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+    allowHeaders*: seq[string] = @["Content-Type", "Authorization"]
+    exposeHeaders*: seq[string] = @[]
+    allowCredentials*: bool = false
+    maxAge*: int = 600
 
   SecurityHeadersConfig* = object
-    xContentTypeOptions*: string
-    xFrameOptions*: string
-    referrerPolicy*: string
-    contentSecurityPolicy*: string
-    strictTransportSecurity*: string
+    ## `SecurityHeadersConfig()` equals `defaultSecurityHeadersConfig()`.
+    xContentTypeOptions*: string = "nosniff"
+    xFrameOptions*: string = "DENY"
+    referrerPolicy*: string = "strict-origin-when-cross-origin"
+    contentSecurityPolicy*: string = ""
+    strictTransportSecurity*: string = ""
 
   RequestIdConfig* = object
     ## Options for `requestIdMiddleware`; the defaults match its parameters.
@@ -55,25 +57,12 @@ proc defaultAccessLogConfig*(): AccessLogConfig {.raises: [], gcsafe.} =
 proc defaultCorsConfig*(): CorsConfig {.raises: [], gcsafe.} =
   ## Returns a CORS config with no allowed origin, so nothing is sent until a
   ## caller names the origins it serves.
-  CorsConfig(
-    allowOrigins: @[],
-    allowMethods: @["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: @["Content-Type", "Authorization"],
-    exposeHeaders: @[],
-    allowCredentials: false,
-    maxAge: 600
-  )
+  CorsConfig()
 
 proc defaultSecurityHeadersConfig*(): SecurityHeadersConfig {.raises: [], gcsafe.} =
   ## Returns the three headers that are safe for any site. CSP and HSTS stay
   ## empty: both depend on a deployment's own policy and TLS termination.
-  SecurityHeadersConfig(
-    xContentTypeOptions: "nosniff",
-    xFrameOptions: "DENY",
-    referrerPolicy: "strict-origin-when-cross-origin",
-    contentSecurityPolicy: "",
-    strictTransportSecurity: ""
-  )
+  SecurityHeadersConfig()
 
 proc addVaryOrigin(request: Request) {.raises: [], gcsafe.} =
   ## RFC 9110 12.5.5: the response differs per `Origin`, cached or not, so
