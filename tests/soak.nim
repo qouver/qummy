@@ -590,8 +590,10 @@ proc acceptCapFdExhaustion(binary, workdir: string): (int, bool) =
       # Require both "accept" and a failure keyword so normal request log
       # lines ("GET /fast") never match.
       for line in log.splitLines:
-        if "accept" in line and ("fail" in line or "error" in line or
-            "exhaust" in line):
+        # Only the accept() failure line counts. "Error registering accepted
+        # client socket" also matches "accept" and "error", and counting it
+        # passed the probe while every accepted socket was being dropped.
+        if "error accepting client connection" in line:
           inc acceptLines
     finally:
       for s in socks: s.close()

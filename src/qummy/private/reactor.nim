@@ -555,9 +555,9 @@ proc tryRegisterAccepted(
     reactor.registerAcceptedClient(
       clientSocket, move remoteAddress, countedInActive, countedInPeerTable
     )
-  except IOSelectorsException:
+  except IOSelectorsException as e:
     inc reactor.closeReasons[crSelectorError]
-    reactor.server.log(DebugLevel, "Error registering accepted client socket")
+    reactor.server.log(DebugLevel, "Error registering accepted client socket: " & e.msg)
     nil
 
 proc deferAccept(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
