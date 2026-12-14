@@ -67,8 +67,8 @@ must configure for:
   value. Nothing else is honored: the RFC 7239 `Forwarded` header and the
   PROXY protocol are not implemented. If `trustedProxies` is not set,
   every client collapses into the proxy's single address, and the default
-  rate-limit key (`normalizePeerKey(clientIp())`) and
-  `maxConnectionsPerPeer` become one global bucket, a self-DoS under any
+  rate-limit key (`normalizePeerKey(clientIp())`) and, if you set it,
+  `maxConnectionsPerPeer` (off by default) become one global bucket, a self-DoS under any
   real load, visible only as rising
   `qummy_per_peer_connections_rejected_total`. Set the proxy's CIDRs:
 
