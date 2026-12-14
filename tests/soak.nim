@@ -563,8 +563,7 @@ proc acceptCapFdExhaustion(binary, workdir: string): (int, bool) =
   ## must record a rate-limited log line and recover once clients close.
   var acceptLines = 0
   var recovered = false
-  withProbe(probe, newProbe(binary, workdir, env = {"QSOAK_DEBUG_LOG": "1"},
-      fdLimit = acceptFdLimit, workers = 4)):
+  withProbe(probe, newProbe(binary, workdir, fdLimit = acceptFdLimit, workers = 4)):
     var socks: seq[Sock]
     try:
       for _ in 0 ..< AcceptClients:
@@ -597,23 +596,11 @@ proc acceptCapFdExhaustion(binary, workdir: string): (int, bool) =
           inc acceptLines
     finally:
       for s in socks: s.close()
-      block traceDiagnostic:
-        # Diagnostic only: print the full probe log (all levels) on every run.
-        echo "accept-cap trace: probe log was: " & repr(probe.logText)
-        # Check that the fd limit reached the server: a server that never hit
-        # EMFILE logs no accept failure, whatever the driver does.
-        when defined(linux):
-          let limitsPath = "/proc/" & $probe.pid & "/limits"
-          try:
-            for line in readFile(limitsPath).splitLines:
-              if "open files" in line:
-                echo "accept-cap diagnostic: " & line
-            var fds = 0
-            for _ in walkDir("/proc/" & $probe.pid & "/fd"):
-              inc fds
-            echo "accept-cap diagnostic: server holds " & $fds & " open descriptors"
-          except OSError as e:
-            echo "accept-cap diagnostic: /proc unreadable: " & e.msg
+      if acceptLines == 0:
+        # Without the probe's log, a zero count cannot be told apart from a
+        # server that never reached the descriptor limit.
+        echo "accept-cap: no accept failure logged; probe log was: " &
+          repr(probe.logText)
 
     sleep(1000)
     try:
