@@ -67,6 +67,7 @@ proc isStreamRegistered*(
       (stream.impl.clientSocket, stream.impl.clientId), 0) == stream.impl.serial
 
 proc isStreamOpen*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
+  ## Internal: true while the stream can send (open, not HEAD, registered).
   not (stream.impl.closed or stream.impl.isHead or stream.impl.server == nil) and
     isStreamRegistered(stream)
 

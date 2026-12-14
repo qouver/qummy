@@ -119,6 +119,7 @@ proc unquoteEtag(value: string): string {.raises: [], gcsafe.} =
     value
 
 proc matchesIfNoneMatch*(headerValue, etag: string): bool {.raises: [], gcsafe.} =
+  ## Internal: true when an `If-None-Match` value matches `etag` or is `*`.
   let target = unquoteEtag(etag)
   for part in headerValue.split(','):
     let candidate = part.strip()

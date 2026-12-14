@@ -205,12 +205,16 @@ proc take*(
   key: string,
   now: int64
 ): tuple[allowed: bool, remaining: int, retryAfterMs: int] {.raises: [], gcsafe.} =
+  ## Takes one token from `key`'s bucket at monotonic time `now` (ns); when
+  ## the bucket is empty, `allowed` is false and `retryAfterMs` says how long to wait.
   takeImpl(limiter, key, useMonoClock = false, explicitNow = now)
 
 proc take*(
   limiter: RateLimiter,
   key: string
 ): tuple[allowed: bool, remaining: int, retryAfterMs: int] {.raises: [], gcsafe.} =
+  ## Takes one token from `key`'s bucket now, using `config.clock` when set
+  ## and `getMonoTime()` otherwise.
   if limiter.config.clock != nil:
     takeImpl(limiter, key, useMonoClock = false, explicitNow = limiter.config.clock())
   else:

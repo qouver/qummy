@@ -571,10 +571,11 @@ proc finish*(parser: var MultipartStreamParser) {.raises: [QummyError].} =
     raiseInvalidBody("entry missing next boundary")
 
 proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyError].} =
+  ## Parses a buffered `multipart/form-data` body into entries whose `data`
+  ## indexes `request.body`; raises QummyError on a malformed body. For large
+  ## uploads use `decodeMultipartToDir`, which streams and spills to disk.
   let contentType = normalizeContentType(
-    request.headers["Content-Type"],
-    request.headers["User-Agent"]
-  )
+    request.headers["Content-Type"], request.headers["User-Agent"])
   var
     parser = initMultipartParser(contentType)
     entries: seq[MultipartEntry]
@@ -599,12 +600,7 @@ proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyErr
     entries.add(move cur)
 
   if request.body.len > 0:
-    parser.feed(
-      request.body.toOpenArray(0, request.body.len - 1),
-      onStart,
-      onData,
-      onEnd
-    )
+    parser.feed(request.body.toOpenArray(0, request.body.len - 1), onStart, onData, onEnd)
   parser.finish()
   result = move entries
 
