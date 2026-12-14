@@ -6,7 +6,8 @@
 #   ./bench/run_linux_container.sh
 #   BENCH_SUITE=api ./bench/run_linux_container.sh
 #
-# Requires docker. The checkout is mounted read-only and copied into the
+# Requires docker, or a docker-compatible CLI named by CONTAINER_CLI (e.g.
+# CONTAINER_CLI=kiri). The checkout is mounted read-only and copied into the
 # container, so npm and cargo artifacts never land in the working tree; only
 # the result file comes back, into bench/results/ as usual. The container
 # installs the pinned Nim dependencies plus go, node with fastify, and a
@@ -24,11 +25,12 @@ set -eu
 # exact compiler version lands in the result file header.
 IMAGE=${BENCH_IMAGE:-nimlang/nim:2.2.14}
 SUITE=${BENCH_SUITE:-hello}
+CLI=${CONTAINER_CLI:-docker}
 # shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-command -v docker >/dev/null 2>&1 || {
-  echo "bench: docker not found; install Docker or run ./bench/run.sh directly" >&2
+command -v "$CLI" >/dev/null 2>&1 || {
+  echo "bench: $CLI not found; install Docker, set CONTAINER_CLI, or run ./bench/run.sh directly" >&2
   exit 1
 }
 
@@ -41,11 +43,11 @@ esac
 # numbers cannot be mistaken for bare-metal Linux. Overridable for other
 # setups; empty on non-Darwin hosts unless provided.
 if [ -z "${BENCH_VIRT_NOTE:-}" ] && [ "$(uname -s)" = Darwin ]; then
-  vcpus=$(docker info --format '{{.NCPU}}' 2>/dev/null || echo '?')
-  mem_gb=$(docker info --format '{{.MemTotal}}' 2>/dev/null |
+  vcpus=$("$CLI" info --format '{{.NCPU}}' 2>/dev/null || echo '?')
+  mem_gb=$("$CLI" info --format '{{.MemTotal}}' 2>/dev/null |
     awk '{ printf "%.0f", $1 / 1073741824 }')
   host_cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo 'unknown host')
-  BENCH_VIRT_NOTE="docker VM (linux/$(docker info --format '{{.Architecture}}' 2>/dev/null || echo '?'), ${vcpus} vCPU / ${mem_gb} GB) on $host_cpu"
+  BENCH_VIRT_NOTE="$CLI VM (linux/$("$CLI" info --format '{{.Architecture}}' 2>/dev/null || echo '?'), ${vcpus} vCPU / ${mem_gb} GB) on $host_cpu"
 fi
 export BENCH_VIRT_NOTE
 
@@ -60,7 +62,7 @@ GIT_COMMON=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)
 # A named volume keeps /root/.nimble between runs so the pinned packages
 # compile once. WRK_ARGS/PORT empty means the suite applies its own defaults;
 # srv_qummy treats an empty QUMMY_WORKERS the same way.
-docker run --rm \
+"$CLI" run --rm \
   -v "$ROOT:/src:ro" -v "$ROOT/bench/results:/results" \
   -v "$GIT_COMMON:$GIT_COMMON:ro" \
   -v qummy-bench-nimble:/root/.nimble \
