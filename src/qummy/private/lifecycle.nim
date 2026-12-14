@@ -66,7 +66,8 @@ proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
 
 proc waitCloseSignaling(server: Server) {.raises: [].} =
   ## Waits for a concurrent `close()` that won `ssServing -> ssClosing` to
-  ## finish iterating `server.impl.reactors` before `destroy()` frees them.
+  ## finish iterating `server.impl.reactors` before `destroy()` frees them,
+  ## then for every `close()` caller still inside `close()` to leave it.
   var expected = ssServing.uint8
   if not server.impl.lifecycleState.compareExchange(
     expected, ssClosed.uint8, moAcquireRelease, moAcquire
@@ -74,6 +75,10 @@ proc waitCloseSignaling(server: Server) {.raises: [].} =
     if expected == ssClosing.uint8:
       while not server.impl.closeSignalingDone.load(moAcquire):
         sleep(1)
+  # Residual window: a close() that begins after this sees 0 is the documented
+  # invalid use (the handle is invalid once serve returns).
+  while server.impl.closesInFlight.load() != 0:
+    sleep(1)
 
 proc beginServing*(server: Server) {.raises: [QummyError].} =
   ## Atomically claims `ssInit -> ssServing` before binding a listener.

@@ -14,6 +14,7 @@ var
   inStuckHandler: Atomic[bool]
   releaseStuck: Atomic[bool]
   loggedStuck: Atomic[bool]
+  startClosers: Atomic[bool]
   serveThread: Thread[void]
   closeThreads: array[4, Thread[void]]
 
@@ -41,6 +42,12 @@ proc serveProc() {.thread.} =
 
 proc closerProc() {.thread.} =
   activeServer.close()
+
+proc gatedCloserProc() {.thread.} =
+  let server = activeServer
+  while not startClosers.load(moAcquire):
+    cpuRelax()
+  server.close()
 
 proc waitFlag(flag: var Atomic[bool], ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
@@ -124,5 +131,28 @@ block:
   joinThread(activeServer.impl.workerThreads[0])
   echo "  stuck worker: serve returned in ", formatFloat(elapsed, ffDecimal, 2),
     "s with ErrorLevel warning"
+
+# 4. Stress: serve must not free the server while a losing close() caller is
+# still inside close(). Each round releases four closers at once; under TSan a
+# loser touching freed memory reports a race against destroy's dealloc.
+block:
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 1
+  cfg.shutdownDrainTimeout = 0.0
+  for round in 0 ..< 40:
+    serveFinished.store(false, moRelease)
+    serveFailed.store(false, moRelease)
+    startClosers.store(false, moRelease)
+    activeServer = newServer(handler, config = cfg)
+    createThread(serveThread, serveProc)
+    activeServer.waitUntilReady()
+    for i in 0 ..< closeThreads.len:
+      createThread(closeThreads[i], gatedCloserProc)
+    startClosers.store(true, moRelease)
+    joinThreads(closeThreads)
+    doAssert waitFlag(serveFinished, 3000), "serve hung in round " & $round
+    joinThread(serveThread)
+    doAssert not serveFailed.load(moAcquire), "serve raised in round " & $round
+  echo "  40 rounds of 4 concurrent close() callers: serve returned cleanly"
 
 echo "Done"

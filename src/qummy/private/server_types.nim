@@ -444,6 +444,7 @@ type
     locksInitialized*: bool
     lifecycleState*: Atomic[uint8]
     closeSignalingDone*: Atomic[bool]
+    closesInFlight*: Atomic[int] # close() callers serve must outwait
     serving*: Atomic[bool]
     drainingFlag*: Atomic[bool]
       ## Set by `close()` before the drain wait begins; read lock-free by

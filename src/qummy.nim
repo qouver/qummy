@@ -68,6 +68,8 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
   ## Safe to call concurrently from multiple threads while the server is
   ## running. After `close` or `serve` returns, the handle is invalid; do not
   ## call `close` on it again.
+  # serve() does not free the server while this count is nonzero.
+  server.impl.closesInFlight.atomicInc()
   # Before any state transition: a readiness probe must see the drain the
   # moment shutdown begins, not after the reactors wind down.
   server.impl.drainingFlag.store(true, moRelease)
@@ -77,6 +79,7 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
       if server.impl.lifecycleState.compareExchange(
         state, ssClosing.uint8, moAcquireRelease, moAcquire
       ):
+        server.impl.closesInFlight.atomicDec()
         server.destroy(true)
         return
     elif state == ssServing.uint8:
@@ -87,9 +90,11 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
           if r != nil and hasSelectEvent(r.shutdown):
             server.trigger(r.shutdown)
         server.impl.closeSignalingDone.store(true, moRelease)
-        return
+        break
     else:
-      return
+      break
+  # Last touch of server memory: once the count is 0, serve() may free it.
+  server.impl.closesInFlight.atomicDec()
 
 proc serve*(
   server: Server,
