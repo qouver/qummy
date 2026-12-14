@@ -868,8 +868,8 @@ proc addSlot(m: var ServerMetrics, c: var HotCountersObj) {.inline, raises: [], 
   m.responses5xxTotal += c.responses[5].load(moRelaxed)
 
 proc metrics*(server: Server): ServerMetrics {.raises: [], gcsafe.} =
-  ## A weakly consistent snapshot of every counter: relaxed loads, summed
-  ## over the per-thread slots, so two fields can disagree by one event.
+  ## Weakly consistent snapshot (relaxed loads over per-thread slots; fields
+  ## can disagree by one event). Do not call during server close or destroy.
   result = ServerMetrics(
     activeConnections: server.priv.activeConnections.load(moRelaxed),
     activeWebSockets: server.activeWebSocketsTotal(),
