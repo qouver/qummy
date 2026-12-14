@@ -74,7 +74,7 @@
   domain*: string
   maxAge*: int = -1
   httpOnly*: bool
-  secure*: bool
+  secure*: bool = true       ## Defaults to true since 0.14.0; set false only for plain-HTTP use.
   sameSite*: SameSite">Cookie</a></li>
 <li><a class="reference" href="#SameSite" title="SameSite = enum
   ssLax, ssStrict, ssNone, ssOmit">SameSite</a></li>
@@ -92,8 +92,8 @@
 </ul>
 <ul class="simple nested-toc-section">deleteCookie
   <li><a class="reference" href="#deleteCookie%2CHttpHeaders%2Cstring%2Cstring%2Cstring" title="deleteCookie(headers: var HttpHeaders; name: string; path = &quot;/&quot;; domain = &quot;&quot;;
-             secure = false)">deleteCookie(headers: var HttpHeaders; name: string; path = &quot;/&quot;; domain = &quot;&quot;;
-             secure = false)</a></li>
+             secure = true)">deleteCookie(headers: var HttpHeaders; name: string; path = &quot;/&quot;; domain = &quot;&quot;;
+             secure = true)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">formatSetCookie
@@ -106,8 +106,8 @@
 </ul>
 <ul class="simple nested-toc-section">newCookie
   <li><a class="reference" href="#newCookie%2Cstring%2Cstring%2Cstring%2Cint%2Cstring" title="newCookie(name: string; value: string; path = &quot;/&quot;; httpOnly = true;
-          secure = false; sameSite = ssLax; maxAge = -1; domain = &quot;&quot;): Cookie">newCookie(name: string; value: string; path = &quot;/&quot;; httpOnly = true;
-          secure = false; sameSite = ssLax; maxAge = -1; domain = &quot;&quot;): Cookie</a></li>
+          secure = true; sameSite = ssLax; maxAge = -1; domain = &quot;&quot;): Cookie">newCookie(name: string; value: string; path = &quot;/&quot;; httpOnly = true;
+          secure = true; sameSite = ssLax; maxAge = -1; domain = &quot;&quot;): Cookie</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">parseCookies
@@ -131,11 +131,11 @@
     
     <div id="tocRoot"></div>
     
-    <p class="module-desc">RFC 6265 cookies: parsing the <tt class="docutils literal"><span class="pre"><span class="Identifier">Cookie</span></span></tt> request header and formatting <tt class="docutils literal"><span class="pre"><span class="Identifier">Set</span><span class="Operator">-</span><span class="Identifier">Cookie</span></span></tt> response values. The validation is the point: a cookie value is attacker-controlled text that ends up in a response header, so anything that could break the header out of its line is rejected with <tt class="docutils literal"><span class="pre"><span class="Identifier">ValueError</span></span></tt>.</p>
+    <p class="module-desc">RFC 6265 and RFC 6265bis cookie parsing and <tt class="docutils literal"><span class="pre"><span class="Identifier">Set</span><span class="Operator">-</span><span class="Identifier">Cookie</span></span></tt> formatting. <tt class="docutils literal"><span class="pre"><span class="Identifier">formatSetCookie</span></span></tt> validates names, values, attributes, and prefix rules, raising <tt class="docutils literal"><span class="pre"><span class="Identifier">ValueError</span></span></tt> on any input that would break or inject header lines.</p>
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="response_io.html">response_io</a>
+    <a class="reference external" href="http_parse.html">http_parse</a>, <a class="reference external" href="server_types.html">server_types</a>
   </dl>
 </div>
 <div class="section" id="7">
@@ -149,7 +149,7 @@
   <span class="Identifier">domain</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
   <span class="Identifier">maxAge</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">-1</span>
   <span class="Identifier">httpOnly</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">secure</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
+  <span class="Identifier">secure</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Other">=</span> <span class="DecNumber">true</span>       <span class="Comment">## Defaults to true since 0.14.0; set false only for plain-HTTP use.</span>
   <span class="Identifier">sameSite</span><span class="Operator">*</span><span class="Other">:</span> <a href="#SameSite"><span class="Identifier">SameSite</span></a></pre></dt>
   <dd>
     
@@ -187,11 +187,11 @@
 <div id="deleteCookie-procs-all">
   <div id="deleteCookie,HttpHeaders,string,string,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#deleteCookie%2CHttpHeaders%2Cstring%2Cstring%2Cstring"><span class="Identifier">deleteCookie</span></a><span class="Other">(</span><span class="Identifier">headers</span><span class="Other">:</span> <span class="Keyword">var</span> <span class="Identifier">HttpHeaders</span><span class="Other">;</span> <span class="Identifier">name</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">path</span> <span class="Other">=</span> <span class="StringLit">&quot;/&quot;</span><span class="Other">;</span>
-                  <span class="Identifier">domain</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">secure</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+                  <span class="Identifier">domain</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">;</span> <span class="Identifier">secure</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">ValueError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Expires a cookie immediately: <tt class="docutils literal"><span class="pre"><span class="Identifier">Max</span><span class="Operator">-</span><span class="Identifier">Age</span><span class="Operator">=</span><span class="DecNumber">0</span></span></tt> plus the epoch <tt class="docutils literal"><span class="pre"><span class="Identifier">Expires</span></span></tt> from RFC 6265 5.3. Automatically enables <tt class="docutils literal"><span class="pre"><span class="Identifier">Secure</span></span></tt> for <tt class="docutils literal"><span class="pre"><span class="Identifier">__Host</span><span class="Operator">-</span></span></tt> and <tt class="docutils literal"><span class="pre"><span class="Identifier">__Secure</span><span class="Operator">-</span></span></tt> cookie prefixes so deleting them satisfies RFC 6265bis.
+    Expires a cookie immediately: <tt class="docutils literal"><span class="pre"><span class="Identifier">Max</span><span class="Operator">-</span><span class="Identifier">Age</span><span class="Operator">=</span><span class="DecNumber">0</span></span></tt> plus the epoch <tt class="docutils literal"><span class="pre"><span class="Identifier">Expires</span></span></tt> from RFC 6265 5.3. <tt class="docutils literal"><span class="pre"><span class="Identifier">secure</span></span></tt> defaults to true since 0.14.0; <tt class="docutils literal"><span class="pre"><span class="Identifier">__Host</span><span class="Operator">-</span></span></tt> and <tt class="docutils literal"><span class="pre"><span class="Identifier">__Secure</span><span class="Operator">-</span></span></tt> cookies get <tt class="docutils literal"><span class="pre"><span class="Identifier">Secure</span></span></tt> even when it is false (RFC 6265bis).
     
   </dd>
 </div>
@@ -224,11 +224,11 @@
 <div id="newCookie-procs-all">
   <div id="newCookie,string,string,string,int,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#newCookie%2Cstring%2Cstring%2Cstring%2Cint%2Cstring"><span class="Identifier">newCookie</span></a><span class="Other">(</span><span class="Identifier">name</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">value</span><span class="Other">:</span> <span class="Identifier">string</span><span class="Other">;</span> <span class="Identifier">path</span> <span class="Other">=</span> <span class="StringLit">&quot;/&quot;</span><span class="Other">;</span> <span class="Identifier">httpOnly</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">;</span>
-               <span class="Identifier">secure</span> <span class="Other">=</span> <span class="Identifier">false</span><span class="Other">;</span> <span class="Identifier">sameSite</span> <span class="Other">=</span> <span class="Identifier">ssLax</span><span class="Other">;</span> <span class="Identifier">maxAge</span> <span class="Other">=</span> <span class="DecNumber">-1</span><span class="Other">;</span> <span class="Identifier">domain</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">)</span><span class="Other">:</span> <a href="#Cookie"><span class="Identifier">Cookie</span></a> {.
+               <span class="Identifier">secure</span> <span class="Other">=</span> <span class="Identifier">true</span><span class="Other">;</span> <span class="Identifier">sameSite</span> <span class="Other">=</span> <span class="Identifier">ssLax</span><span class="Other">;</span> <span class="Identifier">maxAge</span> <span class="Other">=</span> <span class="DecNumber">-1</span><span class="Other">;</span> <span class="Identifier">domain</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span><span class="Other">)</span><span class="Other">:</span> <a href="#Cookie"><span class="Identifier">Cookie</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Convenience constructor: <tt class="docutils literal"><span class="pre"><span class="Identifier">formatSetCookie</span></span></tt> rejects an invalid combination at the point the header is written, not here.
+    Convenience constructor; <tt class="docutils literal"><span class="pre"><span class="Identifier">secure</span></span></tt> defaults to true since 0.14.0. <tt class="docutils literal"><span class="pre"><span class="Identifier">formatSetCookie</span></span></tt> rejects an invalid combination at the point the header is written, not here.
     
   </dd>
 </div>
@@ -240,7 +240,7 @@
     <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    Parses a <tt class="docutils literal"><span class="pre"><span class="Identifier">Cookie</span></span></tt> header into name-value pairs. RFC 6265 5.2 is written to find the cookies a user agent should send, not to judge the sender, so a pair with no <tt class="docutils literal"><span class="pre"><span class="Operator">=</span></span></tt>, an empty name, or a bad octet is skipped rather than failing the whole header. The first occurrence of a name wins, as the RFC prescribes.
+    Parses an RFC 6265 4.2 <tt class="docutils literal"><span class="pre"><span class="Identifier">Cookie</span></span></tt> request header into name-value pairs. Skips pairs with no <tt class="docutils literal"><span class="pre"><span class="Operator">=</span></span></tt>, an invalid name, or a byte outside <tt class="docutils literal"><span class="pre"><span class="Identifier">cookie</span><span class="Operator">-</span><span class="Identifier">octet</span></span></tt>. Keeps the first occurrence of each cookie name.
     
   </dd>
 </div>
@@ -277,7 +277,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-06 09:29:14 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-14 15:19:44 UTC</small>
       </div>
     </div>
   </div>

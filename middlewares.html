@@ -76,18 +76,22 @@
 <li><a class="reference" href="#AccessLogFormat" title="AccessLogFormat = enum
   alfText, alfJson">AccessLogFormat</a></li>
 <li><a class="reference" href="#CorsConfig" title="CorsConfig = object
-  allowOrigins*: seq[string]
-  allowMethods*: seq[string]
-  allowHeaders*: seq[string]
-  exposeHeaders*: seq[string]
-  allowCredentials*: bool
-  maxAge*: int">CorsConfig</a></li>
+  allowOrigins*: seq[string] = []
+  allowMethods*: seq[string] = [&quot;GET&quot;, &quot;POST&quot;, &quot;PUT&quot;, &quot;PATCH&quot;, &quot;DELETE&quot;,
+                                &quot;OPTIONS&quot;]
+  allowHeaders*: seq[string] = [&quot;Content-Type&quot;, &quot;Authorization&quot;]
+  exposeHeaders*: seq[string] = []
+  allowCredentials*: bool = false
+  maxAge*: int = 600">CorsConfig</a></li>
+<li><a class="reference" href="#RequestIdConfig" title="RequestIdConfig = object
+  headerName*: string = &quot;X-Request-Id&quot;
+  localKey*: string = &quot;requestId&quot;">RequestIdConfig</a></li>
 <li><a class="reference" href="#SecurityHeadersConfig" title="SecurityHeadersConfig = object
-  xContentTypeOptions*: string
-  xFrameOptions*: string
-  referrerPolicy*: string
-  contentSecurityPolicy*: string
-  strictTransportSecurity*: string">SecurityHeadersConfig</a></li>
+  xContentTypeOptions*: string = &quot;nosniff&quot;
+  xFrameOptions*: string = &quot;DENY&quot;
+  referrerPolicy*: string = &quot;strict-origin-when-cross-origin&quot;
+  contentSecurityPolicy*: string = &quot;&quot;
+  strictTransportSecurity*: string = &quot;&quot;">SecurityHeadersConfig</a></li>
 
     </ul>
   </details>
@@ -125,7 +129,8 @@
 
 </ul>
 <ul class="simple nested-toc-section">requestIdMiddleware
-  <li><a class="reference" href="#requestIdMiddleware%2Cstring%2Cstring" title="requestIdMiddleware(headerName = &quot;X-Request-Id&quot;; localKey = &quot;requestId&quot;): Middleware">requestIdMiddleware(headerName = &quot;X-Request-Id&quot;; localKey = &quot;requestId&quot;): Middleware</a></li>
+  <li><a class="reference" href="#requestIdMiddleware%2CRequestIdConfig" title="requestIdMiddleware(config: RequestIdConfig): Middleware">requestIdMiddleware(config: RequestIdConfig): Middleware</a></li>
+<li><a class="reference" href="#requestIdMiddleware%2Cstring%2Cstring" title="requestIdMiddleware(headerName = &quot;X-Request-Id&quot;; localKey = &quot;requestId&quot;): Middleware">requestIdMiddleware(headerName = &quot;X-Request-Id&quot;; localKey = &quot;requestId&quot;): Middleware</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">securityHeadersMiddleware
@@ -151,7 +156,7 @@
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
   <dl class="item">
-    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="response_io.html">response_io</a>, <a class="reference external" href="ratelimit.html">ratelimit</a>, <a class="reference external" href="trusted_proxy.html">trusted_proxy</a>, <a class="reference external" href="log_escape.html">log_escape</a>
+    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="response_io.html">response_io</a>, <a class="reference external" href="log_escape.html">log_escape</a>, <a class="reference external" href="ratelimit.html">ratelimit</a>, <a class="reference external" href="trusted_proxy.html">trusted_proxy</a>
   </dl>
 </div>
 <div class="section" id="7">
@@ -181,28 +186,39 @@
 </div>
 <div id="CorsConfig">
   <dt><pre><a href="#CorsConfig"><span class="Identifier">CorsConfig</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
-  <span class="Identifier">allowOrigins</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span>
-  <span class="Identifier">allowMethods</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span>
-  <span class="Identifier">allowHeaders</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span>
-  <span class="Identifier">exposeHeaders</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span>
-  <span class="Identifier">allowCredentials</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span>
-  <span class="Identifier">maxAge</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span></pre></dt>
+  <span class="Identifier">allowOrigins</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> <span class="Other">=</span> <span class="Other">[</span><span class="Other">]</span>
+  <span class="Identifier">allowMethods</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> <span class="Other">=</span> <span class="Other">[</span><span class="StringLit">&quot;GET&quot;</span><span class="Other">,</span> <span class="StringLit">&quot;POST&quot;</span><span class="Other">,</span> <span class="StringLit">&quot;PUT&quot;</span><span class="Other">,</span> <span class="StringLit">&quot;PATCH&quot;</span><span class="Other">,</span> <span class="StringLit">&quot;DELETE&quot;</span><span class="Other">,</span>
+                                <span class="StringLit">&quot;OPTIONS&quot;</span><span class="Other">]</span>
+  <span class="Identifier">allowHeaders</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> <span class="Other">=</span> <span class="Other">[</span><span class="StringLit">&quot;Content-Type&quot;</span><span class="Other">,</span> <span class="StringLit">&quot;Authorization&quot;</span><span class="Other">]</span>
+  <span class="Identifier">exposeHeaders</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">seq</span><span class="Other">[</span><span class="Identifier">string</span><span class="Other">]</span> <span class="Other">=</span> <span class="Other">[</span><span class="Other">]</span>
+  <span class="Identifier">allowCredentials</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">bool</span> <span class="Other">=</span> <span class="DecNumber">false</span>
+  <span class="Identifier">maxAge</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">600</span></pre></dt>
   <dd>
     
-    <tt class="docutils literal"><span class="pre"><span class="Identifier">allowOrigins</span></span></tt> is the only required field: CORS is off until an origin is listed, and <tt class="docutils literal"><span class="pre"><span class="StringLit">&quot;*&quot;</span></span></tt> echoes any origin unless credentials are allowed.
+    <tt class="docutils literal"><span class="pre"><span class="Identifier">allowOrigins</span></span></tt> is the only required field. CORS stays off until you list an origin. <tt class="docutils literal"><span class="pre"><span class="StringLit">&quot;*&quot;</span></span></tt> sends <tt class="docutils literal"><span class="pre"><span class="StringLit">&quot;*&quot;</span></span></tt> unless <tt class="docutils literal"><span class="pre"><span class="Identifier">allowCredentials</span></span></tt> is true. <tt class="docutils literal"><span class="pre"><span class="Identifier">CorsConfig</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> equals <tt class="docutils literal"><span class="pre"><span class="Identifier">defaultCorsConfig</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt>.
+    
+  </dd>
+</div>
+<div id="RequestIdConfig">
+  <dt><pre><a href="#RequestIdConfig"><span class="Identifier">RequestIdConfig</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
+  <span class="Identifier">headerName</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;X-Request-Id&quot;</span>
+  <span class="Identifier">localKey</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;requestId&quot;</span></pre></dt>
+  <dd>
+    
+    Options for <tt class="docutils literal"><span class="pre"><span class="Identifier">requestIdMiddleware</span></span></tt>; the defaults match its parameters.
     
   </dd>
 </div>
 <div id="SecurityHeadersConfig">
   <dt><pre><a href="#SecurityHeadersConfig"><span class="Identifier">SecurityHeadersConfig</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
-  <span class="Identifier">xContentTypeOptions</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
-  <span class="Identifier">xFrameOptions</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
-  <span class="Identifier">referrerPolicy</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
-  <span class="Identifier">contentSecurityPolicy</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span>
-  <span class="Identifier">strictTransportSecurity</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span></pre></dt>
+  <span class="Identifier">xContentTypeOptions</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;nosniff&quot;</span>
+  <span class="Identifier">xFrameOptions</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;DENY&quot;</span>
+  <span class="Identifier">referrerPolicy</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;strict-origin-when-cross-origin&quot;</span>
+  <span class="Identifier">contentSecurityPolicy</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span>
+  <span class="Identifier">strictTransportSecurity</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">string</span> <span class="Other">=</span> <span class="StringLit">&quot;&quot;</span></pre></dt>
   <dd>
     
-    
+    <tt class="docutils literal"><span class="pre"><span class="Identifier">SecurityHeadersConfig</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> equals <tt class="docutils literal"><span class="pre"><span class="Identifier">defaultSecurityHeadersConfig</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt>.
     
   </dd>
 </div>
@@ -296,7 +312,16 @@
 
 </div>
 <div id="requestIdMiddleware-procs-all">
-  <div id="requestIdMiddleware,string,string">
+  <div id="requestIdMiddleware,RequestIdConfig">
+  <dt><pre><span class="Keyword">proc</span> <a href="#requestIdMiddleware%2CRequestIdConfig"><span class="Identifier">requestIdMiddleware</span></a><span class="Other">(</span><span class="Identifier">config</span><span class="Other">:</span> <a href="#RequestIdConfig"><span class="Identifier">RequestIdConfig</span></a><span class="Other">)</span><span class="Other">:</span> <a href="server_types.html#Middleware"><span class="Identifier">Middleware</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span>
+    <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    <tt class="docutils literal"><span class="pre"><span class="Identifier">requestIdMiddleware</span></span></tt> with its options taken from <tt class="docutils literal"><span class="pre"><span class="Identifier">config</span></span></tt>.
+    
+  </dd>
+</div>
+<div id="requestIdMiddleware,string,string">
   <dt><pre><span class="Keyword">proc</span> <a href="#requestIdMiddleware%2Cstring%2Cstring"><span class="Identifier">requestIdMiddleware</span></a><span class="Other">(</span><span class="Identifier">headerName</span> <span class="Other">=</span> <span class="StringLit">&quot;X-Request-Id&quot;</span><span class="Other">;</span> <span class="Identifier">localKey</span> <span class="Other">=</span> <span class="StringLit">&quot;requestId&quot;</span><span class="Other">)</span><span class="Other">:</span> <a href="server_types.html#Middleware"><span class="Identifier">Middleware</span></a> {.
     <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
@@ -325,7 +350,7 @@
 <div class="section" id="19">
   <h1><a class="toc-backref" href="#19">Exports</a></h1>
   <dl class="item">
-    <a href="ratelimit.html#ClockProc"><span class="Identifier">ClockProc</span></a>, <a href="ratelimit.html#RateLimitConfig"><span class="Identifier">RateLimitConfig</span></a>, <a href="ratelimit.html#RateLimiter"><span class="Identifier">RateLimiter</span></a>, <a href="ratelimit.html#RateLimitKeyExtractor"><span class="Identifier">RateLimitKeyExtractor</span></a>, <a href="ratelimit.html#close,RateLimiter"><span class="Identifier">close</span></a>, <a href="ratelimit.html#defaultRateLimitConfig"><span class="Identifier">defaultRateLimitConfig</span></a>, <a href="ratelimit.html#destroy,RateLimiter"><span class="Identifier">destroy</span></a>, <a href="ratelimit.html#middleware,RateLimiter"><span class="Identifier">middleware</span></a>, <a href="ratelimit.html#newRateLimiter,RateLimitConfig"><span class="Identifier">newRateLimiter</span></a>, <a href="ratelimit.html#take,RateLimiter,string,int64"><span class="Identifier">take</span></a>, <a href="ratelimit.html#take,RateLimiter,string"><span class="Identifier">take</span></a>
+    <a href="ratelimit.html#ClockProc"><span class="Identifier">ClockProc</span></a>, <a href="ratelimit.html#RateLimitConfig"><span class="Identifier">RateLimitConfig</span></a>, <a href="ratelimit.html#RateLimiter"><span class="Identifier">RateLimiter</span></a>, <a href="ratelimit.html#RateLimitKeyExtractor"><span class="Identifier">RateLimitKeyExtractor</span></a>, <a href="ratelimit.html#close,RateLimiter"><span class="Identifier">close</span></a>, <a href="ratelimit.html#defaultRateLimitConfig"><span class="Identifier">defaultRateLimitConfig</span></a>, <a href="ratelimit.html#middleware,RateLimiter"><span class="Identifier">middleware</span></a>, <a href="ratelimit.html#newRateLimiter,RateLimitConfig"><span class="Identifier">newRateLimiter</span></a>, <a href="ratelimit.html#take,RateLimiter,string,int64"><span class="Identifier">take</span></a>, <a href="ratelimit.html#take,RateLimiter,string"><span class="Identifier">take</span></a>
   </dl>
 </div>
 
@@ -335,7 +360,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-06 09:29:28 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-14 15:19:48 UTC</small>
       </div>
     </div>
   </div>

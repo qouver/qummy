@@ -69,9 +69,9 @@
     <ul class="simple simple-toc-section">
       <li><a class="reference" href="#ClockProc" title="ClockProc = proc (): int64 {.raises: [], gcsafe.}">ClockProc</a></li>
 <li><a class="reference" href="#RateLimitConfig" title="RateLimitConfig = object
-  requestsPerSecond*: float64
-  burst*: int
-  maxKeys*: int
+  requestsPerSecond*: float64 = 100.0
+  burst*: int = 200
+  maxKeys*: int = 65536
   keyExtractor*: RateLimitKeyExtractor ## `nil` keys by `normalizePeerKey(clientIp())`, i.e. per transport peer.
   clock*: ClockProc          ## Injectable for deterministic tests; `nil` reads the real clock.">RateLimitConfig</a></li>
 <li><a class="reference" href="#RateLimiter" title="RateLimiter = ptr RateLimiterObj">RateLimiter</a></li>
@@ -90,10 +90,6 @@
 </ul>
 <ul class="simple nested-toc-section">defaultRateLimitConfig
   <li><a class="reference" href="#defaultRateLimitConfig" title="defaultRateLimitConfig(): RateLimitConfig">defaultRateLimitConfig(): RateLimitConfig</a></li>
-
-</ul>
-<ul class="simple nested-toc-section">destroy
-  <li><a class="reference" href="#destroy%2CRateLimiter" title="destroy(limiter: RateLimiter)">destroy(limiter: RateLimiter)</a></li>
 
 </ul>
 <ul class="simple nested-toc-section">middleware
@@ -125,8 +121,8 @@
     
     <div id="tocRoot"></div>
     
-    <p class="module-desc"><p>SEC-3: a token-bucket rate limiter with an O(1) LRU bound.</p>
-<p>Every operation is hash lookup plus a fixed number of list-pointer updates: promoting a key to most-recently-used and evicting the least-recently-used key are both constant time. There is no sweep on insert, so a flood of new keys costs one allocation and one eviction each, never a scan.</p>
+    <p class="module-desc"><p>A token-bucket rate limiter with an O(1) LRU bound.</p>
+<p>Every operation is hash lookup plus a fixed number of list-pointer updates: promoting a key to most-recently-used and evicting the least-recently-used key are both constant time. Inserting a new key does not sweep the table: it allocates one node and evicts from the LRU tail when its shard is full.</p>
 </p>
     <div class="section" id="6">
   <h1><a class="toc-backref" href="#6">Imports</a></h1>
@@ -147,14 +143,14 @@
 </div>
 <div id="RateLimitConfig">
   <dt><pre><a href="#RateLimitConfig"><span class="Identifier">RateLimitConfig</span></a> <span class="Other">=</span> <span class="Keyword">object</span>
-  <span class="Identifier">requestsPerSecond</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float64</span>
-  <span class="Identifier">burst</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
-  <span class="Identifier">maxKeys</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span>
+  <span class="Identifier">requestsPerSecond</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">float64</span> <span class="Other">=</span> <span class="FloatNumber">100.0</span>
+  <span class="Identifier">burst</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">200</span>
+  <span class="Identifier">maxKeys</span><span class="Operator">*</span><span class="Other">:</span> <span class="Identifier">int</span> <span class="Other">=</span> <span class="DecNumber">65536</span>
   <span class="Identifier">keyExtractor</span><span class="Operator">*</span><span class="Other">:</span> <a href="#RateLimitKeyExtractor"><span class="Identifier">RateLimitKeyExtractor</span></a> <span class="Comment">## `nil` keys by `normalizePeerKey(clientIp())`, i.e. per transport peer.</span>
   <span class="Identifier">clock</span><span class="Operator">*</span><span class="Other">:</span> <a href="#ClockProc"><span class="Identifier">ClockProc</span></a>          <span class="Comment">## Injectable for deterministic tests; `nil` reads the real clock.</span></pre></dt>
   <dd>
     
-    
+    <tt class="docutils literal"><span class="pre"><span class="Identifier">RateLimitConfig</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> equals <tt class="docutils literal"><span class="pre"><span class="Identifier">defaultRateLimitConfig</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt>.
     
   </dd>
 </div>
@@ -203,21 +199,6 @@
 </div>
 
 </div>
-<div id="destroy-procs-all">
-  <div id="destroy,RateLimiter">
-  <dt><pre><span class="Keyword">proc</span> <a href="#destroy%2CRateLimiter"><span class="Identifier">destroy</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="#RateLimiter"><span class="Identifier">RateLimiter</span></a><span class="Other">)</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span> <span class="Identifier">deprecated</span><span class="Other">:</span> <span class="StringLit">&quot;Use close instead; destroy will be removed in 0.14.0&quot;</span><span class="Other">,</span>
-                                     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
-  <dd>
-    <div class="deprecation-message">
-  <b>Deprecated:</b> Use close instead; destroy will be removed in 0.14.0
-</div>
-
-    Deprecated alias for <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span></span></tt>.
-    
-  </dd>
-</div>
-
-</div>
 <div id="middleware-procs-all">
   <div id="middleware,RateLimiter">
   <dt><pre><span class="Keyword">proc</span> <a href="#middleware%2CRateLimiter"><span class="Identifier">middleware</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="#RateLimiter"><span class="Identifier">RateLimiter</span></a><span class="Other">)</span><span class="Other">:</span> <a href="server_types.html#Middleware"><span class="Identifier">Middleware</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
@@ -249,7 +230,7 @@
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">,</span> <span class="Identifier">RootEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    
+    Takes one token from <tt class="docutils literal"><span class="pre"><span class="Identifier">key</span></span></tt>'s bucket now, using <tt class="docutils literal"><span class="pre"><span class="Identifier">config</span><span class="Operator">.</span><span class="Identifier">clock</span></span></tt> when set and <tt class="docutils literal"><span class="pre"><span class="Identifier">getMonoTime</span><span class="Punctuation">(</span><span class="Punctuation">)</span></span></tt> otherwise.
     
   </dd>
 </div>
@@ -259,7 +240,7 @@
     <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
-    
+    Takes one token from <tt class="docutils literal"><span class="pre"><span class="Identifier">key</span></span></tt>'s bucket at monotonic time <tt class="docutils literal"><span class="pre"><span class="Identifier">now</span></span></tt> (ns); when the bucket is empty, <tt class="docutils literal"><span class="pre"><span class="Identifier">allowed</span></span></tt> is false and <tt class="docutils literal"><span class="pre"><span class="Identifier">retryAfterMs</span></span></tt> says how long to wait.
     
   </dd>
 </div>
@@ -275,7 +256,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-06 09:29:30 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-14 15:19:49 UTC</small>
       </div>
     </div>
   </div>
