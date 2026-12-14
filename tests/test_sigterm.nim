@@ -18,6 +18,7 @@ doAssert captureRejected(), "shutdown watch accepted a capturing closure"
 
 when defined(posix):
   import ./raw_tcp
+  import qummy/private/listener
   import std/[atomics, monotimes, nativesockets, os, posix, strutils]
 
   const
@@ -111,6 +112,8 @@ when defined(posix):
     for server in servers:
       server.waitUntilReady()
 
+    for port in multiPorts:
+      doAssert exchange(port, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").startsWith("HTTP/1.1 200")
     doAssert kill(getpid(), SIGTERM) == 0
     var waitedMs = 0
     while waitedMs < 10_000 and not (multiReturned[0].load(moAcquire) and
@@ -142,6 +145,8 @@ when defined(posix):
       createThread(threads[i], serveOne, (servers[i], multiPorts[i], i))
     for server in servers:
       server.waitUntilReady()
+    for port in multiPorts:
+      doAssert exchange(port, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").startsWith("HTTP/1.1 200")
     servers[0].close()
     joinThread(threads[0])
     doAssert kill(getpid(), SIGTERM) == 0
@@ -155,6 +160,22 @@ when defined(posix):
   proc serveUnixThread(arg: tuple[server: Server, path: string]) {.thread.} =
     arg.server.serveUnix(arg.path)
 
+  proc unixAsk(path: string): string =
+    ## One request over a fresh AF_UNIX connection. The socket round trip is the
+    ## ordering the test needs before it sends the signal: a bare waitUntilReady
+    ## followed by kill() gives TSan no happens-before edge to the serve thread's free.
+    let socket = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
+    doAssert socket != osInvalidSocket
+    try:
+      var address = makeUnixAddr(path)
+      doAssert posix.connect(
+        socket, cast[ptr SockAddr](addr address), sizeof(Sockaddr_un).SockLen
+      ) == 0, "connect failed"
+      socket.sendAll("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+      result = socket.recvUntilClose()
+    finally:
+      discard posix.close(socket)
+
   proc unixRound() =
     ## `serveUnix` installs the same watch as `serve`; the owned socket file
     ## is removed on the way out.
@@ -164,6 +185,7 @@ when defined(posix):
     var serverThread: Thread[tuple[server: Server, path: string]]
     createThread(serverThread, serveUnixThread, (server, socketPath))
     server.waitUntilReady()
+    doAssert unixAsk(socketPath).startsWith("HTTP/1.1 200")
     doAssert kill(getpid(), SIGTERM) == 0
     joinThread(serverThread)
     doAssert not fileExists(socketPath),
