@@ -154,6 +154,11 @@ if total == 0:
 else:
     covered = sum(1 for line in executable if counts.get(line, 0) > 0)
     pct = covered * 100.0 / total
+    if pct < floor:
+        # Name the lines that no driver executed, so a failing floor can be
+        # fixed without rerunning the gate on a local machine.
+        missing = sorted(line for line in executable if counts.get(line, 0) == 0)
+        sys.stderr.write(f"uncovered {module}: {missing}\n")
     print(total, f"{pct:.2f}", "FAIL" if pct < floor else "ok")
 PY
 
