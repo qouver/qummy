@@ -131,6 +131,9 @@ jobs:
             -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
       - name: Lifecycle tests under AddressSanitizer with leak detection
         # LeakSanitizer reports at exit and fails the run (exit code 23).
+        # refreshHttpDate: each thread's cached Date text holds a std/times TimeZone
+        # whose ORC cycle record is allocated once per thread and never freed (about 33 KB
+        # in the lifecycle tests, not per request). Suppressed here only; any other leak still fails.
         # tests/lsan.supp covers only the stuck-worker shutdown, which leaves
         # the server allocated on purpose (lifecycle.nim `destroy`), so it is
         # passed to test_server_lifecycle alone. A canary leak must be
