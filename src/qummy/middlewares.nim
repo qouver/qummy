@@ -307,7 +307,7 @@ proc bodyLimitMiddleware*(
   ## socket-level buffering before dispatch; this enforces tighter per-route
   ## ceilings on top (a 10 MiB global for `/upload`, 64 KiB on `/api/*`).
   if maxBytes < 0:
-    raise newException(QummyError, "bodyLimitMiddleware: maxBytes must be >= 0")
+    raise newException(QummyError, "bodyLimitMiddleware.maxBytes must be >= 0")
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     if request.body.len > maxBytes:
       request.respond(413)
