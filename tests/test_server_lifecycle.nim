@@ -70,7 +70,7 @@ block:
   serveFailed.store(false, moRelease)
   var cfg = defaultServerConfig()
   cfg.workerThreads = 2
-  cfg.shutdownDrainTimeout = 0.2
+  cfg.shutdownDrainTimeout = 5.0
   activeServer = newServer(handler, config = cfg)
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
@@ -81,9 +81,21 @@ block:
   sock.close()
   doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
 
+  # Hold serve() in its drain with one in-flight request until every closer has
+  # returned. Otherwise a closer can start after serve() has already drained and
+  # freed the server, which is the documented invalid use of the handle.
+  inStuckHandler.store(false, moRelease)
+  releaseStuck.store(false, moRelease)
+  let stuckSock = openTcpSocket(port)
+  stuckSock.sendAll("GET /stuck HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+  doAssert waitFlag(inStuckHandler, 2000), "handler never entered /stuck"
+
   for i in 0 ..< closeThreads.len:
     createThread(closeThreads[i], closerProc)
   joinThreads(closeThreads)
+  releaseStuck.store(true, moRelease)
+  discard stuckSock.recvUntilClose()
+  stuckSock.close()
 
   doAssert waitFlag(serveFinished, 3000), "serve did not finish after concurrent close()"
   joinThread(serveThread)
@@ -138,7 +150,7 @@ block:
 block:
   var cfg = defaultServerConfig()
   cfg.workerThreads = 1
-  cfg.shutdownDrainTimeout = 0.0
+  cfg.shutdownDrainTimeout = 5.0
   for round in 0 ..< 40:
     serveFinished.store(false, moRelease)
     serveFailed.store(false, moRelease)
@@ -146,10 +158,20 @@ block:
     activeServer = newServer(handler, config = cfg)
     createThread(serveThread, serveProc)
     activeServer.waitUntilReady()
+    # One in-flight request holds serve() in its drain until every closer has
+    # returned, so no closer can start after serve() has freed the server.
+    inStuckHandler.store(false, moRelease)
+    releaseStuck.store(false, moRelease)
+    let stuckSock = openTcpSocket(port)
+    stuckSock.sendAll("GET /stuck HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    doAssert waitFlag(inStuckHandler, 2000), "handler never entered /stuck in round " & $round
     for i in 0 ..< closeThreads.len:
       createThread(closeThreads[i], gatedCloserProc)
     startClosers.store(true, moRelease)
     joinThreads(closeThreads)
+    releaseStuck.store(true, moRelease)
+    discard stuckSock.recvUntilClose()
+    stuckSock.close()
     doAssert waitFlag(serveFinished, 3000), "serve hung in round " & $round
     joinThread(serveThread)
     doAssert not serveFailed.load(moAcquire), "serve raised in round " & $round
