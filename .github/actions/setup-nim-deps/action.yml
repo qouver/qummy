@@ -14,10 +14,36 @@ inputs:
 runs:
   using: composite
   steps:
+    # macOS has no prebuilt Nim archive, so setup-nim-action downloads the
+    # source tarball and builds the compiler on every run (about 5 minutes).
+    # Cache the built install directory on macOS only. The key pins the Nim
+    # version, the runner architecture and this file (which pins the action
+    # commit), so a hit skips the build and a change of any of them misses.
+    - name: Restore built Nim compiler (macOS)
+      id: nim-build-cache
+      if: runner.os == 'macOS'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .nim_runtime
+        key: ${{ runner.os }}-${{ runner.arch }}-nim-build-${{ inputs.nim-version }}-${{ hashFiles('.github/actions/setup-nim-deps/action.yml') }}
     - uses: jiro4989/setup-nim-action@ffdfa74c59695df1548c2048caf44dc1c60220a3 # v2.5.2
+      if: runner.os != 'macOS' || steps.nim-build-cache.outputs.cache-hit != 'true'
       with:
         nim-version: ${{ inputs.nim-version }}
         repo-token: ${{ github.token }}
+    # The upstream action also puts its bin directory on PATH; a cache hit
+    # skips that action, so add the same entries here.
+    - name: Use restored Nim compiler (macOS)
+      if: runner.os == 'macOS' && steps.nim-build-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -x "$GITHUB_WORKSPACE/.nim_runtime/bin/nim" || {
+          echo "restored Nim cache has no compiler at .nim_runtime/bin/nim" >&2
+          exit 1
+        }
+        echo "$GITHUB_WORKSPACE/.nim_runtime/bin" >> "$GITHUB_PATH"
+        echo "$HOME/.nimble/bin" >> "$GITHUB_PATH"
     - name: Cache Nimble packages
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
