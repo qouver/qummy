@@ -119,12 +119,12 @@ block metricsIsReadableFromAnotherThreadWhileServing:
     let snapshot = server.metrics()
     doAssert snapshot.responses2xxTotal == 50, $snapshot.responses2xxTotal
     stopPolling.store(true)
+    joinThread(pollThread) # the poller calls metrics() until here; close frees the server
     server.close()
   createThread(pollThread, poller)
   createThread(clientThread, clientProc)
   server.serve(port)
   joinThread(clientThread)
-  joinThread(pollThread)
   doAssert polls.load() > 0
 
 echo "test_overload_shedding: PASS"
