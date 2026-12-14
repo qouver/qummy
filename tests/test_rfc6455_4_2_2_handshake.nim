@@ -10,6 +10,10 @@ const port = Port(8106)
 
 proc handler(request: Request) =
   if request.path == "/ws":
+    # The test names the subprotocol the handler selects in X-Select.
+    let selected = request.headers["X-Select"]
+    if selected.len > 0:
+      request.responseHeaders["Sec-WebSocket-Protocol"] = selected
     discard request.upgradeToWebSocket()
     return
   request.respond(200)
@@ -37,6 +41,47 @@ proc requesterProc() =
       doAssert "Upgrade: websocket" in head, repr(head)
       doAssert "Sec-WebSocket-Accept: " in head, repr(head)
       echo "  version 13: 101 with Upgrade and Sec-WebSocket-Accept"
+    finally:
+      socket.close()
+
+  # RFC 6455 4.2.2 step 4: the handler selects a subprotocol through
+  # request.responseHeaders; it must be one the client offered.
+  var plainHead: string
+  block:
+    # Guard: no selection leaves the 101 byte-identical, offered or not.
+    let socket = openTcpSocket(port)
+    try:
+      plainHead = socket.handshake()
+      doAssert "Sec-WebSocket-Protocol" notin plainHead, repr(plainHead)
+    finally:
+      socket.close()
+    let offered = openTcpSocket(port)
+    try:
+      let head = offered.handshake(
+        extraHeaders = "Sec-WebSocket-Protocol: chat, superchat\r\n")
+      doAssert head == plainHead, repr(head) & " != " & repr(plainHead)
+      echo "  no selection: 101 unchanged"
+    finally:
+      offered.close()
+
+  block:
+    let socket = openTcpSocket(port)
+    try:
+      let head = socket.handshake(extraHeaders =
+        "Sec-WebSocket-Protocol: chat, superchat\r\nX-Select: superchat\r\n")
+      doAssert head.startsWith("HTTP/1.1 101"), repr(head)
+      doAssert "Sec-WebSocket-Protocol: superchat\r\n" in head, repr(head)
+      echo "  offered subprotocol: echoed on the 101"
+    finally:
+      socket.close()
+
+  block:
+    let socket = openTcpSocket(port)
+    try:
+      let head = socket.handshake(extraHeaders =
+        "Sec-WebSocket-Protocol: chat\r\nX-Select: mqtt\r\n")
+      doAssert head.startsWith("HTTP/1.1 400"), repr(head)
+      echo "  unoffered subprotocol: 400, no upgrade"
     finally:
       socket.close()
 
