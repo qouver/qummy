@@ -73,7 +73,7 @@ MODULES=(
   "src/qummy/fileloggers.nim:test_fileloggers.nim,test_metrics.nim"
   "src/qummy/private/log_escape.nim:test_fileloggers.nim,test_middlewares.nim"
   "src/qummy/private/shutdown_signals.nim:test_sigterm.nim"
-  "src/qummy/private/lifecycle.nim:test_server_lifecycle.nim,test_multi_reactor.nim,test_close_drain.nim,test_unix_socket.nim"
+  "src/qummy/private/lifecycle.nim:test_server_lifecycle.nim,test_multi_reactor.nim,test_close_drain.nim,test_unix_socket.nim,test_reactor_safety.nim"
   "src/qummy/private/stream_registry.nim:test_stream_lifetime.nim,test_request_lifetime.nim,test_inline_stream_backpressure.nim,test_streaming_response.nim"
   # workers.nim (63%) and reactor.nim (55%) use ubuntu/epoll floors minus one
   # point because selector branches vary by OS. Only raise floors.
@@ -154,6 +154,11 @@ if total == 0:
 else:
     covered = sum(1 for line in executable if counts.get(line, 0) > 0)
     pct = covered * 100.0 / total
+    if pct < floor:
+        # Name the lines that no driver executed, so a failing floor can be
+        # fixed without rerunning the gate on a local machine.
+        missing = sorted(line for line in executable if counts.get(line, 0) == 0)
+        sys.stderr.write(f"uncovered {module}: {missing}\n")
     print(total, f"{pct:.2f}", "FAIL" if pct < floor else "ok")
 PY
 
