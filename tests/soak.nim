@@ -563,7 +563,8 @@ proc acceptCapFdExhaustion(binary, workdir: string): (int, bool) =
   ## must record a rate-limited log line and recover once clients close.
   var acceptLines = 0
   var recovered = false
-  withProbe(probe, newProbe(binary, workdir, fdLimit = acceptFdLimit, workers = 4)):
+  withProbe(probe, newProbe(binary, workdir, env = {"QSOAK_DEBUG_LOG": "1"},
+      fdLimit = acceptFdLimit, workers = 4)):
     var socks: seq[Sock]
     try:
       for _ in 0 ..< AcceptClients:
@@ -594,8 +595,9 @@ proc acceptCapFdExhaustion(binary, workdir: string): (int, bool) =
           inc acceptLines
     finally:
       for s in socks: s.close()
-      if acceptLines == 0:
-        echo "accept-cap diagnostic: probe log was: " & repr(probe.logText)
+      block traceDiagnostic:
+        # Diagnostic only: print the full probe log (all levels) on every run.
+        echo "accept-cap trace: probe log was: " & repr(probe.logText)
         # Check that the fd limit reached the server: a server that never hit
         # EMFILE logs no accept failure, whatever the driver does.
         when defined(linux):
