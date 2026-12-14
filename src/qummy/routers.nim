@@ -139,9 +139,9 @@ proc addRoute*(
   ##   "/*_something_*"  (wildcard prefix and suffix)
   ## The `**` wildcard represents 1 or more path segments delimited by `/`.
   ## Valid uses are:
-  ##   "/**"             (wildcard path)
-  ##   "/**/thing"       (wildcard path with suffix)
-  ##   "/thing/**"       (wildcard path with prefix)
+  ##   ``"/**"``           (wildcard path)
+  ##   ``"/**/thing"``     (wildcard path with suffix)
+  ##   ``"/thing/**"``     (wildcard path with prefix)
   ## See tests/test_routers.nim for more complex routing examples.
   when route is static string:
     when route == "":
