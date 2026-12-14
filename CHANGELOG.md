@@ -604,8 +604,9 @@ hardening of `0.9.0`.
   raise `soak.yml` FD limit and fix `tests/soak.py` deadline busy-spin and FD
   handling; fix `clientToChannel` leak on disconnect in
   `examples/advanced_websockets.nim`; update `CONTRIBUTING.md`, `SECURITY.md`,
-  `docs/RELEASING.md`, `docs/benchmarks.md`, and
-  `docs/security-hotspot-review-0.9.md`.
+  `docs/RELEASING.md`, `docs/benchmarks.md`, and the 0.9 security hotspot
+  review (removed in 0.14.0; frozen at
+  <https://github.com/qouver/qummy/blob/0.9.1/docs/security-hotspot-review-0.9.md>).
 
 ## 0.9.0 - 2026-12-01
 
