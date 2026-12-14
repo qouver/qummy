@@ -353,6 +353,7 @@ type
     recvBufPool*: seq[string] # IO-thread-local pool of initialRecvBufLen buffers
     ioRequestPool*: seq[Request] # IO-thread-local batch cache refilled from its lane's pool
     selector*: Selector[DataEntry]
+    selectorCeiling*: int # First fd the selector refuses to register; read at creation
     responseQueued*, sendQueued*, shutdown*: SelectEvent
     incomingEvent*: SelectEvent # Non-nil on secondary reactors (id > 0)
     clientSockets*: HashSet[SocketHandle]
@@ -888,4 +889,3 @@ proc metrics*(server: Server): ServerMetrics {.raises: [], gcsafe.} =
   for r in server.priv.reactors:
     if r != nil: result.addSlot(r.counters)
   for slot in server.priv.workerCounters.mitems: result.addSlot(slot)
-

@@ -62,7 +62,6 @@ proc printCloseReasons(server: Server) {.raises: [].} =
   except CatchableError:
     discard # stderr is gone; there is nowhere left to report to
 
-
 proc afterRecv(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -598,7 +597,7 @@ proc acceptPending(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
     if server.impl.lifecycleState.load(moAcquire) != ssServing.uint8:
       break
     let (clientSocket, remoteAddress) =
-      acceptClient(server, reactor.socket)
+      acceptClient(server, reactor.socket, reactor.selectorCeiling)
 
     if clientSocket == osInvalidSocket:
       let err = osLastError()
@@ -1149,6 +1148,7 @@ proc initReactor*(
   result.responseQueued = newSelectEvent()
   result.sendQueued = newSelectEvent()
   result.shutdown = newSelectEvent()
+  result.selectorCeiling = selectorFdCeiling()
   result.selector = newSelector[DataEntry]()
   result.selector.registerWakeEvent(result.responseQueued)
   result.selector.registerWakeEvent(result.sendQueued)
