@@ -1,16 +1,12 @@
-## Inline-mode HTTP streams must enforce `maxQueuedBytes` just like dispatched
-## streams (RUNBOOK known-gap 10): a runaway inline `writeChunk` loop against a
-## non-reading peer must refuse past the cap, bump `slowConsumersClosedTotal`,
-## and close the connection instead of growing `outgoingBuffers` unbounded.
+## A trickling reader cannot pin unbounded memory in a chunked stream (worker and inline modes):
+## past `maxQueuedBytes` `writeChunk` returns false, the slow consumer is counted, and the connection closes.
 
 import qummy, ./raw_tcp
-import std/[atomics, nativesockets, os, strutils]
-
-const port = Port(8320)
+import std/[atomics, nativesockets, strutils]
 
 var
-  floodRefused: Atomic[bool]
-  oversizeRefused: Atomic[bool]
+  floodRefused: Atomic[int]
+  oversizeRefused: Atomic[int]
 
 proc handler(request: Request) {.gcsafe.} =
   case request.path
@@ -20,14 +16,14 @@ proc handler(request: Request) {.gcsafe.} =
     # 32 MB if unchecked; the 64 KB cap must refuse long before.
     for i in 0 ..< 4096:
       if not stream.writeChunk(chunk):
-        floodRefused.store(true, moRelease)
+        floodRefused.store(1, moRelease)
         break
     stream.finish()
   of "/oversize":
     # Single chunk larger than maxQueuedBytes while outgoingBuffers is empty.
     var stream = request.startStream(200)
     if not stream.writeChunk(repeat('y', 128 * 1024)):
-      oversizeRefused.store(true, moRelease)
+      oversizeRefused.store(1, moRelease)
     stream.finish()
   else:
     var stream = request.startStream(200)
@@ -35,42 +31,37 @@ proc handler(request: Request) {.gcsafe.} =
       doAssert stream.writeChunk("chunk" & $i)
     stream.finish()
 
-let server = newServer(handler, config = serverConfig(
-  ioThreads = 1,
-  workerThreads = 0,
-  inlineHandler = true,
-  maxQueuedBytes = 64 * 1024,
-  writeTimeout = 2.0
-))
+var server: Server
 
-var requesterThread: Thread[void]
-
-proc requesterProc() =
+proc requesterProc(arg: tuple[port: Port, label: string]) {.thread.} =
+  let (port, label) = arg
   server.waitUntilReady()
 
   block floodCap:
+    # A reader that never reads: small receive window, then silence. The
+    # handler's queue grows past the cap, writeChunk refuses, and the
+    # connection closes (writeTimeout fires because the flush cannot move).
     let socket = openTcpSocket(port, receiveBufferBytes = 4096)
     sendAll(socket,
       "GET /flood HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    sleep(3000)
+    doAssert waitFor(floodRefused, 1, 10_000),
+      label & " writeChunk never enforced maxQueuedBytes cap"
     let capture = recvUntilClose(socket)
     socket.close()
-    doAssert floodRefused.load(moAcquire),
-      "inline writeChunk never enforced maxQueuedBytes cap"
     doAssert capture.len < 8 * 1024 * 1024,
-      "inline server queued/flushed far more than the cap allows: " & $capture.len
+      label & " server flushed far more than the cap allows: " & $capture.len
     doAssert server.metrics().slowConsumersClosedTotal >= 1
-    echo "  inline trickling reader: writeChunk refused at cap, connection closed"
+    echo "  ", label, " trickling reader: writeChunk refused at cap, closed"
 
   block oversizeCap:
     let before = server.metrics().slowConsumersClosedTotal
     let response = exchange(port,
       "GET /oversize HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-    doAssert oversizeRefused.load(moAcquire),
-      "inline oversize writeChunk was not refused"
+    doAssert oversizeRefused.load(moAcquire) == 1,
+      label & " oversize writeChunk was not refused"
     doAssert server.metrics().slowConsumersClosedTotal >= before + 1
-    echo "  inline oversize chunk: refused immediately, connection closed"
+    echo "  ", label, " oversize chunk: refused immediately, closed"
 
   block healthyReader:
     let response = exchange(port,
@@ -79,11 +70,25 @@ proc requesterProc() =
     for i in 0 ..< 8:
       doAssert "chunk" & $i in response, repr(response)
     doAssert "\r\n0\r\n\r\n" in response, repr(response)
-    echo "  inline reading client: all chunks delivered, stream terminated"
+    echo "  ", label, " reading client: all chunks delivered, terminated"
 
-  echo "Done, shut down the server"
   server.close()
 
-createThread(requesterThread, requesterProc)
-server.serve(port)
-joinThread(requesterThread)
+proc runMode(inline: bool, port: Port) =
+  floodRefused.store(0, moRelease)
+  oversizeRefused.store(0, moRelease)
+  var cfg = defaultServerConfig()
+  cfg.ioThreads = 1
+  cfg.workerThreads = if inline: 0 else: 2
+  cfg.inlineHandler = inline
+  cfg.maxQueuedBytes = 64 * 1024
+  cfg.writeTimeout = 2.0 # closes the stalled connection once the cap fires
+  server = newServer(handler, config = cfg)
+  var requesterThread: Thread[tuple[port: Port, label: string]]
+  createThread(requesterThread, requesterProc,
+    (port, if inline: "inline" else: "dispatched"))
+  server.serve(port)
+  joinThread(requesterThread)
+
+runMode(inline = false, Port(8192))
+runMode(inline = true, Port(8320))

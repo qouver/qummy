@@ -2,26 +2,30 @@
 
 Qummy is a multithreaded HTTP/1.1 and WebSocket server in Nim, and the
 maintained fork of [Mummy](https://github.com/guzba/mummy). Bug fixes, test
-coverage and compatibility work are welcome. Feature requests are judged
-against the upstream API, which Qummy keeps.
+coverage and compatibility work are welcome. Qummy no longer keeps the
+upstream API, and 0.14.0 accepts breaking changes. Feature requests are judged
+against the restraint rule (standard, demanded, cheap to keep correct), and API
+changes follow the policy in [MIGRATING.md](MIGRATING.md).
 
 Read [SECURITY.md](SECURITY.md) before reporting anything that looks like a
 vulnerability. Never open a public issue for one.
 
 ## Local setup
 
-Nim 2.2.6 or newer; CI tests 2.2.6 and 2.4.2. Production runs on Alpine/musl,
-so the musl build is a supported target. Install the same exact versions CI
-pins:
+The Nim version policy is in the README's
+[Requirements](README.md#requirements). Production runs on Alpine/musl,
+so the musl build is a supported target. Install the same exact commits CI
+pins, read from `.github/actions/setup-nim-deps/pins.txt` (the list, the
+vetted commit SHAs and the licenses are in
+[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md)):
 
 ```
 git clone https://github.com/qouver/qummy && cd qummy
-nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" \
-                  "whisky@0.1.3" "jsony@1.1.6"
+nimble install -y $(sed -n 's/^[a-z]* \([a-z]*\)@[0-9.]* /\1@#/p' .github/actions/setup-nim-deps/pins.txt)
 ```
 
 There is no committed `nimble.lock`: Nim's lock pins the compiler version and
-turns off `nimblePath`, which conflicts with the two-version matrix. Do not add
+turns off `nimblePath`, which conflicts with testing more than one Nim version. Do not add
 one without changing the workflows in the same pull request.
 
 ## Running the tests
@@ -51,13 +55,10 @@ nim c -r -d:qummyNoWorkers tests/smoke_parsers.nim
 Compile flags shared by every test live in `tests/config.nims`, which is why
 `nimble test` and the sanitizer builds below agree on the allocator.
 
-The receive-buffer and streaming-multipart regressions need AddressSanitizer,
-and the mutation gate discovers all eight `# overlap-shift-guard` anchors across
-`src/qummy/http_conn.nim`, `src/qummy/ws_conn.nim`, and `src/qummy/multipart.nim`,
-reverts each `moveMem` shift to `copyMem` in turn, and requires AddressSanitizer
-to abort at every site. The `asan` CI job also runs the multithreaded
-ThreadSanitizer suites inside the same job so the five required CI check
-contexts stay unchanged:
+The receive-buffer and streaming-multipart regressions need AddressSanitizer.
+The mutation gate finds every `# overlap-shift-guard` anchor in `src/`, reverts
+each `moveMem` shift to `copyMem` in turn, and requires AddressSanitizer to
+abort at every site. The `asan` CI job also runs the ThreadSanitizer suites:
 
 ```
 ASAN_OPTIONS=detect_leaks=0 nim c -r -d:useMalloc \
@@ -68,13 +69,7 @@ ASAN_OPTIONS=detect_leaks=0 nim c -r -d:useMalloc \
   tests/test_multipart_stream.nim
 ASAN_OPTIONS=detect_leaks=0 bash tests/mutation_overlappingrecv.sh
 
-for t in test_http test_websocket_never_reads test_max_connections \
-         test_router_middleware test_per_peer_limit test_rate_limit \
-         test_metrics; do
-  nim c -r -d:useMalloc \
-    --passC:-fsanitize=thread --passL:-fsanitize=thread \
-    "tests/$t.nim"
-done
+bash tests/tsan_suite.sh
 ```
 
 Run these on Linux or in Docker. For the mutation gate, a crash counts only
@@ -83,8 +78,9 @@ mutant survived.
 
 ## Commit messages
 
-Conventional Commits, enforced by CI on the pull request title, which becomes
-the squash subject on `main`:
+Conventional Commits. CI checks the pull request title, which becomes the
+squash subject on `main`, and every commit in the pull request
+(`tests/commit_lint.sh`):
 
 - Type: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`,
   `chore` or `revert`.
@@ -100,13 +96,14 @@ Every commit must carry a `Signed-off-by: Name <email>` trailer, added with
 `git commit -s`. The sign-off certifies the
 [Developer Certificate of Origin v1.1](https://developercertificate.org/):
 that you wrote the change or otherwise have the right to submit it under the
-project's MIT license. Commits without it are not merged.
+project's MIT license. The `api-surface` check fails a pull request whose
+commits lack the trailer; it does not verify the certificate itself.
 
 ## Pull requests
 
 - One topic per pull request, from a branch into `main`.
-- `main` requires five checks: `test` on Nim 2.2.6 and 2.4.2, `asan`, `musl`,
-  and `mutation`. The branch must be up to date with `main`.
+- `main` requires five checks: `test` on Nim 2.4.2, `asan`, `musl`,
+  `mutation`, and `api-surface`. The branch must be up to date with `main`.
 - No secrets, tokens, `.env` files or connection strings, ever. The repository
   is public, and secret scanning and push protection are on.
 - Do not change [LICENSE](LICENSE), Mummy's MIT notice under Ryan Oldenburg's

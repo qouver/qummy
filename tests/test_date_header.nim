@@ -65,6 +65,21 @@ proc requesterProc() =
     doAssert dates == @[fixedDate], $dates
     echo "  caller-set Date: kept, not duplicated"
 
+  block:
+    # No Host on HTTP/1.1 is rejected while parsing, so this 400 is written
+    # without a Request to respond() from. It must still carry exactly one
+    # valid Date.
+    let response = exchange(port,
+      "GET / HTTP/1.1\r\n" &
+      "Connection: close\r\n" &
+      "\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 400"), response.splitLines()[0]
+    let dates = dateValues(response)
+    doAssert dates.len == 1, $dates
+    assertHttpDate(dates[0])
+    echo "  parser-rejected 400: one Date, " & dates[0]
+
   echo "Done, shut down the server"
   server.close()
 

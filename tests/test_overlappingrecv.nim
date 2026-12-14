@@ -1,9 +1,4 @@
-import qummy, std/nativesockets, std/os, std/strutils
-
-when defined(windows):
-  import winlean
-elif defined(posix):
-  import posix
+import qummy, std/[nativesockets, strutils], ./raw_ws
 
 const
   port = Port(8302)
@@ -22,7 +17,7 @@ const
   # the first, so removing the first frame shifts the second down over itself.
   websocketFirstSize = 1
   websocketSecondSize = 300
-  websocketPath = "/websocket"
+  websocketPath = "/ws"
 
 proc pattern(length: int): string =
   let unit = "0123456789"
@@ -32,7 +27,7 @@ proc pattern(length: int): string =
   result.setLen(length)
 
 proc noLeadingZerosHex(length: int): string =
-  ## strictParseHex rejects chunk lengths with leading zeros.
+  ## Shortest hex form; leading zeros are legal (RFC 9112 7.1) and accepted.
   result = toHex(length).strip(leading = true, chars = {'0'})
   if result.len == 0:
     result = "0"
@@ -52,11 +47,8 @@ proc handler(request: Request) {.gcsafe.} =
 
   # The path carries the expected body length, so a corrupted body is caught
   # rather than answered with a 200.
-  var expected = request.body.len
-  try:
-    expected = parseInt(request.path[1 ..^ 1])
-  except ValueError:
-    discard
+  # A path that is not a number raises here: a 500, never a silent 200.
+  let expected = parseInt(request.path[1 ..^ 1])
 
   if request.body == pattern(expected):
     request.respond(200, body = "ok")
@@ -85,61 +77,14 @@ var requesterThread: Thread[void]
 proc requesterProc() =
   server.waitUntilReady()
 
-  proc openTcpSocket(): SocketHandle =
-    result = createNativeSocket(
-      Domain.AF_INET,
-      SockType.SOCK_STREAM,
-      Protocol.IPPROTO_TCP,
-      false
-    )
-    if result == osInvalidSocket:
-      raiseOSError(osLastError())
-
-    let ai = getAddrInfo(
-      "localhost",
-      port,
-      Domain.AF_INET,
-      SockType.SOCK_STREAM,
-      Protocol.IPPROTO_TCP,
-    )
-    try:
-      if result.connect(ai.ai_addr, ai.ai_addrlen.SockLen) < 0:
-        raiseOSError(osLastError())
-    finally:
-      freeAddrInfo(ai)
-
-  proc sendAll(socket: SocketHandle, data: string) =
-    var sent = 0
-    while sent < data.len:
-      let bytesSent = socket.send(data[sent].addr, (data.len - sent).cint, 0)
-      if bytesSent < 0:
-        raiseOSError(osLastError())
-      sent += bytesSent
-
-  proc recvMore(socket: SocketHandle, buffer: var string) =
-    var chunk = newString(4_096)
-    let bytesReceived = socket.recv(chunk[0].addr, chunk.len.cint, 0)
-    if bytesReceived <= 0:
-      raise newException(IOError, "connection closed while receiving")
-    buffer.add(chunk[0 ..< bytesReceived])
-
-  proc recvUntil(socket: SocketHandle, marker: string): string =
-    while not result.contains(marker):
-      recvMore(socket, result)
-
-  proc postOnce(request: string): string =
-    let socket = openTcpSocket()
-
-    sendAll(socket, request)
-
-    var recvBuf = newString(4_096)
-    while true:
-      let bytesReceived = socket.recv(recvBuf[0].addr, recvBuf.len.cint, 0)
-      if bytesReceived <= 0:
-        break
-      result.add(recvBuf[0 ..< bytesReceived])
-
-    socket.close()
+  proc recvFrames(socket: SocketHandle, count: int): seq[ServerFrame] =
+    ## Reads until `count` complete server frames arrived or the peer is silent.
+    var received: string
+    for _ in 0 ..< 30:
+      received.add recvFor(socket, 100)
+      result = frames(received)
+      if result.len >= count:
+        return
 
   proc contentLengthRequest(bodyLen: int, keepAlive: bool): string =
     result = "POST /" & $bodyLen & " HTTP/1.1\r\n" &
@@ -150,49 +95,9 @@ proc requesterProc() =
     if bodyLen > 0:
       result.add(pattern(bodyLen))
 
-  proc maskedFrame(opcode: uint8, payload: string): string =
-    const mask = [0x12'u8, 0x34, 0x56, 0x78]
-    result.add char(0x80'u8 or opcode)
-    if payload.len <= 125:
-      result.add char(0x80'u8 or payload.len.uint8)
-    elif payload.len <= 0xFFFF:
-      result.add char(0x80'u8 or 126'u8)
-      result.add char((payload.len shr 8).uint8)
-      result.add char(payload.len.uint8)
-    else:
-      raise newException(ValueError, "test frame is too large")
-    for b in mask:
-      result.add char(b)
-    for i, c in payload:
-      result.add char(c.uint8 xor mask[i mod 4])
-
-  proc serverFrames(received: string): seq[string] =
-    ## Parses unmasked server frames, stops at the first incomplete one.
-    var offset = 0
-    while offset + 2 <= received.len:
-      let
-        b1 = received[offset + 1].uint8
-        payloadLen = (b1 and 0b01111111).int
-        headerLen = if payloadLen == 126: 4 elif payloadLen == 127: 10 else: 2
-      if (b1 and 0b10000000) != 0:
-        raise newException(IOError, "server sent a masked frame")
-      if offset + headerLen > received.len:
-        break
-      var length = payloadLen
-      if payloadLen == 126:
-        if offset + 4 > received.len:
-          break
-        length = (received[offset + 2].ord shl 8) or received[offset + 3].ord
-      elif payloadLen == 127:
-        raise newException(ValueError, "unexpected 64 bit frame length")
-      if offset + headerLen + length > received.len:
-        break
-      result.add received[offset + headerLen ..< offset + headerLen + length]
-      offset += headerLen + length
-
   block:
     for size in contentLengthSizes:
-      let response = postOnce(contentLengthRequest(size, false))
+      let response = exchange(port, contentLengthRequest(size, false))
       doAssert response.startsWith("HTTP/1.1 200"), response.splitLines()[0]
       echo "  content-length body of ", size, " bytes: ok"
 
@@ -215,7 +120,7 @@ proc requesterProc() =
 
       request.add("0\r\n\r\n")
 
-      let response = postOnce(request)
+      let response = exchange(port, request)
       doAssert response.startsWith("HTTP/1.1 200"), response.splitLines()[0]
       echo "  chunked body of ", size, " bytes: ok"
 
@@ -225,7 +130,7 @@ proc requesterProc() =
     # the same write as the first request, so removing the first body from the
     # receive buffer shifts the second request down over itself.
     let
-      socket = openTcpSocket()
+      socket = openTcpSocket(port)
       first = contentLengthRequest(pipelinedFirstSize, true)
       second = contentLengthRequest(pipelinedSecondSize, false)
       splitAt = second.len div 2
@@ -233,12 +138,12 @@ proc requesterProc() =
     try:
       sendAll(socket, first & second[0 ..< splitAt])
 
-      let firstResponse = recvUntil(socket, "\r\n\r\nok")
+      let firstResponse = readUntil(socket, "\r\n\r\nok")
       doAssert firstResponse.startsWith("HTTP/1.1 200"), firstResponse.splitLines()[0]
 
       sendAll(socket, second[splitAt ..^ 1])
 
-      let secondResponse = recvUntil(socket, "\r\n\r\nok")
+      let secondResponse = readUntil(socket, "\r\n\r\nok")
       doAssert secondResponse.startsWith("HTTP/1.1 200"), secondResponse.splitLines()[0]
     finally:
       socket.close()
@@ -251,7 +156,7 @@ proc requesterProc() =
     # pipelined request: shifting past the zero-chunk line, each trailer line,
     # and the terminating empty line must overlap the trailing pipelined bytes.
     let
-      socket = openTcpSocket()
+      socket = openTcpSocket(port)
       firstBody = pattern(pipelinedFirstSize)
       first =
         "POST /" & $pipelinedFirstSize & " HTTP/1.1\r\n" &
@@ -270,12 +175,12 @@ proc requesterProc() =
     try:
       sendAll(socket, first & second[0 ..< splitAt])
 
-      let firstResponse = recvUntil(socket, "\r\n\r\nok")
+      let firstResponse = readUntil(socket, "\r\n\r\nok")
       doAssert firstResponse.startsWith("HTTP/1.1 200"), firstResponse.splitLines()[0]
 
       sendAll(socket, second[splitAt ..^ 1])
 
-      let secondResponse = recvUntil(socket, "\r\n\r\nok")
+      let secondResponse = readUntil(socket, "\r\n\r\nok")
       doAssert secondResponse.startsWith("HTTP/1.1 200"), secondResponse.splitLines()[0]
     finally:
       socket.close()
@@ -287,7 +192,7 @@ proc requesterProc() =
     # pipelined request: removing the `0\r\n` line overlaps the buffered
     # pipelined request bytes.
     let
-      socket = openTcpSocket()
+      socket = openTcpSocket(port)
       first =
         "POST /0 HTTP/1.1\r\n" &
         "Host: localhost\r\n" &
@@ -300,12 +205,12 @@ proc requesterProc() =
     try:
       sendAll(socket, first & second[0 ..< splitAt])
 
-      let firstResponse = recvUntil(socket, "\r\n\r\nok")
+      let firstResponse = readUntil(socket, "\r\n\r\nok")
       doAssert firstResponse.startsWith("HTTP/1.1 200"), firstResponse.splitLines()[0]
 
       sendAll(socket, second[splitAt ..^ 1])
 
-      let secondResponse = recvUntil(socket, "\r\n\r\nok")
+      let secondResponse = readUntil(socket, "\r\n\r\nok")
       doAssert secondResponse.startsWith("HTTP/1.1 200"), secondResponse.splitLines()[0]
     finally:
       socket.close()
@@ -316,58 +221,43 @@ proc requesterProc() =
     # Two client frames in a single write where the second is much larger than
     # the first, so removing the first frame from the receive buffer shifts the
     # second frame down over itself.
-    let socket = openTcpSocket()
+    let socket = openTcpSocket(port)
 
     try:
-      sendAll(socket,
-        "GET " & websocketPath & " HTTP/1.1\r\n" &
-        "Host: localhost\r\n" &
-        "Upgrade: websocket\r\n" &
-        "Connection: Upgrade\r\n" &
-        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" &
-        "Sec-WebSocket-Version: 13\r\n\r\n"
-      )
-
-      let upgradeResponse = recvUntil(socket, "\r\n\r\n")
+      let upgradeResponse = socket.handshake()
       doAssert upgradeResponse.startsWith("HTTP/1.1 101"),
         upgradeResponse.splitLines()[0]
 
       sendAll(socket,
-        maskedFrame(0x1, pattern(websocketFirstSize)) &
-        maskedFrame(0x1, pattern(websocketSecondSize))
+        clientFrame(0x1, pattern(websocketFirstSize)) &
+        clientFrame(0x1, pattern(websocketSecondSize))
       )
 
-      var received: string
-      while serverFrames(received).len < 2:
-        recvMore(socket, received)
-
       let
-        frames = serverFrames(received)
+        replies = recvFrames(socket, 2)
         firstReply = replyFor(websocketFirstSize)
         secondReply = replyFor(websocketSecondSize)
-      doAssert frames.len == 2, "expected 2 replies, got " & $frames.len
-      doAssert frames[0] == firstReply, "first frame corrupted: " & frames[0]
-      doAssert frames[1] == secondReply, "second frame corrupted: " & frames[1]
+      doAssert replies.len == 2, "expected 2 replies, got " & $replies.len
+      doAssert replies[0].payload == firstReply,
+        "first frame corrupted: " & replies[0].payload
+      doAssert replies[1].payload == secondReply,
+        "second frame corrupted: " & replies[1].payload
 
       # Coalesced control frame (Ping) followed immediately by a much larger
       # Text frame in one write so removing the control frame overlaps the
       # remaining Text frame in recvBuf.
       sendAll(socket,
-        maskedFrame(0x9, "p") &
-        maskedFrame(0x1, pattern(websocketSecondSize))
+        clientFrame(0x9, "p") &
+        clientFrame(0x1, pattern(websocketSecondSize))
       )
 
-      var controlReceived: string
-      while serverFrames(controlReceived).len < 2:
-        recvMore(socket, controlReceived)
-
-      let controlFrames = serverFrames(controlReceived)
+      let controlFrames = recvFrames(socket, 2)
       doAssert controlFrames.len == 2,
         "expected 2 coalesced replies, got " & $controlFrames.len
-      doAssert controlFrames[0] == "ping=p",
-        "coalesced ping corrupted: " & controlFrames[0]
-      doAssert controlFrames[1] == secondReply,
-        "frame after coalesced ping corrupted: " & controlFrames[1]
+      doAssert controlFrames[0].payload == "ping=p",
+        "coalesced ping corrupted: " & controlFrames[0].payload
+      doAssert controlFrames[1].payload == secondReply,
+        "frame after coalesced ping corrupted: " & controlFrames[1].payload
     finally:
       socket.close()
 

@@ -1,18 +1,18 @@
-# Qummy — agent instructions
+# Qummy: agent instructions
 
 Nim HTTP/WebSocket server library. The repo enforces its own rules; run the
 checks, do not re-derive them from prose.
 
-Verify before claiming done: `nimble test`, `python3 tests/quality_gate.py`,
-`python3 tests/api_surface_gate.py 0.12.0 HEAD`, and the lints
-`tests/{requirements,port,docs,lock_order}_lint.py`. Concurrency changes
-also run `bash tests/tsan_suite.sh` and `python3 tests/soak.py --duration 30`.
-Never conclude "compiles" from one Nim version; CI tests 2.2.6 and 2.4.2.
+Verify before claiming done: `nimble test`, `nim r tests/quality_gate.nim`,
+`nim r tests/api_surface_gate.nim 0.13.0 HEAD`, and the lints
+`nim r tests/{requirements,port,docs,lock_order}_lint.nim`. Concurrency changes
+also run `bash tests/tsan_suite.sh` and `nim r --hints:off tests/soak.nim --duration 30`.
+CI tests Nim 2.4.2, the floor (README#requirements).
 
 Rules no check can enforce:
 
 - Do not push, tag, or open PRs unless the owner says so in the session.
-- The line ceilings in tests/quality_gate.py are deliberate: trade a line
+- The line ceilings in tests/quality_gate.nim are deliberate: trade a line
   in the same file, do not raise a ceiling to fit a change.
 - Do not add parameters to exported procs (the api gate fails them); add
   fields with defaults instead.
@@ -21,8 +21,6 @@ Rules no check can enforce:
 - Benchmarks: only bench/paired_ab.sh pair-deltas on a quiet machine
   (loadavg < 4); every published number cites a committed bench/results/ file.
 - Owner decisions, never start unprompted: api-gate waivers for moving
-  symbols, WS dispatch redesign, DCO enforcement, macOS as required check,
-  enterprise scope (metrics/tracing/PROXY/reload), ServerObj decomposition.
-
-Design context and the 0.13.0 plan: docs/internal/ (gitignored working
-notes; read EXECUTION-GUIDE.md there only when executing that plan).
+  symbols, WS dispatch redesign, DCO enforcement beyond the sign-off trailer that `commit_lint` already checks,
+  macOS as required check,
+  enterprise scope (new metrics/tracing/PROXY/reload), ServerObj decomposition.

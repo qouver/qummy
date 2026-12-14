@@ -24,16 +24,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        nim-version: ['2.2.6', '2.4.2']
+        nim-version: ['2.4.2']
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Scan the tree for secrets (gitleaks)
-        # Once per pull request, not per matrix leg: this scans files, not the
-        # compiler. The binary is pinned by version and verified against the
-        # SHA-256 published with that release. `.gitleaksignore` holds
-        # fingerprints, never whole paths, so a new finding in the same file
-        # still fails the job.
-        if: matrix.nim-version == '2.2.6'
+        # Scans repo files, not compiler output. Gated on the first matrix
+        # leg (strategy.job-index, not a Nim version) so a future second leg
+        # does not run it twice and a floor change cannot skip it. The
+        # binary is pinned by version and verified against the release
+        # SHA-256. `.gitleaksignore` holds fingerprints rather than
+        # paths so new findings in the same file still fail the job.
+        if: strategy.job-index == 0
         env:
           GITLEAKS_VERSION: 8.30.1
           GITLEAKS_LINUX_X64_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -46,69 +49,37 @@ jobs:
           tar -xzf "/tmp/$archive" -C /tmp gitleaks
           /tmp/gitleaks dir . --redact --exit-code 1
       - name: Lint the PR title (conventional commits)
-        # Once per pull request, not on every matrix leg. The title arrives as
-        # an env var: an untrusted title must never reach the shell body. The
-        # title becomes the squash subject on main.
+        # Runs on the first matrix leg only (see gitleaks). Passes the PR title via env to avoid shell
+        # injection. The title becomes the squash subject on main.
         #
-        # Dependabot is exempt by PR author: a grouped bump is titled "Bump the
-        # actions group with N updates", which no conventional type fits, so the
-        # required check would block every bump. The author, not github.actor, so
-        # a human re-run or edit on a bot PR does not turn the lint back on.
-        #
-        # Cost: a merged bot PR puts a non-conventional subject on main.
-        if: github.event_name == 'pull_request' && matrix.nim-version == '2.2.6' && github.event.pull_request.user.login != 'dependabot[bot]'
+        # Dependabot is exempt by PR author because its grouped titles ("Bump
+        # the actions group with N updates") do not use conventional commit
+        # syntax. Uses pull_request.user.login instead of github.actor so a
+        # human re-run or edit on a bot PR stays exempt.
+        if: github.event_name == 'pull_request' && strategy.job-index == 0 && github.event.pull_request.user.login != 'dependabot[bot]'
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          set -eu
-          pattern='^(feat|fix|perf|refactor|docs|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .{1,72}$'
-          fail() {
-            echo "PR title is not a Conventional Commit: $PR_TITLE" >&2
-            echo "expected: type(scope): imperative summary, at most 72 characters, no trailing period" >&2
-            exit 1
-          }
-          printf '%s\n' "$PR_TITLE" | grep -Eq "$pattern" || fail
-          # A subject ending in a period is the most common near miss, and
-          # CONTRIBUTING.md promises it is rejected.
-          case "$PR_TITLE" in *.) fail ;; esac
-          echo "ok: $PR_TITLE"
-      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
+        run: bash tests/commit_lint.sh --title "$PR_TITLE"
+      - uses: ./.github/actions/setup-nim-deps
         with:
           nim-version: ${{ matrix.nim-version }}
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Cache Nimble packages
-        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
-        with:
-          path: ~/.nimble
-          # The workflow file is in the key because it holds the exact versions.
-          key: ${{ runner.os }}-nimble-${{ matrix.nim-version }}-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
-          restore-keys: ${{ runner.os }}-nimble-${{ matrix.nim-version }}-
-      - name: Install dependencies at the pinned versions
-        # Exact versions, not the qummy.nimble floors: a new release of any
-        # dependency must not change this build on its own. whisky and jsony are
-        # only used by the tests.
-        run: >
-          nimble install -y
-          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
-          "whisky@0.1.3" "jsony@1.1.6"
+          with-test-deps: 'true'
       - name: Check the style of src/
-        # Compiler style + unused-import checks, Windows cross-target typecheck,
-        # and deterministic quality gate. Kept as a step in this job, not a job
-        # of its own: the five required contexts are the contract, and this
-        # takes seconds. Only the 2.4.2 leg, where the style rule rejects
-        # `openarray`; 2.2.6 accepts it, so checking there would add run time
-        # and prove less.
-        # Do NOT pass `--warnings:off`: that would silence
+        # Runs compiler style and unused-import checks, Windows cross-target
+        # typecheck, and quality_gate.nim. Kept in this job to preserve the
+        # required check contexts.
+        # Do NOT pass `--warnings:off`: it silences
         # `--warningAsError:UnusedImport` (guarded by the QG-3 canary test).
-        if: matrix.nim-version == '2.4.2'
         run: |
           set -euo pipefail
           for f in src/qummy.nim src/qummy/*.nim; do
             nim check --hints:off --styleCheck:error --warningAsError:UnusedImport "$f"
           done
-          nim check --hints:off --os:windows --cpu:amd64 src/qummy.nim
-          python3 -m unittest tests/test_quality_gate.py
-          python3 tests/quality_gate.py
+          for f in src/qummy.nim src/qummy/*.nim; do
+            nim check --hints:off --os:windows --cpu:amd64 "$f"
+          done
+          nim r --hints:off tests/test_quality_gate.nim
+          nim r --hints:off tests/quality_gate.nim
       - name: Check examples compile
         # Skip examples that depend on optional third-party packages not in
         # qummy.nimble (`basic_database.nim` -> waterpark/sqlite,
@@ -124,10 +95,8 @@ jobs:
             nim check --hints:off "$f"
           done
       - name: Run every test in tests/
-        # `nimble test`, not a list of filenames: a new tests/test_*.nim is
-        # discovered without editing this workflow. The compile flags shared by
-        # every test live in tests/config.nims, so this is the same compile a
-        # developer gets locally.
+        # Uses `nimble test` so new tests/test_*.nim files run automatically
+        # with the shared flags from tests/config.nims.
         run: nimble test
       - name: Run the fuzzers
         # `nimble test` only runs `tests/test_*.nim`, so the fuzzers and the
@@ -143,20 +112,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nim-deps
         with:
           nim-version: '2.4.2'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Cache Nimble packages
-        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
-        with:
-          path: ~/.nimble
-          key: ${{ runner.os }}-nimble-2.4.2-asan-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
-          restore-keys: ${{ runner.os }}-nimble-2.4.2-
-      - run: >
-          nimble install -y
-          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
       - name: Overlapping receive buffer and multipart stream tests under AddressSanitizer
         env:
           ASAN_OPTIONS: detect_leaks=0
@@ -168,75 +129,119 @@ jobs:
           nim c -r -d:useMalloc \
             --passC:-fsanitize=address --passL:-fsanitize=address \
             -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
+      - name: Lifecycle tests under AddressSanitizer with leak detection
+        # LeakSanitizer reports at exit and fails the run (exit code 23).
+        # tests/lsan_date.supp: formatHttpDate (direct from static files, or via the per-thread
+        # Date cache) calls std/times utc(), which keeps one ORC cycle record per thread.
+        # The per-thread Date cache (refreshHttpDate) keeps a
+        # std/times TimeZone whose ORC cycle record is allocated once per thread and never
+        # freed (about 33 KB per test, not per request). It is passed to every lifecycle test.
+        # tests/lsan.supp covers only the stuck-worker shutdown, which leaves the server
+        # allocated on purpose (lifecycle.nim `destroy`), so it is passed to
+        # test_server_lifecycle alone. A canary leak must be reported first, so a silently
+        # disabled LSan fails the step.
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+        run: |
+          set -euo pipefail
+          test -s tests/lsan.supp
+          test -s tests/lsan_date.supp
+          asan=(nim c -d:useMalloc --hints:off
+            --passC:-fsanitize=address --passL:-fsanitize=address)
+          printf 'for i in 1 .. 100: discard allocShared0(64)\n' > /tmp/lsan_canary.nim
+          "${asan[@]}" -o:/tmp/lsan_canary /tmp/lsan_canary.nim
+          if /tmp/lsan_canary > /tmp/lsan_canary.log 2>&1; then
+            echo "LeakSanitizer did not report the canary leak"; exit 1
+          fi
+          grep -q "detected memory leaks" /tmp/lsan_canary.log
+          for t in test_server_lifecycle test_close_drain \
+              test_partial_init_destroy test_sendfile test_static_fd_exhausted; do
+            supp="suppressions=$PWD/tests/lsan_date.supp:print_suppressions=1"
+            if [ "$t" = test_server_lifecycle ]; then
+              supp="suppressions=$PWD/tests/lsan.supp:print_suppressions=1"
+            fi
+            "${asan[@]}" -o:"/tmp/asan_$t" "tests/$t.nim"
+            LSAN_OPTIONS="$supp" "/tmp/asan_$t"
+          done
       - name: Multithreaded tests under ThreadSanitizer
-        # Runs in the `asan` job so the five required check contexts stay unchanged.
-        # tests/tsan_suite.sh is the single source of truth for the test list
-        # and the sanitizer flags; add concurrency tests there, not here.
+        # Runs in the `asan` job to keep the required check contexts
+        # unchanged. Add concurrency tests in tests/tsan_suite.sh.
         run: bash tests/tsan_suite.sh
 
   mutation:
-    # asan proves the tree is correct. This job proves the test would notice
-    # the regression: each of the eight overlapping shifts is reverted to
-    # copyMem on its own and the build must abort under AddressSanitizer.
+    # Reverts each overlapping moveMem to copyMem one by one and verifies
+    # AddressSanitizer aborts on each mutation.
     name: mutation (copyMem at every overlapping shift must abort)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nim-deps
         with:
           nim-version: '2.4.2'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Cache Nimble packages
-        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
-        with:
-          path: ~/.nimble
-          key: ${{ runner.os }}-nimble-2.4.2-mutation-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
-          restore-keys: ${{ runner.os }}-nimble-2.4.2-
-      - run: >
-          nimble install -y
-          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
       - name: Revert each moveMem to copyMem and require ASan to abort
-        # The script fails unless every one of the eight sites prints the
-        # sanitizer's memcpy-param-overlap report; a bare non-zero exit is not
-        # enough. See tests/mutation_overlappingrecv.sh.
+        # The script fails unless every tagged site prints the sanitizer's
+        # memcpy-param-overlap report; a bare non-zero exit is not enough.
+        # See tests/mutation_overlappingrecv.sh.
         env:
           ASAN_OPTIONS: detect_leaks=0
         run: bash tests/mutation_overlappingrecv.sh
 
   musl:
-    # Production runs on Alpine/musl, where the receive-buffer bug first showed
-    # up as a SIGILL. Run a portable subset against musl, not just the one
-    # test that motivated the job.
-    name: musl (Alpine, Nim 2.2.6)
+    # Runs a portable test subset in Alpine/musl (where overlapping recv shifts
+    # previously caused SIGILL). No Nim 2.4 Alpine image exists, so Nim is
+    # built from the release source tarball (SHA-256 verified) inside the
+    # digest-pinned Alpine image and cached by version and checksum.
+    name: musl (Alpine, Nim 2.4.2)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      ALPINE_IMAGE: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+      NIM_VERSION: 2.4.2
+      NIM_SHA256: b28bf4da1fce46dba9d16685c981b3d5e98de8db1b60d66f279b0bd2af2d8211
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cache the musl Nim build
+        id: nim-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .nim-musl
+          key: ${{ runner.os }}-nim-musl-${{ env.NIM_VERSION }}-${{ env.NIM_SHA256 }}-${{ env.ALPINE_IMAGE }}
       - name: Cache Nimble packages
-        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .nimble-musl
-          key: ${{ runner.os }}-nimble-musl-2.2.6-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml') }}
-          restore-keys: ${{ runner.os }}-nimble-musl-2.2.6-
+          key: ${{ runner.os }}-nimble-musl-${{ env.NIM_VERSION }}-${{ hashFiles('qummy.nimble', '.github/workflows/ci.yml', '.github/actions/setup-nim-deps/pins.txt') }}
+          restore-keys: ${{ runner.os }}-nimble-musl-${{ env.NIM_VERSION }}-
+      - name: Build Nim from source on musl
+        # The tarball bundles the C sources and dist/nimble, so the build
+        # needs no git clone. koch builds nimble from the bundled copy.
+        if: steps.nim-cache.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm -e NIM_VERSION -e NIM_SHA256 \
+            -v "$PWD/.nim-musl:/opt/nim-out" -w /tmp "$ALPINE_IMAGE" \
+            sh -euc 'apk add --no-cache build-base curl xz git
+              archive="nim-$NIM_VERSION.tar.xz"
+              curl -sSfL -o "$archive" "https://nim-lang.org/download/$archive"
+              echo "$NIM_SHA256  $archive" | sha256sum -c -
+              tar -xJf "$archive"
+              cd "nim-$NIM_VERSION"
+              sh build.sh
+              bin/nim c --hints:off -d:release koch
+              ./koch nimble
+              cp -a bin lib config /opt/nim-out/'
       - name: Test on musl
-        # The digest is the 2.2.6-alpine-regular image index (linux/amd64,
-        # arm64, armv7). A mutable tag would let the toolchain change under us
-        # between runs; 2.4.x has no Alpine image, so musl stays on 2.2.6.
-        #
-        # A portable subset, not `nimble test`. Included: the test that
-        # motivated the job plus the suites whose imports carry no
-        # glibc-specific assumptions and no AF_UNIX dependence (verified by
-        # import inspection; no Alpine Docker was available when this subset
-        # was chosen, so grow it by inspection, not by assumption):
-        # test_http, test_routers, test_helpers, test_middlewares,
-        # test_cookies. Excluded: test_unix_socket (AF_UNIX), test_sendfile
-        # (sendfile), and every suite not yet audited for musl. jsony is
-        # installed for test_helpers. tests/config.nims supplies
-        # --define:useMalloc and the src path for every suite, so no extra
-        # flags are needed here.
+        # Runs a musl-safe subset of tests (excluding AF_UNIX, sendfile, and
+        # unaudited suites). Inspect imports before adding suites here.
+        # The runtime pins plus jsony (for test_helpers) come from
+        # setup-nim-deps/pins.txt, installed by vetted commit (<name>@#<sha>);
+        # tests/config.nims supplies --define:useMalloc and the src path.
         run: |
           docker run --rm \
-            -v "$PWD:/src" -v "$PWD/.nimble-musl:/root/.nimble" -w /src \
-            "nimlang/nim:2.2.6-alpine-regular@sha256:a08886c1076a40085c83fd682dcf8384facb73bd7fcba30c156272634e315806" \
-            sh -c 'git config --global --add safe.directory "*" && nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" "jsony@1.1.6" && for t in test_overlappingrecv test_http test_routers test_helpers test_middlewares test_cookies; do nim c -r "tests/$t.nim" || exit 1; done'
+            -v "$PWD:/src" -v "$PWD/.nimble-musl:/root/.nimble" \
+            -v "$PWD/.nim-musl:/opt/nim:ro" -w /src "$ALPINE_IMAGE" \
+            sh -c 'apk add --no-cache build-base git openssl && export PATH="/opt/nim/bin:$PATH" && git config --global --add safe.directory "*" && nimble install -y $(sed -n -e "s/^runtime \([a-z]*\)@[0-9.]* /\1@#/p" -e "s/^test \(jsony\)@[0-9.]* /\1@#/p" .github/actions/setup-nim-deps/pins.txt) && for t in test_overlappingrecv test_http test_routers test_helpers test_middlewares test_cookies; do nim c -r "tests/$t.nim" || exit 1; done'

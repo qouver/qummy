@@ -5,11 +5,10 @@ when not defined(nimdoc):
 when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
-import qummy/common, qummy/health, qummy/internal, qummy/ip_limits,
-    qummy/lifecycle, qummy/listener, qummy/metrics, qummy/reactor,
-    qummy/response_io, qummy/server_types, qummy/shutdown_signals,
-    qummy/trusted_proxy, qummy/workers, std/[atomics, cpuinfo, locks,
-    monotimes, nativesockets, os, selectors, times],
+import qummy/private/[common, http_parse, internal, ip_limits, lifecycle,
+    listener, reactor, response_io, server_types, shutdown_signals, workers],
+    qummy/health, qummy/metrics, qummy/trusted_proxy, std/[atomics, cpuinfo,
+    locks, monotimes, nativesockets, os, selectors, times],
     webby/[httpheaders, queryparams]
 
 when defined(posix) and not defined(nimdoc):
@@ -29,9 +28,6 @@ export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.Server, server_types.ServerMetrics, server_types.metrics,
   server_types.`$`, server_types.hash, server_types.isResponded,
   server_types.allowedMethods
-{.push warning[Deprecated]: off.}
-export server_types.responded
-{.pop.}
 export response_io.send, response_io.close, response_io.respond,
   response_io.startStream, response_io.writeChunk, response_io.finish,
   response_io.upgradeToWebSocket, response_io.mergeResponseHeaders
@@ -39,20 +35,41 @@ export metrics.prometheusMetrics, metrics.formatPrometheus,
   metrics.metricsHandler
 export health.ReadinessCheck, health.healthHandler, health.readinessHandler
 
+proc rawPath*(request: Request): string {.raises: [], gcsafe.} =
+  ## The request path exactly as the client sent it: not percent-decoded and
+  ## with no dot-segment removal, so `/a%2F..%2Fb` stays `/a%2F..%2Fb`.
+  ## `request.path` decodes `%2F` to `/` and keeps `..` segments; a handler
+  ## that builds a file path from either must use a safe join.
+  let uri = request.uri
+  var authorityStart, start: int
+  if not targetAuthority(uri, authorityStart, start):
+    start = 0
+  var stop = start
+  while stop < uri.len and uri[stop] notin {'?', '#'}:
+    inc stop
+  uri[start ..< stop]
+
+proc log*(request: Request, level: LogLevel, args: varargs[string]) {.raises: [], gcsafe.} =
+  ## Sends a line to the log handler of the server that owns `request`, so
+  ## add-ons log the same way the bundled ones do. A nil handler drops it.
+  request.impl.server.log(level, args)
+
 proc isDraining*(server: Server): bool {.raises: [], gcsafe.} =
   ## True once `close()` has begun shutting the server down: the flag is
   ## stored before the drain wait starts, so a readiness probe flips to 503
   ## while in-flight requests are still being answered. A nil server
   ## reports true (fail closed). Lock-free: one atomic load.
-  server == nil or server.impl.drainingFlag.load(moAcquire)
+  server.serverDraining()
 
 proc close*(server: Server) {.raises: [], gcsafe.} =
   ## Cleanly stops and deallocates the server.
   ## In-flight request handler calls will be allowed to finish.
   ## No additional handler calls will be dispatched even if they are queued.
   ## Safe to call concurrently from multiple threads while the server is
-  ## running. Once `close` or `serve` has returned the handle is invalid —
-  ## do not call `close` again on it.
+  ## running. After `close` or `serve` returns, the handle is invalid; do not
+  ## call `close` on it again.
+  # serve() does not free the server while this count is nonzero.
+  server.impl.closesInFlight.atomicInc()
   # Before any state transition: a readiness probe must see the drain the
   # moment shutdown begins, not after the reactors wind down.
   server.impl.drainingFlag.store(true, moRelease)
@@ -62,6 +79,7 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
       if server.impl.lifecycleState.compareExchange(
         state, ssClosing.uint8, moAcquireRelease, moAcquire
       ):
+        server.impl.closesInFlight.atomicDec()
         server.destroy(true)
         return
     elif state == ssServing.uint8:
@@ -72,9 +90,11 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
           if r != nil and hasSelectEvent(r.shutdown):
             server.trigger(r.shutdown)
         server.impl.closeSignalingDone.store(true, moRelease)
-        return
+        break
     else:
-      return
+      break
+  # Last touch of server memory: once the count is 0, serve() may free it.
+  server.impl.closesInFlight.atomicDec()
 
 proc serve*(
   server: Server,
@@ -118,7 +138,7 @@ proc serve*(
       )
 
     server.startSecondaryReactors()
-  except Exception:
+  except CatchableError:
     server.abortStartup()
     raise currentExceptionAsQummyError()
 
@@ -165,7 +185,7 @@ proc serveUnix*(
           discard unlink(socketPath.cstring)
         raise newException(QummyError, "Unable to register the Unix listener")
       server.startSecondaryReactors()
-    except Exception:
+    except CatchableError:
       server.abortStartup()
       raise currentExceptionAsQummyError()
 
@@ -175,119 +195,46 @@ proc serveUnix*(
 
 proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
   ## Returns the default `ServerConfig` with production bounds and deadlines.
+  ## Only the two CPU-dependent thread counts are set here; every other
+  ## field takes the default declared on `ServerConfig`.
   ServerConfig(
     workerThreads: max(countProcessors() * 10, 1),
-    ioThreads: max(countProcessors(), 1),
-    inlineHandler: false,
-    tcpNoDelay: true,
-    maxHeadersLen: 8 * 1024,
-    maxBodyLen: 1024 * 1024,
-    maxMessageLen: 64 * 1024,
-    maxConnections: 4096,
-    maxQueuedTasks: 4096,
-    maxQueuedBytes: 4 * 1024 * 1024,
-    maxQueuedEventBytes: defaultMaxQueuedEventBytes,
-    maxAwaitingDispatch: defaultMaxAwaitingDispatch,
-    headerTimeout: 10.0,
-    bodyTimeout: 60.0,
-    idleTimeout: 10.0,
-    writeTimeout: 30.0,
-    websocketIdleTimeout: 0.0,
-    shutdownDrainTimeout: 10.0,
-    fileTransferTimeout: 300.0,
-    trustedProxies: @[],
-    maxConnectionsPerPeer: 0,
-    overloadRetryAfter: 1,
-    compressionThreshold: responseCompressionThreshold
-  )
-
-proc serverConfig*(
-  workerThreads = max(countProcessors() * 10, 1),
-  ioThreads = max(countProcessors(), 1),
-  inlineHandler = false,
-  tcpNoDelay = true,
-  maxHeadersLen = 8 * 1024,
-  maxBodyLen = 1024 * 1024,
-  maxMessageLen = 64 * 1024,
-  maxConnections = 4096,
-  maxQueuedTasks = 4096,
-  maxQueuedBytes = 4 * 1024 * 1024,
-  maxQueuedEventBytes = defaultMaxQueuedEventBytes,
-  maxAwaitingDispatch = defaultMaxAwaitingDispatch,
-  headerTimeout = 10.0,
-  bodyTimeout = 60.0,
-  idleTimeout = 10.0,
-  writeTimeout = 30.0,
-  websocketIdleTimeout = 0.0,
-  shutdownDrainTimeout = 10.0,
-  fileTransferTimeout = 300.0,
-  trustedProxies: seq[string] = @[],
-  maxConnectionsPerPeer = 0,
-  overloadRetryAfter = 1
-): ServerConfig {.raises: [], gcsafe, deprecated: "Construct ServerConfig(...) directly; serverConfig() will be removed in 0.14.0".} =
-  ## Convenience constructor: unset fields keep production defaults.
-  ##
-  ## `inlineHandler = true` runs handlers on the reactor threads: any
-  ## blocking call inside an inline handler stalls every connection on that
-  ## reactor until it returns. If a handler can block, keep the default.
-  ServerConfig(
-    workerThreads: workerThreads,
-    ioThreads: ioThreads,
-    inlineHandler: inlineHandler,
-    tcpNoDelay: tcpNoDelay,
-    maxHeadersLen: maxHeadersLen,
-    maxBodyLen: maxBodyLen,
-    maxMessageLen: maxMessageLen,
-    maxConnections: maxConnections,
-    maxQueuedTasks: maxQueuedTasks,
-    maxQueuedBytes: maxQueuedBytes,
-    maxQueuedEventBytes: maxQueuedEventBytes,
-    maxAwaitingDispatch: maxAwaitingDispatch,
-    headerTimeout: headerTimeout,
-    bodyTimeout: bodyTimeout,
-    idleTimeout: idleTimeout,
-    writeTimeout: writeTimeout,
-    websocketIdleTimeout: websocketIdleTimeout,
-    shutdownDrainTimeout: shutdownDrainTimeout,
-    fileTransferTimeout: fileTransferTimeout,
-    trustedProxies: trustedProxies,
-    maxConnectionsPerPeer: maxConnectionsPerPeer,
-    overloadRetryAfter: overloadRetryAfter
+    ioThreads: max(countProcessors(), 1)
   )
 
 proc validateTimeout(name: string, value: float64) {.raises: [QummyError], gcsafe.} =
   if value < 0.0 or value != value or value == Inf:
-    raise newException(QummyError, name & " must be finite and >= 0.0 (0.0 disables it)")
+    raise newException(QummyError, "ServerConfig." & name & " must be finite and >= 0.0 (0.0 disables it)")
 
 proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
   ## Strictly validates a `ServerConfig`, failing closed with `QummyError`
   ## on any negative timeout or invalid bound; `0.0` disables a timeout.
   if config.maxHeadersLen <= 0:
-    raise newException(QummyError, "maxHeadersLen must be > 0")
+    raise newException(QummyError, "ServerConfig.maxHeadersLen must be > 0")
   if config.maxBodyLen < 0:
-    raise newException(QummyError, "maxBodyLen must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxBodyLen must be >= 0")
   if config.maxMessageLen <= 0:
-    raise newException(QummyError, "maxMessageLen must be > 0")
+    raise newException(QummyError, "ServerConfig.maxMessageLen must be > 0")
   if config.ioThreads < 1 or config.ioThreads > int(high(uint16)):
-    raise newException(QummyError, "ioThreads must be between 1 and 65535")
+    raise newException(QummyError, "ServerConfig.ioThreads must be between 1 and 65535")
   if config.workerThreads < 0:
-    raise newException(QummyError, "workerThreads must be >= 0")
+    raise newException(QummyError, "ServerConfig.workerThreads must be >= 0")
   when not defined(qummyNoWorkers):
     if config.workerThreads == 0 and not config.inlineHandler:
       raise newException(
         QummyError,
-        "workerThreads must be >= 1 unless inlineHandler is true"
+        "ServerConfig.workerThreads must be >= 1 unless inlineHandler is true"
       )
   if config.maxConnections < 0:
-    raise newException(QummyError, "maxConnections must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxConnections must be >= 0")
   if config.maxQueuedTasks < 0:
-    raise newException(QummyError, "maxQueuedTasks must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxQueuedTasks must be >= 0")
   if config.maxQueuedBytes < 0:
-    raise newException(QummyError, "maxQueuedBytes must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxQueuedBytes must be >= 0")
   if config.maxQueuedEventBytes < 0:
-    raise newException(QummyError, "maxQueuedEventBytes must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxQueuedEventBytes must be >= 0")
   if config.maxAwaitingDispatch < 0:
-    raise newException(QummyError, "maxAwaitingDispatch must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxAwaitingDispatch must be >= 0")
   validateTimeout("headerTimeout", config.headerTimeout)
   validateTimeout("bodyTimeout", config.bodyTimeout)
   validateTimeout("idleTimeout", config.idleTimeout)
@@ -296,20 +243,20 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
   validateTimeout("shutdownDrainTimeout", config.shutdownDrainTimeout)
   validateTimeout("fileTransferTimeout", config.fileTransferTimeout)
   if config.maxConnectionsPerPeer < 0:
-    raise newException(QummyError, "maxConnectionsPerPeer must be >= 0")
+    raise newException(QummyError, "ServerConfig.maxConnectionsPerPeer must be >= 0")
   if config.overloadRetryAfter < 0:
-    raise newException(QummyError, "overloadRetryAfter must be >= 0")
+    raise newException(QummyError, "ServerConfig.overloadRetryAfter must be >= 0")
   if config.compressionThreshold < 0:
-    raise newException(QummyError, "compressionThreshold must be >= 0")
+    raise newException(QummyError, "ServerConfig.compressionThreshold must be >= 0")
   for proxy in config.trustedProxies:
     if proxy.len == 0:
-      raise newException(QummyError, "trustedProxies entries must not be empty")
+      raise newException(QummyError, "ServerConfig.trustedProxies entries must not be empty")
     if proxy != "unix":
       try:
         discard parseCidr(proxy)
       except ValueError:
         raise newException(
-          QummyError, "Invalid trustedProxies CIDR: " & proxy
+          QummyError, "ServerConfig.trustedProxies entry is not a valid CIDR: " & proxy
         )
 
 proc newServer*(
@@ -320,9 +267,10 @@ proc newServer*(
 ): Server {.raises: [QummyError].} =
   ## Creates a new HTTP/1.1 and WebSocket server.
   ##
-  ## Pass `config = serverConfig(...)` to override bounds, thread counts, or
-  ## deadlines from `defaultServerConfig()`; `validate(config)` runs strictly
-  ## fail-closed on any invalid bound or negative timeout.
+  ## Start from `defaultServerConfig()` and override fields. `ServerConfig()`
+  ## carries the same defaults except `workerThreads` and `ioThreads` (0),
+  ## which `validate(config)` rejects along with invalid bounds and negative
+  ## timeouts, raising `QummyError`.
   ##
   ## Handlers execute on worker threads unless `config.inlineHandler` is
   ## `true` (opt-in for fast, non-blocking handlers only; blocking I/O in an
@@ -366,13 +314,13 @@ proc newServer*(
         discard # Already rejected by validate()
 
   result.impl.workerThreads.setLen(workerThreads)
+  result.impl.workerCounters.setLen(workerThreads) # Before any worker claims a slot
   result.impl.reactors.setLen(ioThreadCount)
   if ioThreadCount > 1:
     result.impl.reactorThreads.setLen(ioThreadCount - 1)
 
   try:
     initLock(result.impl.websocketQueuesLock)
-    initLock(result.impl.requestPoolLock)
     result.impl.locksInitialized = true
     # One lane per reactor, capped by the worker count so no lane is left
     # without a worker to drain it. With no workers at all (inline-only or
@@ -385,7 +333,7 @@ proc newServer*(
     for i in 0 ..< workerThreads:
       createThread(result.impl.workerThreads[i], workerProc, result)
       inc result.impl.threadsStarted
-  except Exception:
+  except CatchableError:
     # Whatever was initialised is torn down before the failure is
     # reported: a half-built server is never handed back.
     result.destroy(true)
@@ -405,90 +353,14 @@ proc newInlineServer*(
   var cfg = config
   cfg.inlineHandler = true
   if websocketHandler == nil and
-    cfg.workerThreads == max(countProcessors() * 10, 1):
+    cfg.workerThreads == defaultServerConfig().workerThreads:
     cfg.workerThreads = 0
   newServer(handler, websocketHandler, logHandler, cfg)
 
-proc connectionsRejected*(server: Server): int {.raises: [], gcsafe.} =
-  ## Connections answered 503 because `maxConnections` was already reached.
-  server.impl.rejectedConnections.load(moRelaxed)
-
-proc activeWebSocketCount*(server: Server): int {.raises: [], gcsafe.} =
-  ## WebSocket connections currently tracked as active. One entry is added when
-  ## an upgrade is answered and removed at teardown; a peer that closes before
-  ## its handler upgrades leaves an entry behind, and the deadline sweep heals
-  ## it, so this returns to the number of live connections.
-  server.activeWebSocketsTotal()
-
-proc perPeerConnectionsRejected*(server: Server): int {.raises: [], gcsafe.} =
-  ## Connections answered 503 because one transport peer already held
-  ## `maxConnectionsPerPeer` connections.
-  server.impl.rejectedPerPeer.load(moRelaxed)
-
-proc tasksRejected*(server: Server): int {.raises: [], gcsafe.} =
-  ## Requests answered 503 and WebSockets closed because `maxQueuedTasks` was
-  ## already reached.
-  server.impl.rejectedTasks.load(moRelaxed)
-
-proc acceptFailureCount*(server: Server): int {.raises: [], gcsafe.} =
-  ## Calls to `accept` that failed, usually from fd exhaustion. There is no
-  ## socket to answer on this path: the counter and one rate-limited log
-  ## line are the whole record of it.
-  server.impl.acceptFailures.load(moRelaxed)
-
-proc slowConsumersClosed*(server: Server): int {.raises: [], gcsafe.} =
-  ## WebSocket connections closed because they stopped consuming: past
-  ## `maxQueuedBytes` queued, or sending past `maxQueuedEventBytes` with no
-  ## worker free. Each one was sent close code 1013.
-  server.impl.slowConsumerCloses.load(moRelaxed)
-
-proc websocketsDropped*(server: Server): int {.raises: [], gcsafe.} =
-  ## WebSocket connections whose queued events were dropped: the retry set
-  ## was full, or the connection was gone and its events outlived the retry
-  ## deadline. Bounded memory at the cost of an undelivered `onClose`.
-  server.impl.websocketsDropped.load(moRelaxed)
-
-proc retainedEventBytes*(server: Server): int {.raises: [], gcsafe.} =
-  ## Payload bytes of incoming WebSocket events queued and not yet handed
-  ## to the handler, bounded by `maxQueuedEventBytes` per connection. It
-  ## returns to 0 once events are delivered or dropped; a high RSS after
-  ## that is allocator high-water. Lock-free, so `metrics()` reads it too.
-  server.impl.retainedEventBytes.load(moRelaxed)
-
-proc eventBytesDropped*(server: Server): int {.raises: [], gcsafe.} =
-  ## Payload bytes of incoming WebSocket events dropped instead of
-  ## delivered: past `maxQueuedEventBytes`, past `maxAwaitingDispatch`, or
-  ## for a connection gone past the retry deadline.
-  server.impl.eventBytesDropped.load(moRelaxed)
-
-proc activeConnections*(server: Server): int {.raises: [], gcsafe.} =
-  ## Currently active client connections across all IO reactors.
-  server.impl.activeConnections.load(moRelaxed)
-
-proc queuedTaskCount*(server: Server): int {.raises: [], gcsafe.} =
-  ## Tasks currently queued and waiting for a worker thread.
-  server.impl.queuedTasks.load(moRelaxed)
-
-proc busyWorkerCount*(server: Server): int {.raises: [], gcsafe.} =
-  ## Worker threads currently executing a request or WebSocket task.
-  server.impl.busyWorkers.load(moRelaxed)
-
-proc requestsTotal*(server: Server): int {.raises: [], gcsafe.} =
-  ## Total HTTP requests dispatched to handlers since the server started.
-  server.impl.totalRequests.load(moRelaxed)
-
-proc bytesRead*(server: Server): int {.raises: [], gcsafe.} =
-  ## Total bytes read from client sockets across all IO reactors.
-  server.impl.totalBytesRead.load(moRelaxed)
-
-proc bytesWritten*(server: Server): int {.raises: [], gcsafe.} =
-  ## Total bytes written to client sockets across all IO reactors.
-  server.impl.totalBytesWritten.load(moRelaxed)
-
 proc waitUntilReady*(server: Server, timeout: float = 10) {.raises: [QummyError].} =
-  ## Blocks until the server is ready to receive requests or the timeout
-  ## (in seconds) has passed — useful in tests that must know the server is
-  ## ready before sending requests. Returns immediately if already ready.
+  ## Blocks until the server accepts requests or `timeout` seconds elapse.
+  ## Use this in tests before sending requests. Returns immediately if the
+  ## server is already ready.
   let start = getMonoTime()
   while true:
     if server.impl.serving.load(moAcquire):

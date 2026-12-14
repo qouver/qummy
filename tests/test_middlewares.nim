@@ -1,10 +1,7 @@
-## DX-2 / DX-4: `request.responseHeaders` merging and the opt-in middleware
-## suite. The merge rules matter more than the middlewares themselves: a wrong
-## `Set-Cookie` merge silently drops a session cookie, so both are pinned
-## end-to-end over a real socket here. Every request closes its connection so a
-## failing case reports the bytes it got instead of waiting out a read timeout.
+## DX-2 / DX-4: `request.responseHeaders` merging and the opt-in middleware suite, pinned
+## end-to-end over a real socket; a wrong `Set-Cookie` merge would silently drop a session cookie.
 
-import qummy, qummy/server_types, qummy/routers, qummy/middlewares, ./raw_tcp
+import qummy, qummy/private/server_types, qummy/routers, qummy/middlewares, ./raw_tcp
 import std/[atomics, json, locks, monotimes, os, sets, strutils, unicode]
 
 const port = Port(8141)
@@ -50,7 +47,16 @@ proc buildRouter(): Router =
   var router: Router
   var cors = defaultCorsConfig()
   cors.allowOrigins = @["https://app.test"]
-  router.use(corsMiddleware(cors))
+  let appCors = corsMiddleware(cors)
+  # The /wild and /default groups pin their own CORS configs, so the global
+  # app CORS skips them; everything else goes through it.
+  router.use(proc(request: Request, next: RequestHandler) {.gcsafe.} =
+    if request.path.startsWith("/wild/") or
+        request.path.startsWith("/default/"):
+      next(request)
+    else:
+      appCors(request, next)
+  )
   router.use(securityHeadersMiddleware())
   router.use(requestIdMiddleware())
   router.use(recoveryMiddleware())
@@ -70,18 +76,27 @@ proc buildRouter(): Router =
       request.respond(200, body = "scoped")
     )
   )
+  router.group("/wild", proc(g: var RouteGroup) =
+    var cfg = defaultCorsConfig()
+    cfg.allowOrigins = @["*"]
+    cfg.allowMethods = @[]
+    cfg.exposeHeaders = @["X-Exposed"]
+    cfg.maxAge = -1
+    g.use(corsMiddleware(cfg))
+    g.get("/item", proc(request: Request) {.gcsafe.} =
+      request.respond(200, body = "wild-ok")
+    )
+    g.options("/item", proc(request: Request) {.gcsafe.} =
+      request.respond(200, body = "wild-options")
+    )
+  )
+  router.group("/default", proc(g: var RouteGroup) =
+    g.use(corsMiddleware(defaultCorsConfig()))
+    g.options("/item", proc(request: Request) {.gcsafe.} =
+      request.respond(200, body = "default-options")
+    )
+  )
   router
-
-proc headerValues(raw: string, name: string): seq[string] =
-  ## Every header line with this name, in wire order, values trimmed.
-  for line in raw.split("\r\n"):
-    let idx = line.find(':')
-    if idx > 0 and cmpIgnoreCase(line[0 ..< idx], name) == 0:
-      result.add line[idx + 1 .. ^1].strip()
-
-proc headerValue(raw: string, name: string): string =
-  let values = headerValues(raw, name)
-  if values.len > 0: values[0] else: ""
 
 proc ask(requestLine: string, extra = ""): string =
   exchange(
@@ -99,7 +114,7 @@ proc clientProc() {.thread.} =
       "OPTIONS / HTTP/1.1",
       "Origin: https://app.test\r\nAccess-Control-Request-Method: POST\r\n"
     )
-    doAssert raw.contains("204"), raw
+    doAssert raw.contains("HTTP/1.1 204"), raw
     doAssert headerValue(raw, "Access-Control-Allow-Origin") == "https://app.test"
     doAssert headerValue(raw, "Access-Control-Allow-Methods").contains("GET")
     doAssert headerValue(raw, "Access-Control-Max-Age") == "600"
@@ -112,7 +127,7 @@ proc clientProc() {.thread.} =
       "OPTIONS / HTTP/1.1",
       "Origin: https://evil.test\r\nAccess-Control-Request-Method: POST\r\n"
     )
-    doAssert raw.contains("403"), raw
+    doAssert raw.contains("HTTP/1.1 403"), raw
     doAssert headerValues(raw, "Vary") == @["Origin"]
     doAssert headerValue(raw, "Access-Control-Allow-Origin") == ""
 
@@ -120,11 +135,11 @@ proc clientProc() {.thread.} =
     # Plain OPTIONS (no Origin) and OPTIONS with Origin but no
     # Access-Control-Request-Method are not CORS preflights.
     let plain = ask("OPTIONS /options-ok HTTP/1.1")
-    doAssert plain.contains("200"), plain
+    doAssert plain.contains("HTTP/1.1 200"), plain
     doAssert bodyOf(plain) == "custom-options", plain
 
     let noAcrm = ask("OPTIONS /options-ok HTTP/1.1", "Origin: https://app.test\r\n")
-    doAssert noAcrm.contains("200"), noAcrm
+    doAssert noAcrm.contains("HTTP/1.1 200"), noAcrm
     doAssert bodyOf(noAcrm) == "custom-options", noAcrm
 
   block multiValueMergeKeepsEveryVaryToken:
@@ -201,26 +216,26 @@ proc clientProc() {.thread.} =
 
   block recoveryAnswers500BeforeCommit:
     let raw = ask("GET /raise HTTP/1.1")
-    doAssert raw.contains("500"), raw
+    doAssert raw.contains("HTTP/1.1 500"), raw
 
   block recoveryPreservesProtocolErrors:
     let badReq = ask("GET /raise-bad-request HTTP/1.1")
-    doAssert badReq.contains("400"), badReq
-    doAssert not badReq.contains("500"), badReq
+    doAssert badReq.contains("HTTP/1.1 400"), badReq
+    doAssert not badReq.contains("HTTP/1.1 500"), badReq
 
     let wsVer = ask("GET /raise-ws-version HTTP/1.1")
-    doAssert wsVer.contains("426"), wsVer
+    doAssert wsVer.contains("HTTP/1.1 426"), wsVer
     doAssert headerValue(wsVer, "Sec-WebSocket-Version") == "13", wsVer
 
   block middlewaresReExportsRateLimit:
     let rl = newRateLimiter(defaultRateLimitConfig())
     doAssert rl != nil
-    rl.destroy()
+    rl.close()
 
   block recoveryDoesNotRewriteACommittedResponse:
     let raw = ask("GET /raise-after HTTP/1.1")
-    doAssert raw.contains("200"), raw
-    doAssert not raw.contains("500"), raw
+    doAssert raw.contains("HTTP/1.1 200"), raw
+    doAssert not raw.contains("HTTP/1.1 500"), raw
     doAssert raw.contains("committed")
 
   block wildcardWithCredentialsIsRejected:
@@ -230,9 +245,41 @@ proc clientProc() {.thread.} =
     doAssertRaises QummyError:
       discard corsMiddleware(bad)
 
+  # P1-13: Wildcard CORS without Origin still emits Access-Control-Allow-Origin: *
+  # and does not emit Vary: Origin (prevents CDN cache poisoning).
+  block wildcardWithoutOriginEmitsStar:
+    let raw = ask("GET /wild/item HTTP/1.1")
+    doAssert raw.contains("HTTP/1.1 200"), raw
+    doAssert headerValue(raw, "Access-Control-Allow-Origin") == "*", raw
+    doAssert headerValue(raw, "Access-Control-Expose-Headers") == "X-Exposed", raw
+    doAssert headerValues(raw, "Vary").len == 0, raw
+
+  # P2-10: Empty allowMethods, negative maxAge, and exposeHeaders on 204 preflight.
+  block preflightOmitsEmptyMethodsNegativeMaxAgeAndExposeHeaders:
+    let raw = ask(
+      "OPTIONS /wild/item HTTP/1.1",
+      "Origin: https://any.test\r\nAccess-Control-Request-Method: POST\r\n"
+    )
+    doAssert raw.contains("HTTP/1.1 204"), raw
+    doAssert headerValue(raw, "Access-Control-Allow-Origin") == "*", raw
+    doAssert headerValues(raw, "Access-Control-Allow-Methods").len == 0, raw
+    doAssert headerValues(raw, "Access-Control-Max-Age").len == 0, raw
+    doAssert headerValues(raw, "Access-Control-Expose-Headers").len == 0, raw
+
+  # P2-10: defaultCorsConfig() (empty allowOrigins) passes OPTIONS through.
+  block defaultCorsConfigPassesOptionsThrough:
+    let raw = ask(
+      "OPTIONS /default/item HTTP/1.1",
+      "Origin: https://any.test\r\nAccess-Control-Request-Method: POST\r\n"
+    )
+    doAssert raw.contains("HTTP/1.1 200"), raw
+    doAssert bodyOf(raw) == "default-options", raw
+    doAssert headerValues(raw, "Access-Control-Allow-Origin").len == 0, raw
+    doAssert headerValues(raw, "Vary").len == 0, raw
+
   block unusedMethodsAreStill405WithHeaders:
     let raw = ask("DELETE /multi HTTP/1.1")
-    doAssert raw.contains("405"), raw
+    doAssert raw.contains("HTTP/1.1 405"), raw
     doAssert headerValue(raw, "Allow").contains("POST")
     doAssert headerValue(raw, "X-Content-Type-Options") == "nosniff"
 
@@ -243,88 +290,11 @@ createThread(clientThread, clientProc)
 server.serve(port)
 joinThread(clientThread)
 
-# Additional CORS & recovery edge-case regression tests (P1-13, P2-10).
-const corsEdgePort = Port(8314)
-
-proc buildCorsEdgeRouter(): Router =
-  var router: Router
-  router.group("/wild", proc(g: var RouteGroup) =
-    var cfg = defaultCorsConfig()
-    cfg.allowOrigins = @["*"]
-    cfg.allowMethods = @[]
-    cfg.exposeHeaders = @["X-Exposed"]
-    cfg.maxAge = -1
-    g.use(corsMiddleware(cfg))
-    g.get("/item", proc(request: Request) {.gcsafe.} =
-      request.respond(200, body = "wild-ok")
-    )
-    g.options("/item", proc(request: Request) {.gcsafe.} =
-      request.respond(200, body = "wild-options")
-    )
-  )
-  router.group("/default", proc(g: var RouteGroup) =
-    g.use(corsMiddleware(defaultCorsConfig()))
-    g.options("/item", proc(request: Request) {.gcsafe.} =
-      request.respond(200, body = "default-options")
-    )
-  )
-  router
-
-let corsEdgeServer = newServer(buildCorsEdgeRouter())
-
-proc corsEdgeClientProc() {.thread.} =
-  corsEdgeServer.waitUntilReady()
-
-  proc askEdge(requestLine: string, extra = ""): string =
-    exchange(
-      corsEdgePort,
-      requestLine & "\r\nHost: localhost\r\nConnection: close\r\n" & extra & "\r\n"
-    )
-
-  # P1-13: Wildcard CORS without Origin still emits Access-Control-Allow-Origin: *
-  # and does not emit Vary: Origin (prevents CDN cache poisoning).
-  block wildcardWithoutOriginEmitsStar:
-    let raw = askEdge("GET /wild/item HTTP/1.1")
-    doAssert raw.contains("200"), raw
-    doAssert headerValue(raw, "Access-Control-Allow-Origin") == "*", raw
-    doAssert headerValue(raw, "Access-Control-Expose-Headers") == "X-Exposed", raw
-    doAssert headerValues(raw, "Vary").len == 0, raw
-
-  # P2-10: Empty allowMethods, negative maxAge, and exposeHeaders on 204 preflight.
-  block preflightOmitsEmptyMethodsNegativeMaxAgeAndExposeHeaders:
-    let raw = askEdge(
-      "OPTIONS /wild/item HTTP/1.1",
-      "Origin: https://any.test\r\nAccess-Control-Request-Method: POST\r\n"
-    )
-    doAssert raw.contains("204"), raw
-    doAssert headerValue(raw, "Access-Control-Allow-Origin") == "*", raw
-    doAssert headerValues(raw, "Access-Control-Allow-Methods").len == 0, raw
-    doAssert headerValues(raw, "Access-Control-Max-Age").len == 0, raw
-    doAssert headerValues(raw, "Access-Control-Expose-Headers").len == 0, raw
-
-  # P2-10: defaultCorsConfig() (empty allowOrigins) passes OPTIONS through.
-  block defaultCorsConfigPassesOptionsThrough:
-    let raw = askEdge(
-      "OPTIONS /default/item HTTP/1.1",
-      "Origin: https://any.test\r\nAccess-Control-Request-Method: POST\r\n"
-    )
-    doAssert raw.contains("200"), raw
-    doAssert bodyOf(raw) == "default-options", raw
-    doAssert headerValues(raw, "Access-Control-Allow-Origin").len == 0, raw
-    doAssert headerValues(raw, "Vary").len == 0, raw
-
-  corsEdgeServer.close()
-
-var corsEdgeThread: Thread[void]
-createThread(corsEdgeThread, corsEdgeClientProc)
-corsEdgeServer.serve(corsEdgePort)
-joinThread(corsEdgeThread)
-
 # P2-10: recoveryMiddleware with request.server == nil must not crash.
 block recoveryWithNilServerDoesNotCrash:
   let mw = recoveryMiddleware()
-  let req = cast[Request](allocShared0(sizeof(RequestObj)))
-  defer: deallocShared(req)
+  let req = newTestRequest()
+  defer: freeTestRequest(req)
   req.impl.server = nil
   req.impl.responseState = rsFresh
   mw(req, proc(r: Request) {.gcsafe.} =
@@ -337,7 +307,7 @@ block recoveryWithNilServerDoesNotCrash:
 
 # QW-1: accessLogMiddleware. Lines are captured through the server's
 # logHandler; the log runs in a `finally` after `next` returns, so a line can
-# land after the response bytes — assertions poll for the line they need
+# land after the response bytes; assertions poll for the line they need
 # instead of assuming it is already there.
 
 var
@@ -401,7 +371,7 @@ let accessLogServer = newServer(buildAccessLogRouter(), logHandler = captureLog)
 proc accessLogClientWorker() {.thread.} =
   for i in 0 ..< 10:
     let raw = askAccessLog("GET / HTTP/1.1")
-    doAssert raw.contains("200"), raw
+    doAssert raw.contains("HTTP/1.1 200"), raw
 
 proc accessLogClientProc() {.thread.} =
   accessLogServer.waitUntilReady()
@@ -410,7 +380,7 @@ proc accessLogClientProc() {.thread.} =
     let raw = askAccessLog(
       "GET / HTTP/1.1", "X-Request-Id: trace-1\r\nUser-Agent: test-agent\r\n"
     )
-    doAssert raw.contains("200"), raw
+    doAssert raw.contains("HTTP/1.1 200"), raw
     let line = waitForLine("method=GET")
     doAssert line.contains("path=/ status=200"), line
     doAssert line.contains("latency_ms="), line
@@ -422,20 +392,20 @@ proc accessLogClientProc() {.thread.} =
 
   block skipPathsBypass:
     let raw = askAccessLog("GET /healthz HTTP/1.1")
-    doAssert raw.contains("200"), raw
+    doAssert raw.contains("HTTP/1.1 200"), raw
     sleep(200) # The line would have landed by now if one were written.
     for line in capturedSnapshot():
       doAssert not line.contains("path=/healthz"), line
 
   block exceptionPathIsLogged:
     let raw = askAccessLog("GET /raise HTTP/1.1")
-    doAssert raw.contains("500"), raw
+    doAssert raw.contains("HTTP/1.1 500"), raw
     let line = waitForLine("path=/raise")
     doAssert line.contains("status=500"), line
 
   block queryStringIsOffByDefault:
     let raw = askAccessLog("GET /?token=secret123 HTTP/1.1")
-    doAssert raw.contains("200"), raw
+    doAssert raw.contains("HTTP/1.1 200"), raw
     sleep(200)
     for line in capturedSnapshot():
       doAssert not line.contains("token"), line
@@ -443,7 +413,7 @@ proc accessLogClientProc() {.thread.} =
 
   block logInjectionIsEscaped:
     let raw = askAccessLog("GET /inj%0d%0aX-Forged:%20yes HTTP/1.1")
-    doAssert raw.contains("404"), raw
+    doAssert raw.contains("HTTP/1.1 404"), raw
     let line = waitForLine("X-Forged")
     doAssert line.len > 0, "no log line for the injection attempt"
     doAssert line.contains("\\x0d\\x0a"), line
@@ -460,11 +430,11 @@ proc accessLogClientProc() {.thread.} =
       ("%c0%8a", "\\xc0\\x8a"),
     ]:
       let raw = askAccessLog("GET /inj" & payload & " HTTP/1.1")
-      doAssert raw.contains("404"), raw
+      doAssert raw.contains("HTTP/1.1 404"), raw
       let line = waitForLine(escaped)
       doAssert line.len > 0, "no escaped log line for " & payload
     let raw = askAccessLog("GET /caf%C3%A9 HTTP/1.1")
-    doAssert raw.contains("404"), raw
+    doAssert raw.contains("HTTP/1.1 404"), raw
     let cafe = waitForLine("path=/café")
     doAssert cafe.len > 0, "a valid UTF-8 path was not logged readably"
     for line in capturedSnapshot():
@@ -498,8 +468,8 @@ joinThread(accessLogThread)
 # `next` must propagate after the (skipped) log attempt.
 block accessLogWithNilServerDoesNotCrash:
   let mw = accessLogMiddleware()
-  let req = cast[Request](allocShared0(sizeof(RequestObj)))
-  defer: deallocShared(req)
+  let req = newTestRequest()
+  defer: freeTestRequest(req)
   req.impl.server = nil
   mw(req, proc(r: Request) {.gcsafe.} = discard)
   doAssertRaises ValueError:
@@ -546,7 +516,7 @@ proc accessLogJsonClientProc() {.thread.} =
     let raw = askAccessLogJson(
       "GET /?token=abc&x=1 HTTP/1.1", "X-Request-Id: req-9\r\n"
     )
-    doAssert raw.contains("200"), raw
+    doAssert raw.contains("HTTP/1.1 200"), raw
     let line = waitForLine("\"method\":\"GET\"")
     doAssert '\r' notin line and '\n' notin line, repr(line)
     let doc = parseJson(line) # Raises if the line is not valid JSON.
@@ -558,7 +528,7 @@ proc accessLogJsonClientProc() {.thread.} =
 
   block jsonEscapesControlCharsAndInvalidUtf8:
     let raw = askAccessLogJson("GET /inj%0d%0atab%09end HTTP/1.1")
-    doAssert raw.contains("404"), raw
+    doAssert raw.contains("HTTP/1.1 404"), raw
     let line = waitForLine("\\u000d")
     doAssert '\r' notin line, repr(line)
     let doc = parseJson(line)
@@ -566,7 +536,7 @@ proc accessLogJsonClientProc() {.thread.} =
     doAssert doc["status"].getInt == 404, line
 
     let raw2 = askAccessLogJson("GET /u%ffx HTTP/1.1")
-    doAssert raw2.contains("404"), raw2
+    doAssert raw2.contains("HTTP/1.1 404"), raw2
     let line2 = waitForLine("\\ufffd")
     let doc2 = parseJson(line2)
     doAssert doc2["path"].getStr == "/u\u{FFFD}x", repr(doc2["path"].getStr)
@@ -582,7 +552,7 @@ proc accessLogJsonClientProc() {.thread.} =
       ("%7f", "\\u007f"),
     ]:
       let raw = askAccessLogJson("GET /inj" & payload & " HTTP/1.1")
-      doAssert raw.contains("404"), raw
+      doAssert raw.contains("HTTP/1.1 404"), raw
       let line = waitForLine(escaped)
       doAssert line.len > 0, "no escaped JSON log line for " & payload
       let doc = parseJson(line)
@@ -592,13 +562,13 @@ proc accessLogJsonClientProc() {.thread.} =
     let csi = waitForLine("\"path\":\"/inj\\u009b\"")
     doAssert parseJson(csi)["path"].getStr == "/inj\u{009B}", repr(csi)
     let raw = askAccessLogJson("GET /caf%C3%A9 HTTP/1.1")
-    doAssert raw.contains("404"), raw
+    doAssert raw.contains("HTTP/1.1 404"), raw
     let cafe = waitForLine("path\":\"/café")
     doAssert cafe.len > 0, "a valid UTF-8 path was not logged readably"
 
   block jsonExceptionStillLogged:
     let raw = askAccessLogJson("GET /raise HTTP/1.1")
-    doAssert raw.contains("500"), raw
+    doAssert raw.contains("HTTP/1.1 500"), raw
     let line = waitForLine("\"path\":\"/raise\"")
     doAssert line.len > 0, "the raised exception was not logged"
     doAssert parseJson(line)["status"].getInt == 500, line
@@ -649,7 +619,7 @@ proc bodyLimitClientProc() {.thread.} =
     let raw = askBodyLimit(
       "POST /api/small HTTP/1.1", "Content-Length: 8\r\n", "12345678"
     )
-    doAssert raw.contains("200"), raw
+    doAssert raw.contains("HTTP/1.1 200"), raw
     doAssert bodyOf(raw) == "got:12345678", raw
 
   block oneByteOverIs413AndHandlerNeverRuns:
@@ -667,7 +637,7 @@ proc bodyLimitClientProc() {.thread.} =
     let raw = askBodyLimit("POST /zero/z HTTP/1.1", "Content-Length: 1\r\n", "x")
     doAssert raw.contains("HTTP/1.1 413"), raw
     let empty = askBodyLimit("POST /zero/z HTTP/1.1", "Content-Length: 0\r\n")
-    doAssert empty.contains("200"), empty
+    doAssert empty.contains("HTTP/1.1 200"), empty
     doAssert bodyOf(empty) == "zero-ok", empty
 
   bodyLimitServer.close()

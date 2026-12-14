@@ -30,22 +30,12 @@ proc encodeClose(code: int, reason = ""): string =
   for i, c in reason:
     result[2 + i] = c
 
-proc closeCode(list: seq[ServerFrame]): int =
-  for frame in list:
-    if frame.opcode == 0x8:
-      if frame.payload.len == 0:
-        return 0
-      if frame.payload.len < 2:
-        return -2
-      return (frame.payload[0].uint8.int shl 8) or frame.payload[1].uint8.int
-  -1
-
 proc sendCloseAndExpect(payload: string, expectedCode: int, label: string) =
   let socket = openTcpSocket(port)
   try:
     doAssert socket.handshake().startsWith("HTTP/1.1 101")
     socket.sendAll(clientFrame(0x8, payload))
-    let bytes = socket.readFor(2000)
+    let bytes = socket.recvFor(2000)
     let got = closeCode(frames(bytes))
     doAssert got == expectedCode,
       label & ": expected Close " & $expectedCode & ", got " & $got & " (" & repr(bytes) & ")"

@@ -1,12 +1,12 @@
-version     = "0.13.0"
+version     = "0.14.0"
 author      = "Ryan Oldenburg, Fredianto"
 description = "Multithreaded HTTP 1.1 + WebSocket server (maintained fork of Mummy)"
 license     = "MIT"
 
 srcDir = "src"
 
-requires "nim >= 2.2.6"
-requires "zippy >= 0.10.20"
+requires "nim >= 2.4.2"
+requires "zippy#e41dfa36a19d739a2be7493211decadbe451031d"
 requires "webby >= 0.2.1"
 requires "crunchy >= 0.1.11"
 

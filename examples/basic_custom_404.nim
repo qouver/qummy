@@ -1,4 +1,4 @@
-import qummy, qummy/routers
+import qummy, qummy/routers, qummy/helpers
 
 ## This example shows how to return a custom response for requests
 ## that do not have a matching route (return a 404).
@@ -6,7 +6,6 @@ import qummy, qummy/routers
 ## `errorHandler` (500) responses.
 
 proc custom404(request: Request) =
-  ## This is a custom 404 handler
   const body = "<h1>I'm not here</h1>"
 
   var headers: HttpHeaders
@@ -19,16 +18,12 @@ proc custom404(request: Request) =
     request.respond(404, headers, body)
 
 proc indexHandler(request: Request) =
-  var headers: HttpHeaders
-  headers["Content-Type"] = "text/plain"
-  request.respond(200, headers, "Hello, World!")
+  request.respondText(200, "Hello, World!")
 
 var router: Router
 
-# Custom 404 handler
 router.notFoundHandler = custom404
 
-# Normal routes
 router.get("/", indexHandler)
 
 let server = newServer(router)

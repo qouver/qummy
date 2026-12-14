@@ -1,8 +1,6 @@
-## Regression tests for P1-06, P1-07, P1-08, P1-16 (101), P2-01 (304/204/1xx):
-## - Chunk extension bare LF/CR/CTL rejection & trailer field-line validation
-## - HTTP/1.0 duplicate/invalid Host & Transfer-Encoding rejection
-## - 101 Switching Protocols exempt from `Connection: Upgrade, close` clobber
-## - 304/204/1xx omit auto Content-Length and suppress message body
+## P1-06, P1-07, P1-08, P1-16, P2-01: chunk extension and trailer validation, HTTP/1.0 Host and
+## Transfer-Encoding rejection, absolute-form authority over Host, 101 exempt from
+## Connection: close, and 304/204/1xx carry no body.
 
 import qummy, ./raw_ws
 import std/[nativesockets, strutils]
@@ -25,6 +23,8 @@ proc handler(request: Request) {.gcsafe.} =
     request.respond(204, body = "must-not-appear")
   of "/ws":
     discard request.upgradeToWebSocket()
+  of "/host":
+    request.respond(200, body = request.headers["Host"])
   else:
     request.respond(200, body = "ok")
 
@@ -87,18 +87,31 @@ try:
   # 3. P1-07: HTTP/1.0 duplicate Host & malformed Host rejected; 0 or 1 valid Host allowed.
   block:
     let dup = exchange(port,
-      "GET / HTTP/1.0\r\nHost: a\r\nHost: b\r\n\r\n"
+      "GET / HTTP/1.0\r\nHost: a\r\nHost: b\r\nConnection: close\r\n\r\n"
     )
     doAssert dup.startsWith("HTTP/1.1 400"), repr(dup)
     let bad = exchange(port,
-      "GET / HTTP/1.0\r\nHost: bad host\r\n\r\n"
+      "GET / HTTP/1.0\r\nHost: bad host\r\nConnection: close\r\n\r\n"
     )
     doAssert bad.startsWith("HTTP/1.1 400"), repr(bad)
-    let noHost = exchange(port, "GET / HTTP/1.0\r\n\r\n")
+    let noHost = exchange(port, "GET / HTTP/1.0\r\nConnection: close\r\n\r\n")
     doAssert noHost.startsWith("HTTP/1.1 200"), repr(noHost)
-    let oneHost = exchange(port, "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+    let oneHost = exchange(port, "GET / HTTP/1.0\r\nHost: example.com\r\nConnection: close\r\n\r\n")
     doAssert oneHost.startsWith("HTTP/1.1 200"), repr(oneHost)
   echo "  HTTP/1.0 Host validation: ok"
+
+  # 3b. An absolute-form target's authority replaces Host.
+  block:
+    let absolute = exchange(port,
+      "GET http://a.example/host HTTP/1.1\r\nHost: b.example\r\nConnection: close\r\n\r\n"
+    )
+    doAssert absolute.startsWith("HTTP/1.1 200") and bodyOf(absolute) == "a.example",
+      repr(absolute)
+    let userinfo = exchange(port,
+      "GET http://u@a.example/host HTTP/1.1\r\nHost: a.example\r\nConnection: close\r\n\r\n"
+    )
+    doAssert userinfo.startsWith("HTTP/1.1 400"), repr(userinfo)
+  echo "  absolute-form authority overrides Host: ok"
 
   # 4. P1-08: Transfer-Encoding on HTTP/1.0 rejected with 400.
   block:
@@ -149,7 +162,7 @@ try:
       "Host: localhost\r\n" &
       "Connection: Upgrade, close\r\n" &
       "Upgrade: websocket\r\n" &
-      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" &
+      "Sec-WebSocket-Key: " & nonce() & "\r\n" &
       "Sec-WebSocket-Version: 13\r\n\r\n"
     )
     let head = sock.readUntil("\r\n\r\n")
@@ -157,7 +170,7 @@ try:
     doAssert "Connection: Upgrade" in head, repr(head)
     doAssert "Connection: close" notin head, repr(head)
     sock.sendAll(clientFrame(0x1, "alive"))
-    let raw = sock.readFor(300)
+    let raw = sock.recvFor(300)
     let got = frames(raw)
     doAssert got.len >= 1 and got[0].opcode == 0x1 and got[0].payload == "echo:alive",
       "WebSocket dropped after 101 with Connection: Upgrade, close: " & repr(got)

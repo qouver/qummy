@@ -1,10 +1,4 @@
-## Stability row 2, part 2: a request past `maxQueuedTasks` is answered 503
-## instead of being queued. Before this, `postTask` appended with no bound, so
-## 5,000 queued requests held 94MB and every later request waited behind them.
-##
-## The queue has to actually fill, so the pool is one worker and the handler is
-## slow on purpose: with `maxQueuedTasks = 2` the first request runs, two wait,
-## and the rest see 503 while being counted.
+## A request past `maxQueuedTasks` is answered 503 instead of being queued, and the rejection is counted.
 
 import qummy, ./raw_tcp, std/atomics, std/nativesockets, std/os, std/strutils
 
@@ -20,13 +14,10 @@ proc handler(request: Request) {.gcsafe.} =
   sleep(400)
   request.respond(200, body = "ok")
 
-let server = newServer(
-  handler,
-  config = serverConfig(
-    workerThreads = 1,
-    maxQueuedTasks = maxQueuedTasks
-  )
-)
+var cfg = defaultServerConfig()
+cfg.workerThreads = 1
+cfg.maxQueuedTasks = maxQueuedTasks
+let server = newServer(handler, config = cfg)
 
 var requesterThread: Thread[void]
 
@@ -54,8 +45,8 @@ proc requesterProc() {.thread.} =
 
     doAssert answered_503 > 0,
       "queue bound did not answer 503, all " & $requests & " were queued"
-    doAssert server.tasksRejected() == answered_503,
-      "rejected tasks not counted: counter " & $server.tasksRejected() &
+    doAssert server.metrics().tasksRejectedTotal == answered_503,
+      "rejected tasks not counted: counter " & $server.metrics().tasksRejectedTotal &
       ", 503s " & $answered_503
     echo "  " & $answered_200 & " answered 200, " & $answered_503 &
       " answered 503 past maxQueuedTasks " & $maxQueuedTasks

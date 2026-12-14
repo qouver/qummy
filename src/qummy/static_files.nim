@@ -5,22 +5,25 @@
 ## require it under the canonical root. Resolving the path first and opening
 ## after is a TOCTOU race a symlink swap wins; this direction closes it.
 
-import ./common, ./server_types, ./response_io, ./static_encoding, std/[
-  os, strutils, uri
+import ./private/common, ./private/server_types, ./private/response_io, std/[
+  os, strutils
 ], webby/httpheaders
 
 when defined(posix) and not defined(nimdoc):
-  import posix
+  import ./private/http_parse, ./private/static_encoding, posix
 
-const maxResolvedPathLen = 4096
+const
+  maxResolvedPathLen = 4096
+  defaultCacheControl = "public, max-age=3600"
 
 type
   StaticDirConfig* = object
-    indexFile*: string
-    allowDotfiles*: bool
-    cacheControl*: string
-    enableEtag*: bool
-    enableRange*: bool
+    ## `StaticDirConfig()` equals `defaultStaticDirConfig()`.
+    indexFile*: string = "index.html"
+    allowDotfiles*: bool = false
+    cacheControl*: string = defaultCacheControl
+    enableEtag*: bool = true
+    enableRange*: bool = true
     precompressedGzip*: bool = false
       ## Serve a `<path>.gz` sidecar when the client accepts `gzip`.
     precompressedBrotli*: bool = false
@@ -29,13 +32,7 @@ type
 proc defaultStaticDirConfig*(): StaticDirConfig {.raises: [], gcsafe.} =
   ## Returns the defaults `staticDirHandler` uses: no dotfiles, one hour of
   ## caching, and both `ETag` and `Range` handling on.
-  StaticDirConfig(
-    indexFile: "index.html",
-    allowDotfiles: false,
-    cacheControl: "public, max-age=3600",
-    enableEtag: true,
-    enableRange: true
-  )
+  StaticDirConfig()
 
 proc mimeTypeForExt*(ext: string): string {.raises: [], gcsafe.} =
   ## Returns the content type for a lower-case extension including the dot, or
@@ -114,6 +111,45 @@ when defined(posix) and not defined(nimdoc):
       if seg.len > 0 and seg != ".":
         dest.add seg
 
+  proc expandSymlink(
+    curFd: cint,
+    seg, root, canonicalRoot: string,
+    dirParts, parts: seq[string],
+    idx: int,
+    hopsLeft: var int,
+    nextParts: var seq[string]
+  ): bool {.raises: [].} =
+    ## Reads one symlink under `curFd` and resolves it into root-relative
+    ## `nextParts`, enforcing `hopsLeft` and root containment.
+    if hopsLeft <= 0:
+      return false
+    dec hopsLeft
+    var linkBuf = newString(maxResolvedPathLen)
+    let n = readlinkatFd(curFd, seg.cstring, linkBuf.cstring, linkBuf.len)
+    if n <= 0 or n >= linkBuf.len:
+      return false
+    linkBuf.setLen(n)
+    nextParts.setLen(0)
+    if linkBuf[0] == '/':
+      if linkBuf.startsWith(canonicalRoot):
+        linkBuf = linkBuf[canonicalRoot.len .. ^1]
+      elif linkBuf == root:
+        linkBuf.setLen(0)
+      else:
+        return false
+    else:
+      nextParts = dirParts
+    for s in linkBuf.split('/'):
+      if s == "..":
+        if nextParts.len == 0:
+          return false
+        nextParts.setLen(nextParts.len - 1)
+      elif s.len > 0 and s != ".":
+        nextParts.add s
+    for k in idx + 1 ..< parts.len:
+      nextParts.add parts[k]
+    true
+
   proc resolveStaticFile(
     rootDir: string,
     relativePath: string,
@@ -181,38 +217,17 @@ when defined(posix) and not defined(nimdoc):
         # rejected even on POSIX targets with no descriptor-path lookup.
         return
       if S_ISLNK(statBuf.st_mode):
-        if hopsLeft <= 0:
-          return
-        dec hopsLeft
-        var linkBuf = newString(maxResolvedPathLen)
-        let n = readlinkatFd(curFd, seg.cstring, linkBuf.cstring, linkBuf.len)
-        if n <= 0 or n >= linkBuf.len:
-          return
-        linkBuf.setLen(n)
         var nextParts: seq[string]
-        if linkBuf[0] == '/':
-          if linkBuf.startsWith(canonicalRoot):
-            linkBuf = linkBuf[canonicalRoot.len .. ^1]
-          elif linkBuf == root:
-            linkBuf.setLen(0)
-          else:
-            return
-        else:
-          nextParts = dirParts
-        for s in linkBuf.split('/'):
-          if s == "..":
-            if nextParts.len == 0:
-              return
-            nextParts.setLen(nextParts.len - 1)
-          elif s.len > 0 and s != ".":
-            nextParts.add s
-        for k in idx + 1 ..< parts.len:
-          nextParts.add parts[k]
+        if not expandSymlink(
+          curFd, seg, root, canonicalRoot, dirParts, parts, idx, hopsLeft,
+          nextParts
+        ):
+          return
         if curFd != rootFd:
           closeFd(curFd)
           curFd = rootFd
         dirParts.setLen(0)
-        parts = nextParts
+        parts = move nextParts
         idx = 0
         if parts.len == 0 and not tryAppendIndex():
           return
@@ -315,8 +330,8 @@ proc parseRange(
         return (416, 0'i64, 0'i64)
       last = min(last, size - 1)
   except ValueError:
-    # PERF-6: an overflowing or non-numeric bound is not "the whole file"; the
-    # range is ignored exactly like a malformed one.
+    # An overflowing or non-numeric bound is not "the whole file"; the range
+    # is ignored exactly like a malformed one.
     return
   if first >= size:
     return (416, 0'i64, 0'i64)
@@ -327,7 +342,7 @@ when defined(posix) and not defined(nimdoc):
     request: Request,
     headers: sink HttpHeaders = emptyHttpHeaders()
   ) {.raises: [], gcsafe.} =
-    # PERF-3: out of descriptors is the server's condition, not a 404.
+    # Out of descriptors is the server's condition, not a 404.
     if request.impl.server != nil and request.impl.server.config.overloadRetryAfter > 0:
       headers["Retry-After"] = $request.impl.server.config.overloadRetryAfter
     request.respond(503, headers)
@@ -339,7 +354,7 @@ when defined(posix) and not defined(nimdoc):
     mtime: int64,
     filePathForMime: string,
     headers: sink HttpHeaders,
-    defaultCacheControl: string,
+    cacheControl: string,
     enableEtag: bool,
     enableRange: bool,
     etagVariant = ""
@@ -352,15 +367,15 @@ when defined(posix) and not defined(nimdoc):
     if headers["Content-Type"].len == 0:
       headers["Content-Type"] =
         mimeTypeForExt(splitFile(filePathForMime).ext.toLowerAscii)
-    if headers["Cache-Control"].len == 0 and defaultCacheControl.len > 0:
-      headers["Cache-Control"] = defaultCacheControl
+    if headers["Cache-Control"].len == 0 and cacheControl.len > 0:
+      headers["Cache-Control"] = cacheControl
     headers["Accept-Ranges"] = if enableRange: "bytes" else: "none"
 
     var etag = ""
     if enableEtag:
       etag = weakEtag(size, mtime, etagVariant)
       headers["ETag"] = etag
-      headers["Last-Modified"] = httpDateOf(mtime)
+      headers["Last-Modified"] = formatHttpDate(mtime)
 
     # RFC 9110 13.1.2 / 13.1.3: If-None-Match takes precedence over
     # If-Modified-Since; evaluate If-Modified-Since whenever If-None-Match is absent.
@@ -386,9 +401,7 @@ when defined(posix) and not defined(nimdoc):
       let ifRange = request.headers["If-Range"].strip()
       let useRange =
         if ifRange.len == 0: true
-        elif ifRange.startsWith("W/"): false
-        elif ifRange.startsWith("\""):
-          etag.len > 0 and not etag.startsWith("W/") and ifRange == etag
+        elif ifRange.startsWith("W/") or ifRange.startsWith("\""): false
         else:
           let parsedDate = parseHttpDate(ifRange)
           parsedDate >= 0 and parsedDate == mtime
@@ -442,7 +455,7 @@ proc respondFile*(
       return
     request.serveOpenedFile(
       fd, statBuf.st_size.int64, statBuf.st_mtim.tv_sec.int64,
-      filePath, headers, "public, max-age=3600", enableEtag, enableRange
+      filePath, headers, defaultCacheControl, enableEtag, enableRange
     )
   else:
     # Windows has no sendfile path here; read the file and answer normally.
@@ -476,20 +489,15 @@ proc staticDirHandler*(
         else:
           urlPrefix
     result = proc(request: Request) {.gcsafe.} =
-      if request.httpMethod notin ["GET", "HEAD"]:
+      if request.httpMethod != "GET" and request.httpMethod != "HEAD":
         var allowHeaders: HttpHeaders
         allowHeaders["Allow"] = "GET, HEAD"
         request.respond(405, allowHeaders)
         return
       var path = request.path
-      if path.len == 0 and request.uri.len > 0:
-        let stopAt = request.uri.find({'?', '#'})
-        let rawPath = if stopAt >= 0: request.uri[0 ..< stopAt] else: request.uri
-        try:
-          path = decodeUrl(rawPath, decodePlus = false)
-        except ValueError:
-          request.respond(400)
-          return
+      if path.len == 0:
+        request.respond(404)
+        return
       if prefix.len > 1:
         if not path.startsWith(prefix) or
           (path.len > prefix.len and path[prefix.len] != '/'):
@@ -500,9 +508,7 @@ proc staticDirHandler*(
       if path.contains('\0') or '\\' in path:
         request.respond(404)
         return
-      var relative = path
-      while relative.startsWith("/"):
-        relative = relative[1 .. ^1]
+      let relative = path.strip(leading = true, trailing = false, chars = {'/'})
       for segment in relative.split('/'):
         if segment == ".." or
           (not cfg.allowDotfiles and segment.len > 1 and segment[0] == '.'):
@@ -540,11 +546,11 @@ proc staticDirHandler*(
               resolved.relPath & (if coding == "br": ".br" else: ".gz"),
               sidecarCfg
             )
+            if sidecar.fd < 0 and sidecar.fdExhausted:
+              closeFd(resolved.fd)
+              request.respondFdExhausted(headers)
+              return
             if sidecar.fd < 0:
-              if sidecar.fdExhausted:
-                closeFd(resolved.fd)
-                request.respondFdExhausted(headers)
-                return
               continue
             headers["Content-Encoding"] = coding
             request.serveOpenedFile(

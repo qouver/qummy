@@ -24,9 +24,10 @@ proc handler(request: Request) =
     request.respond(200, body = "ok")
 
 block retryAfterAppearsOnEveryOverloadRejection:
-  let server = newServer(handler, config = serverConfig(
-    maxConnections = 1, overloadRetryAfter = 5
-  ))
+  var cfg = defaultServerConfig()
+  cfg.maxConnections = 1
+  cfg.overloadRetryAfter = 5
+  let server = newServer(handler, config = cfg)
   var clientThread: Thread[void]
   proc clientProc() {.thread.} =
     server.waitUntilReady()
@@ -36,7 +37,7 @@ block retryAfterAppearsOnEveryOverloadRejection:
     discard recvFor(held, 300)
     let refused = exchange(port,
       "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    doAssert refused.contains("503"), refused
+    doAssert refused.contains("HTTP/1.1 503"), refused
     doAssert refused.contains("Retry-After: 5"), refused
     doAssert refused.contains("Connection: close"), refused
     doAssert server.metrics().connectionsRejectedTotal >= 1
@@ -49,9 +50,10 @@ block retryAfterAppearsOnEveryOverloadRejection:
   joinThread(clientThread)
 
 block retryAfterCanBeDisabled:
-  let server = newServer(handler, config = serverConfig(
-    maxConnections = 1, overloadRetryAfter = 0
-  ))
+  var cfg = defaultServerConfig()
+  cfg.maxConnections = 1
+  cfg.overloadRetryAfter = 0
+  let server = newServer(handler, config = cfg)
   var clientThread: Thread[void]
   proc clientProc() {.thread.} =
     server.waitUntilReady()
@@ -60,7 +62,7 @@ block retryAfterCanBeDisabled:
     discard recvFor(held, 300)
     let refused = exchange(port,
       "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    doAssert refused.contains("503"), refused
+    doAssert refused.contains("HTTP/1.1 503"), refused
     doAssert not refused.contains("Retry-After"), refused
     held.close()
     server.close()
@@ -69,12 +71,10 @@ block retryAfterCanBeDisabled:
   joinThread(clientThread)
 
 block negativeRetryAfterIsRejected:
-  var raised = false
-  try:
-    discard newServer(handler, config = serverConfig(overloadRetryAfter = -1))
-  except QummyError:
-    raised = true
-  doAssert raised
+  var cfg = defaultServerConfig()
+  cfg.overloadRetryAfter = -1
+  doAssertRaises QummyError:
+    discard newServer(handler, config = cfg)
 
 block statusCountersAndSnapshot:
   let server = newServer(handler)
@@ -98,8 +98,8 @@ block statusCountersAndSnapshot:
   joinThread(clientThread)
 
 block metricsIsReadableFromAnotherThreadWhileServing:
-  # The point is that `metrics()` takes no lock; if it did, this would deadlock
-  # against the reactor holding `websocketQueuesLock`.
+  # The point is that `metrics()` can be read from another thread while the
+  # server handles HTTP traffic, without waiting on the reactors.
   let server = newServer(handler)
   var clientThread: Thread[void]
   var stopPolling {.global.}: Atomic[bool]
@@ -119,12 +119,12 @@ block metricsIsReadableFromAnotherThreadWhileServing:
     let snapshot = server.metrics()
     doAssert snapshot.responses2xxTotal == 50, $snapshot.responses2xxTotal
     stopPolling.store(true)
+    joinThread(pollThread) # the poller calls metrics() until here; close frees the server
     server.close()
   createThread(pollThread, poller)
   createThread(clientThread, clientProc)
   server.serve(port)
   joinThread(clientThread)
-  joinThread(pollThread)
   doAssert polls.load() > 0
 
 echo "test_overload_shedding: PASS"

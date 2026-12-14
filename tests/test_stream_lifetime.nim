@@ -1,15 +1,12 @@
-## A ResponseStream is valid only until its handler returns; the server
-## terminates any stream still open at that point. A copy retained past the
-## return must be inert -- writeChunk false, finish a no-op -- in both the
-## worker (dispatched) and inline modes. Before this was enforced, the
-## retained copy's finish() read responseState out of the pooled Request
-## slot: with the slot already serving request B (whose handler is mid-stream,
-## so the slot reads rsStreaming), A's stale finish stamped B's request
-## rsResponded and B's own finish() then never sent its terminating chunk.
-## The /b assertions below fail on the old code every run.
+## A ResponseStream copy retained past its handler is inert (`writeChunk` false, finish a no-op)
+## in worker and inline modes, and never touches the stream the pooled slot serves next.
 
 import qummy, ./raw_tcp
 import std/[atomics, nativesockets, os]
+
+const
+  dispatchedPort = Port(8193)
+  inlinePort = Port(8194)
 
 var
   retained: ResponseStream
@@ -107,12 +104,13 @@ proc exercise(port: Port, mode: string) =
       mode & ": retained finish() broke the next stream: " & repr(second)
     echo "  ", mode, ": a finished request's retained stream cannot touch the next stream"
 
-let dispatchedServer = newServer(handler, config = serverConfig(
-  ioThreads = 1, workerThreads = 1
-))
-let inlineServer = newServer(handler, config = serverConfig(
-  ioThreads = 1, inlineHandler = true, workerThreads = 0
-))
+var cfg = defaultServerConfig()
+cfg.ioThreads = 1
+cfg.workerThreads = 1
+let dispatchedServer = newServer(handler, config = cfg)
+cfg.inlineHandler = true
+cfg.workerThreads = 0
+let inlineServer = newServer(handler, config = cfg)
 
 var requesterThread: Thread[void]
 
@@ -120,12 +118,12 @@ proc requesterProc() =
   dispatchedServer.waitUntilReady()
   bStarted.store(false)
   finishDone.store(false)
-  exercise(Port(8193), "dispatched")
+  exercise(dispatchedPort, "dispatched")
 
   inlineServer.waitUntilReady()
   bStarted.store(false)
   finishDone.store(false)
-  exercise(Port(8194), "inline")
+  exercise(inlinePort, "inline")
 
   echo "Done, shut down the servers"
   inlineServer.close()
@@ -133,10 +131,10 @@ proc requesterProc() =
 
 var inlineServeThread: Thread[void]
 proc inlineServeProc() {.thread.} =
-  inlineServer.serve(Port(8194))
+  inlineServer.serve(inlinePort)
 
 createThread(inlineServeThread, inlineServeProc)
 createThread(requesterThread, requesterProc)
-dispatchedServer.serve(Port(8193))
+dispatchedServer.serve(dispatchedPort)
 joinThread(requesterThread)
 joinThread(inlineServeThread)

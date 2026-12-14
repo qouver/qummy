@@ -2,7 +2,7 @@
 ## all payload lengths 0..32 and 1024 (including unaligned buffer offsets) plus
 ## an end-to-end WebSocket echo check.
 
-import qummy, qummy/internal, ./raw_ws
+import qummy, qummy/private/internal, ./raw_ws
 import std/nativesockets
 
 const
@@ -68,7 +68,9 @@ proc wsHandler(ws: WebSocket, event: WebSocketEvent, message: Message) {.gcsafe.
   if event == MessageEvent:
     ws.send(message.data, message.kind)
 
-let server = newServer(handler, wsHandler, config = serverConfig(workerThreads = 2))
+var cfg = defaultServerConfig()
+cfg.workerThreads = 2
+let server = newServer(handler, wsHandler, config = cfg)
 var requesterThread: Thread[void]
 
 proc requesterProc() {.thread.} =

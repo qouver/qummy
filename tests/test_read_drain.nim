@@ -1,16 +1,10 @@
-## A request larger than the initial receive buffer must complete in one
-## readiness event: the reactor drains what the kernel holds (bounded by
-## `maxReadDrainPerEvent`) instead of reading one bufferful per event-loop
-## pass. Before this, a 4 KiB POST took three passes — a full buffer, the
-## 99 bytes that fit after the header shift, then the grown remainder — and
-## at one reactor under load each extra pass cost a full pass of latency
-## (the O4 echo p99). These cases pin the behavior the drain has to keep:
-## bodies spanning the initial buffer, bodies past the drain cap, pipelined
-## bytes drained together, and a half-close right after the body.
+## A request larger than the initial receive buffer completes in one readiness
+## event: the reactor drains what the kernel holds, bounded by
+## `maxReadDrainPerEvent`. Covers bodies spanning the initial buffer, bodies past
+## the drain cap, pipelined bytes drained together, and a half-close after the body.
 
-import qummy, ./raw_tcp
-import std/nativesockets
-import std/times
+import qummy, qummy/private/server_types, ./raw_tcp
+import std/[monotimes, nativesockets]
 when defined(posix):
   import std/posix
 
@@ -39,18 +33,17 @@ proc handler(request: Request) {.gcsafe.} =
   else:
     request.respond(200, body = "[get " & request.path & "]")
 
-let server = newServer(
-  handler,
-  config = serverConfig(maxBodyLen = 4 * 1024 * 1024)
-)
+var cfg = defaultServerConfig()
+cfg.maxBodyLen = 4 * 1024 * 1024
+let server = newServer(handler, config = cfg)
 
 var requesterThread: Thread[void]
 
 proc requesterProc() =
   server.waitUntilReady()
 
-  block: # body + headers in one write, past the initial 4087-byte buffer
-    let body = patternBody(4096)
+  block: # body + headers in one write, past the initial receive buffer
+    let body = patternBody(initialRecvBufLen + 1)
     let socket = openTcpSocket(port)
     defer: socket.close()
     sendAll(socket,
@@ -59,8 +52,8 @@ proc requesterProc() =
     )
     let responses = recvUntilClose(socket)
     doAssert responseCount(responses) == 1, repr(responses)
-    doAssert "[ok 4096]" in responses, repr(responses)
-    echo "  4 KiB POST in one write: echoed intact"
+    doAssert ("[ok " & $body.len & "]") in responses, repr(responses)
+    echo "  ", body.len, "-byte POST in one write: echoed intact"
 
   block: # body past the per-event drain cap completes across events
     let body = patternBody(bigBodyLen)
@@ -103,14 +96,14 @@ proc requesterProc() =
       )
       doAssert shutdown(socket, SHUT_WR) == 0
       let
-        closeStart = epochTime()
+        closeStart = getMonoTime().ticks
         responses = recvUntilClose(socket)
       doAssert responseCount(responses) == 1, repr(responses)
       doAssert "[ok 8192]" in responses, repr(responses)
       # The close must come from the re-reported EOF, not from recvUntilClose
       # giving up after its 3 s silence timeout; a soft pin here would let a
       # lost deferred-EOF regression pass.
-      doAssert epochTime() - closeStart < 2.5,
+      doAssert getMonoTime().ticks - closeStart < 2_500_000_000,
         "close came from the read timeout, not the re-reported EOF"
       echo "  8 KiB POST then shutdown(SHUT_WR): answered, then closed"
 

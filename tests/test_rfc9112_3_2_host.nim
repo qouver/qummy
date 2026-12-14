@@ -4,7 +4,7 @@
 ## half of the request-smuggling class (CVE-2021-22960).
 
 import qummy, ./raw_tcp
-import std/atomics, std/os
+import std/atomics
 
 const port = Port(8104)
 
@@ -49,7 +49,6 @@ proc requesterProc() =
     doAssert "Content-Length: 0" in response, repr(response)
     doAssert "Connection: close" in response, repr(response)
     doAssert bodyOf(response) == "", repr(response)
-    sleep(50)
     doAssert handlerCalls.load(moRelaxed) == before,
       "a request with an empty Host reached the handler"
     echo "  empty Host: 400, handler not called"
@@ -65,7 +64,6 @@ proc requesterProc() =
     doAssert "Content-Length: 0" in response, repr(response)
     doAssert "Connection: close" in response, repr(response)
     doAssert bodyOf(response) == "", repr(response)
-    sleep(50)
     doAssert handlerCalls.load(moRelaxed) == before,
       "a comma-joined Host reached the handler"
     echo "  comma-joined Host \"a, b\": 400, handler not called"
@@ -120,7 +118,6 @@ proc requesterProc() =
       "GET /x HTTP/1.1\r\nHost: " & badHost & "\r\nConnection: close\r\n\r\n"
     )
     doAssert response.startsWith("HTTP/1.1 400"), badHost & ": " & repr(response)
-    sleep(20)
     doAssert handlerCalls.load(moRelaxed) == before,
       "malformed Host " & badHost & " reached handler"
     echo "  malformed Host ", repr(badHost), ": 400"

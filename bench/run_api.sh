@@ -17,6 +17,8 @@
 # kernel, different numbers. BENCH_VIRT_NOTE, when set (bench/
 # run_linux_container.sh sets it), is recorded as a `virtualization` row in
 # the machine table so container numbers cannot be mistaken for bare metal.
+# The run refuses to start at 1-minute loadavg >= 4 and records the start and
+# end load; see the host load guard in bench/lib.sh for BENCH_LOADAVG_FORCE.
 set -eu
 
 WRK_RUNS=${WRK_RUNS:-3}
@@ -25,6 +27,7 @@ export PORT
 SCENARIOS="hello json echo mix churn"
 # shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/bench/lib.sh"
 SHA=$(git -C "$ROOT" rev-parse HEAD)
 DATE=$(date -u '+%Y%m%d')
 OUT=$ROOT/bench/results/api-$SHA-$DATE.md
@@ -37,14 +40,6 @@ SERVER_PID=
 RSS_SAMPLER_PID=
 LOG=
 
-stop_rss_sampler() {
-  if [ -n "$RSS_SAMPLER_PID" ]; then
-    kill "$RSS_SAMPLER_PID" 2>/dev/null || true
-    wait "$RSS_SAMPLER_PID" 2>/dev/null || true
-    RSS_SAMPLER_PID=
-  fi
-}
-
 cleanup() {
   stop_rss_sampler
   if [ -n "$SERVER_PID" ]; then
@@ -56,11 +51,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-
-die() {
-  echo "bench: $*" >&2
-  exit 1
-}
 
 case $WRK_RUNS in
   ''|*[!0-9]*) die "WRK_RUNS must be a positive integer, got '$WRK_RUNS'" ;;
@@ -85,86 +75,12 @@ command -v wrk >/dev/null 2>&1 || die "wrk not found.
 This script does not skip the benchmark when wrk is missing."
 command -v nim >/dev/null 2>&1 || die "nim not found: https://nim-lang.org/install.html"
 command -v curl >/dev/null 2>&1 || die "curl not found; it verifies every endpoint before benchmarking."
+load_gate_start
 
 mkdir -p "$BIN" "$ROOT/bench/results"
 : > "$RAW"
 : > "$SKIPPED"
 : > "$TABLE"
-
-# rss_kb <pid>: resident set size in KiB (`ps` reports KiB on macOS and Linux).
-rss_kb() {
-  ps -o rss= -p "$1" 2>/dev/null | awk '
-    NF && $1 ~ /^[0-9]+$/ { v = $1; exit }
-    END { print (v != "" ? v : 0) }'
-}
-
-# sample_rss <pid> <out> <initial_peak>: polls server RSS while alive and keeps
-# the highest KiB observed in <out>.
-sample_rss() {
-  pid=$1
-  out=$2
-  peak=$3
-  while kill -0 "$pid" 2>/dev/null; do
-    rss=$(rss_kb "$pid")
-    if [ "$rss" -gt "$peak" ]; then
-      peak=$rss
-      printf '%s\n' "$peak" > "$out.tmp" 2>/dev/null &&
-        mv -f "$out.tmp" "$out" 2>/dev/null || true
-    fi
-    sleep 0.2
-  done
-}
-
-# wrk_percentile <pct> <wrk_output>: extracts latency token (e.g. "1.23ms") for
-# <pct> ("50%" / "99%") from wrk's Latency Distribution block, or empty when
-# --latency was not passed.
-wrk_percentile() {
-  printf '%s\n' "$2" | awk -v pct="$1" '
-    /Latency Distribution/ { in_dist = 1; next }
-    in_dist && $1 == pct { print $2; exit }
-    in_dist && NF != 2 { in_dist = 0 }'
-}
-
-port_open() {
-  if command -v nc >/dev/null 2>&1; then
-    nc -z 127.0.0.1 "$PORT" >/dev/null 2>&1
-  else
-    python3 -c "import socket,sys
-s=socket.socket(); s.settimeout(0.2)
-sys.exit(0 if s.connect_ex(('127.0.0.1',$PORT))==0 else 1)" 2>/dev/null
-  fi
-}
-
-wait_port_open() {
-  i=0
-  while [ "$i" -lt 150 ]; do
-    port_open && return 0
-    i=$((i+1))
-    sleep 0.2
-  done
-  return 1
-}
-
-wait_port_closed() {
-  i=0
-  while [ "$i" -lt 75 ]; do
-    port_open || return 0
-    i=$((i+1))
-    sleep 0.2
-  done
-  echo "bench: port $PORT still open, quitting" >&2
-  exit 1
-}
-
-stop_server() {
-  stop_rss_sampler
-  if [ -n "$SERVER_PID" ]; then
-    kill "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-    SERVER_PID=
-  fi
-  wait_port_closed
-}
 
 # start_server <command...>: starts the server and waits for the port. On a
 # collision or a failed start it retries once before giving up.
@@ -192,53 +108,6 @@ start_server() {
   die "server never opened port $PORT"
 }
 
-# verify_server <label>: curls every endpoint once and asserts the byte
-# counts, so a server that answers the wrong body never reaches the table.
-verify_server() {
-  label=$1
-  hello=$(curl -sS "http://127.0.0.1:$PORT/") ||
-    die "$label: GET / failed"
-  [ "$hello" = "abcdefghijklmnopqrstuvwxyz" ] ||
-    die "$label: GET / body mismatch, expected the 26-byte alphabet"
-  json_len=$(curl -sS "http://127.0.0.1:$PORT/json" | wc -c | tr -d ' ')
-  [ "$json_len" = "961" ] ||
-    die "$label: GET /json returned $json_len bytes, expected 961"
-  probe='{"probe":"qummy-api-mix-roundtrip"}'
-  resp=$(printf '%s' "$probe" | curl -sS -X POST \
-    -H 'Content-Type: application/json' --data-binary @- \
-    "http://127.0.0.1:$PORT/echo") ||
-    die "$label: POST /echo failed"
-  [ "$resp" = "$probe" ] ||
-    die "$label: POST /echo round-trip mismatch"
-  big_len=$(head -c 4096 /dev/zero | tr '\000' 'e' | curl -sS -X POST \
-    -H 'Content-Type: application/json' --data-binary @- \
-    "http://127.0.0.1:$PORT/echo" | wc -c | tr -d ' ')
-  [ "$big_len" = "4096" ] ||
-    die "$label: POST /echo returned $big_len bytes for a 4096-byte body"
-  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/nope")
-  [ "$code" = "404" ] ||
-    die "$label: GET /nope returned $code, expected 404"
-  echo "bench: $label verified (26B /, 961B /json, echo round-trip, 404)" >&2
-}
-
-# wait_churn_settle: a real Connection: close churn run burns one client
-# port per request, and macOS holds the closed tuples in TIME_WAIT for 30 s;
-# back-to-back churn runs collapse once the 16k-port ephemeral range is spent
-# (the pre-fix suite never noticed: its churn rows were keep-alive hello).
-# Wait for the table to drain so every churn run starts fresh. Darwin-only:
-# the Linux container's loopback reuses tuples without this.
-wait_churn_settle() {
-  [ "$(uname -s)" = Darwin ] || return 0
-  i=0
-  while [ "$i" -lt 90 ]; do
-    tw=$(netstat -an 2>/dev/null | grep -c TIME_WAIT || true)
-    [ "$tw" -lt 2000 ] && return 0
-    i=$((i+1))
-    sleep 1
-  done
-  echo "bench: TIME_WAIT still ${tw:-unknown} after 90s, running anyway" >&2
-}
-
 # measure_scenario <label> <verify:yes|no> <scenario> <command...>
 #
 # Starts the server once, warms it up with a discarded 2 s wrk run, then
@@ -257,13 +126,13 @@ measure_scenario() {
   echo "bench: $label / $scen" >&2
   start_server "$@"
   if [ "$verify" = yes ]; then
-    verify_server "$label"
+    verify_api "$label"
   fi
   if [ "$scen" = churn ]; then
     wait_churn_settle
   fi
   SCENARIO=$scen wrk -t4 -c"$conns" -d2s -s "$LUA" \
-    "http://127.0.0.1:$PORT/" -- "$scen" >"$BIN/warmup.out" 2>&1 ||
+    "http://127.0.0.1:$PORT/" >"$BIN/warmup.out" 2>&1 ||
     { stop_server; die "wrk warmup failed against $label ($scen)"; }
   run=1
   while [ "$run" -le "$WRK_RUNS" ]; do
@@ -274,18 +143,16 @@ measure_scenario() {
     rss_init=$(rss_kb "$SERVER_PID")
     printf '%s\n' "$rss_init" > "$rss_file"
     sample_rss "$SERVER_PID" "$rss_file" "$rss_init" &
+    # shellcheck disable=SC2034 # read by stop_rss_sampler in lib.sh
     RSS_SAMPLER_PID=$!
     if ! SCENARIO=$scen wrk -t4 -c"$conns" -d10s --latency -s "$LUA" \
-         "http://127.0.0.1:$PORT/" -- "$scen" >"$BIN/wrk.out" 2>&1; then
+         "http://127.0.0.1:$PORT/" >"$BIN/wrk.out" 2>&1; then
       stop_server
       die "wrk failed against $label ($scen)"
     fi
     stop_rss_sampler
     raw=$(cat "$BIN/wrk.out")
-    if printf '%s\n' "$raw" | grep -q 'non-2xx responses'; then
-      stop_server
-      die "non-2xx responses from $label ($scen); refusing to record numbers"
-    fi
+    reject_non2xx "$raw" "non-2xx responses from $label ($scen); refusing to record numbers"
     rps=$(printf '%s\n' "$raw" | awk '/Requests\/sec:/ {print $2}')
     [ -n "$rps" ] || { stop_server; die "wrk printed no Requests/sec for $label ($scen)"; }
     printf '%s\n' "$rps" > "$BIN/rps_$run"
@@ -358,15 +225,12 @@ measure_server() {
   done
 }
 
-skip() {
-  printf '| %s | %s |\n' "$1" "$2" >> "$SKIPPED"
-}
-
 build_nim() {
   src=$1
   name=$2
-  # Same flags as bench/run.sh: httpbeast 0.4.1 dies with SIGSEGV at startup
-  # under -d:useMalloc, so every benchmark build opts out explicitly.
+  # Same flags as bench/run.sh: every benchmark build opts out of
+  # -d:useMalloc explicitly so it measures Nim's per-thread TLSF allocator
+  # (see the allocator notes in docs/benchmarks.md).
   nim c --hints:off -d:release --undef:useMalloc --mm:orc \
     --threads:on -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
 }
@@ -421,9 +285,10 @@ else
 fi
 
 # cargo caches the build, but the target dir lives under $BIN so the checkout
-# stays clean; the lock file cargo writes next to Cargo.toml is gitignored.
+# stays clean. --locked builds the committed Cargo.lock (bench/opponents.lock)
+# or fails, which skips the row.
 if command -v cargo >/dev/null 2>&1 &&
-   (cd "$dir/srv_api_axum" && CARGO_TARGET_DIR="$BIN/api-axum-target" cargo build --release) >>"$BIN/build.log" 2>&1; then
+   (cd "$dir/srv_api_axum" && CARGO_TARGET_DIR="$BIN/api-axum-target" cargo build --release --locked) >>"$BIN/build.log" 2>&1; then
   measure_server "axum" "$BIN/api-axum-target/release/srv_api_axum"
 else
   skip "axum" "no working cargo toolchain here"
@@ -437,6 +302,37 @@ if command -v zig >/dev/null 2>&1 &&
   measure_server "zig" "$BIN/zig-out/bin/srv_api_zig"
 else
   skip "zig" "no working zig toolchain here"
+fi
+
+# Optional opponents pinned in bench/opponents.lock. None of them is prefork;
+# a prefork row must say so in its label. GOTOOLCHAIN=local stops go from
+# downloading a newer toolchain than the one recorded below.
+if command -v go >/dev/null 2>&1 &&
+   (cd "$dir/srv_api_fasthttp" && GOTOOLCHAIN=local go build -mod=readonly \
+      -o "$BIN/api_fasthttp" .) >>"$BIN/build.log" 2>&1; then
+  measure_server "fasthttp" "$BIN/api_fasthttp"
+else
+  skip "fasthttp" "no go >= 1.26.0 with fasthttp v1.82.0 fetchable here"
+fi
+
+if command -v cargo >/dev/null 2>&1 &&
+   (cd "$dir/srv_api_mayminihttp" && CARGO_TARGET_DIR="$BIN/api-mayminihttp-target" \
+      cargo build --release --locked) >>"$BIN/build.log" 2>&1; then
+  measure_server "may_minihttp" "$BIN/api-mayminihttp-target/release/srv_api_mayminihttp"
+else
+  skip "may_minihttp" "no working cargo toolchain here"
+fi
+
+if build_nim "$dir/srv_api_mummy.nim" api_mummy; then
+  measure_server "mummy" "$BIN/api_mummy"
+else
+  skip "mummy" "mummy did not build; needs nimble install mummy 0.4.8"
+fi
+
+if build_nim "$dir/srv_api_httpbeast.nim" api_httpbeast; then
+  measure_server "httpbeast" "$BIN/api_httpbeast"
+else
+  skip "httpbeast" "httpbeast did not build; needs nimble install httpbeast 0.4.1"
 fi
 
 # The fastify module must resolve from bench/servers (its node_modules or an
@@ -461,12 +357,13 @@ fi
 nproc=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo unknown)
 subject=$(git -C "$ROOT" log -1 --format=%s "$SHA")
 tree=clean
-[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble)" ] || tree=dirty
+[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble bench/servers bench/api_mix.lua bench/lib.sh)" ] || tree=dirty
 
 go_version=$(go version 2>/dev/null || echo "not installed")
 node_version=$(node --version 2>/dev/null || echo "not installed")
 cargo_version=$(cargo --version 2>/dev/null || echo "not installed")
 zig_version=$(zig version 2>/dev/null || echo "not installed")
+loadavg_end=$(loadavg_now)
 
 {
   echo "# API-mix benchmark results"
@@ -475,6 +372,7 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
   echo "after that commit and the run date. Do not edit by hand, re-run the"
   echo "script."
   echo
+  quotable_banner
   echo "## Machine"
   echo
   echo "| Field | Value |"
@@ -486,6 +384,8 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
   echo "| uname | $(uname -srm) |"
   echo "| cpu | $cpu |"
   echo "| cpus | $nproc |"
+  echo "| loadavg at start | $LOADAVG_START (threshold $LOADAVG_MAX) |"
+  echo "| loadavg at end | $loadavg_end |"
   [ -z "${BENCH_VIRT_NOTE:-}" ] || echo "| virtualization | $BENCH_VIRT_NOTE |"
   echo "| nim | $(nim -v 2>/dev/null | head -1) |"
   echo "| go | $go_version |"
@@ -493,7 +393,8 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
   echo "| cargo | $cargo_version |"
   echo "| zig | $zig_version |"
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"
-  echo "| command | PORT=$PORT WRK_RUNS=$WRK_RUNS BENCH_QUMMY_MODE=$QUMMY_MODE${BENCH_QUMMY_IO:+ BENCH_QUMMY_IO=$BENCH_QUMMY_IO} ./bench/run_api.sh |"
+  echo "| opponents.lock | $(git -C "$ROOT" hash-object bench/opponents.lock) |"
+  echo "| command | PORT=$PORT WRK_RUNS=$WRK_RUNS BENCH_QUMMY_MODE=$QUMMY_MODE${BENCH_QUMMY_IO:+ BENCH_QUMMY_IO=$BENCH_QUMMY_IO}${QUMMY_WORKERS:+ QUMMY_WORKERS=$QUMMY_WORKERS} ./bench/run_api.sh |"
   echo "| qummy mode | $QUMMY_MODE |"
   [ -z "${BENCH_QUMMY_IO:-}" ] || echo "| qummy io threads | $BENCH_QUMMY_IO |"
   [ -z "${QUMMY_WORKERS:-}" ] || echo "| qummy workers | $QUMMY_WORKERS |"
@@ -527,7 +428,8 @@ zig_version=$(zig version 2>/dev/null || echo "not installed")
     echo "Numbers are loopback inside a container VM ($BENCH_VIRT_NOTE) and"
     echo "are not comparable to bare-metal Linux or to the macOS host files."
   else
-    echo "Numbers are loopback on one macOS machine and are not comparable to"
+    if [ "$(uname -s)" = Darwin ]; then os_name=macOS; else os_name=$(uname -s); fi
+    echo "Numbers are loopback on one $os_name machine and are not comparable to"
     echo "the Linux container table in docs/benchmarks.md."
   fi
   echo

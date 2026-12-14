@@ -1,6 +1,6 @@
 name: Dependency drift
 
-# Weekly supply-chain watcher for the five Nim dependencies. Dependabot has
+# Weekly supply-chain watcher for the six Nim dependencies. Dependabot has
 # no Nimble ecosystem (see dependabot.yml), so nothing else notices upstream
 # releases between releases of qummy itself. On drift this opens or updates
 # one issue titled "Dependency drift" and still exits green: drift is a
@@ -27,7 +27,9 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Compare floors against latest upstream tags
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -37,7 +39,7 @@ jobs:
           # upstream org names are verified against the package homepages
           # (recorded in docs/DEPENDENCIES.md).
           drift=""
-          for dep in zippy webby crunchy whisky jsony; do
+          for dep in zippy webby crunchy nimsimd whisky jsony; do
             case "$dep" in
               zippy)   repo=guzba/zippy ;;
               # treeform, not guzba: the Nimble registry (packages.json)
@@ -45,16 +47,26 @@ jobs:
               # mirror with no tags.
               webby)   repo=treeform/webby ;;
               crunchy) repo=guzba/crunchy ;;
+              nimsimd) repo=guzba/nimsimd ;;
               whisky)  repo=guzba/whisky ;;
               jsony)   repo=treeform/jsony ;;
             esac
-            floor=$(grep -E "\"$dep >= " qummy.nimble | sed -E 's/.*>= ([0-9.]+)"/\1/')
+            floor=$(grep -E "\"$dep >= " qummy.nimble | sed -E 's/.*>= ([0-9.]+)"/\1/' || true)
+            # A commit pin ("zippy#<sha>", DEP-001) or a transitive dependency
+            # (nimsimd) has no floor here: compare its pins.txt version, so
+            # the next tag shows up as drift (for zippy: return to ">=").
             if [ -z "$floor" ]; then
-              echo "no floor for $dep in qummy.nimble" >&2
+              floor=$(sed -nE "s/^[a-z]+ $dep@([0-9.]+).*/\1/p" .github/actions/setup-nim-deps/pins.txt)
+            fi
+            if [ -z "$floor" ]; then
+              echo "no floor for $dep in qummy.nimble or pins.txt" >&2
               exit 1
             fi
             # The tags endpoint pages newest first; 100 covers every repo here.
-            latest=$(gh api "repos/$repo/tags?per_page=100" --jq '.[].name' | sort -V | tail -n1)
+            # Filter to exact semver (stripping an optional leading 'v') so
+            # prereleases and non-semver tags do not skew sort -V.
+            latest=$(gh api "repos/$repo/tags?per_page=100" --jq '.[].name' \
+              | sed -nE 's/^v?([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -n1)
             if [ -z "$latest" ]; then
               echo "no tags returned for $repo" >&2
               exit 1
@@ -64,14 +76,33 @@ jobs:
             if [ "$floor" != "$latest" ] && [ "$newest" = "$latest" ]; then
               drift="${drift}- \`$dep\`: floor \`$floor\`, latest \`$latest\` ($repo)"$'\n'
             fi
+            # SEC-009: CI installs the vetted commit from pins.txt; report a
+            # pinned tag that no longer resolves to it (a re-pointed tag).
+            # A commit pin past its tag (zippy) is not the tag's commit.
+            pin=$(sed -nE "s/^[a-z]+ $dep@([0-9.]+) ([0-9a-f]{40})\$/\1 \2/p" .github/actions/setup-nim-deps/pins.txt)
+            if [ -z "$pin" ]; then
+              echo "no vetted commit for $dep in pins.txt" >&2
+              exit 1
+            fi
+            if ! grep -qE "\"$dep#[0-9a-f]{40}\"" qummy.nimble; then
+              tagsha=$(gh api "repos/$repo/commits/${pin% *}" --jq .sha)
+              echo "$dep: tag ${pin% *} -> $tagsha, vetted ${pin#* }"
+              if [ "$tagsha" != "${pin#* }" ]; then
+                drift="${drift}- \`$dep\`: tag \`${pin% *}\` now resolves to \`$tagsha\`, vetted \`${pin#* }\` ($repo)"$'\n'
+              fi
+            fi
           done
-          if [ -z "$drift" ]; then
-            echo "no drift: every floor equals the latest upstream tag"
-            exit 0
-          fi
-          body=$(printf 'Floors in `qummy.nimble` behind the latest upstream tags:\n\n%s\nCI pins and licences are recorded in `docs/DEPENDENCIES.md`; what a bump takes is analysed in `docs/RELEASING.md`.\n' "$drift")
           existing=$(gh issue list --state open --search '"Dependency drift" in:title' \
             --json number,title --jq '.[] | select(.title == "Dependency drift") | .number' | head -n1)
+          if [ -z "$drift" ]; then
+            echo "no drift: every floor equals the latest upstream tag and every pinned tag its vetted commit"
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --comment "Resolved: every floor in qummy.nimble matches the latest upstream tag."
+              echo "closed resolved issue #$existing"
+            fi
+            exit 0
+          fi
+          body=$(printf 'Floors in `qummy.nimble` behind the latest upstream tags, or pinned tags that moved off their vetted commit in `pins.txt`:\n\n%s\nCI pins and licences are recorded in `docs/DEPENDENCIES.md`; what a bump takes is analysed in `docs/RELEASING.md`.\n' "$drift")
           if [ -n "$existing" ]; then
             gh issue edit "$existing" --body "$body"
             echo "updated issue #$existing"

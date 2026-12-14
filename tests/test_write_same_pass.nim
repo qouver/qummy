@@ -1,12 +1,5 @@
-## Performance row 3: a queued response is written in the same select pass.
-##
-## A status line and a small body go out inside the pass that queued them; when
-## the socket would block, the rest is written from the Write event as before.
-## The damage a wrong fast path does is a short response: wrk counts complete
-## responses only, so a truncated body can still look like a pass there. This
-## test asserts the byte count a `Content-Length` promised, for a body large
-## enough to be written in pieces, with enough connections that some of them
-## block in the middle of a body.
+## A queued response is written in the same select pass without truncation: the byte count
+## matches `Content-Length` for bodies written in pieces across many connections.
 
 import qummy, ./raw_tcp
 import std/[monotimes, nativesockets, strutils]
@@ -29,8 +22,6 @@ proc handler(request: Request) {.gcsafe.} =
   if request.path == "/big":
     {.gcsafe.}:
       request.respond(200, body = body)
-  elif request.path == "/small":
-    request.respond(200, body = "small")
   else:
     request.respond(404)
 
@@ -66,7 +57,9 @@ body = newStringOfCap(bodyBytes)
 for i in 0 ..< bodyBytes:
   body.add char(ord('a') + i mod 26)
 
-server = newServer(handler, config = serverConfig(workerThreads = 100))
+var cfg = defaultServerConfig()
+cfg.workerThreads = 2 # the loop below is sequential
+server = newServer(handler, config = cfg)
 var serveThread: Thread[void]
 createThread(serveThread, serveProc)
 server.waitUntilReady()

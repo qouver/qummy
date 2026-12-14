@@ -7,9 +7,14 @@
 #
 #   ./bench/run.sh
 #
-# Tune with WRK_ARGS, WRK_RUNS, PORT and QUMMY_WORKERS. Results describe one
-# machine at one moment. Do not compare them with measurements from other
-# hardware.
+# Tune with WRK_ARGS, WRK_RUNS, PORT, QUMMY_WORKERS and QUMMY_IO_THREADS.
+# Unset, qummy runs the library default (ioThreads = nproc, workerThreads =
+# nproc * 10), plus a `qummy-inline` row (handlers on the reactor) for the
+# plain workload. Results describe one machine at one moment. Do not compare
+# them with measurements from other hardware.
+#
+# The run refuses to start at 1-minute loadavg >= 4; see the host load guard
+# in bench/lib.sh for BENCH_LOADAVG_FORCE (writes a NOT QUOTABLE file).
 set -eu
 
 # bash prints 0m10.030s and dash 10.03; the parser below accepts both.
@@ -22,6 +27,7 @@ PORT=${PORT:-8080}
 export PORT
 # shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/bench/lib.sh"
 SHA=$(git -C "$ROOT" rev-parse HEAD)
 OUT=$ROOT/bench/results/$SHA.md
 BIN=${TMPDIR:-/tmp}/qummy-bench-$$
@@ -32,14 +38,6 @@ CPU=$BIN/cpu.txt
 SERVER_PID=
 RSS_SAMPLER_PID=
 LOG=
-
-stop_rss_sampler() {
-  if [ -n "$RSS_SAMPLER_PID" ]; then
-    kill "$RSS_SAMPLER_PID" 2>/dev/null || true
-    wait "$RSS_SAMPLER_PID" 2>/dev/null || true
-    RSS_SAMPLER_PID=
-  fi
-}
 
 cleanup() {
   stop_rss_sampler
@@ -53,11 +51,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
-die() {
-  echo "bench: $*" >&2
-  exit 1
-}
-
 case $WRK_RUNS in
   ''|*[!0-9]*) die "WRK_RUNS must be a positive integer, got '$WRK_RUNS'" ;;
 esac
@@ -69,6 +62,8 @@ command -v wrk >/dev/null 2>&1 || die "wrk not found.
 This script does not skip the benchmark when wrk is missing."
 command -v nim >/dev/null 2>&1 || die "nim not found: https://nim-lang.org/install.html"
 command -v curl >/dev/null 2>&1 || die "curl not found: it verifies every server before a run is recorded"
+load_gate_start
+QUMMY_ENV="QUMMY_IO_THREADS=${QUMMY_IO_THREADS:-default} QUMMY_WORKERS=${QUMMY_WORKERS:-default}"
 
 mkdir -p "$BIN" "$ROOT/bench/results"
 : > "$TABLE"
@@ -90,40 +85,6 @@ cpu_seconds() {
       exit
     }
     END { if (!NF) printf "0" }'
-}
-
-# rss_kb <pid>: resident set size in KiB (`ps` reports KiB on macOS and Linux).
-rss_kb() {
-  ps -o rss= -p "$1" 2>/dev/null | awk '
-    NF && $1 ~ /^[0-9]+$/ { v = $1; exit }
-    END { print (v != "" ? v : 0) }'
-}
-
-# sample_rss <pid> <out> <initial_peak>: polls server RSS while alive and keeps
-# the highest KiB observed in <out>.
-sample_rss() {
-  pid=$1
-  out=$2
-  peak=$3
-  while kill -0 "$pid" 2>/dev/null; do
-    rss=$(rss_kb "$pid")
-    if [ "$rss" -gt "$peak" ]; then
-      peak=$rss
-      printf '%s\n' "$peak" > "$out.tmp" 2>/dev/null &&
-        mv -f "$out.tmp" "$out" 2>/dev/null || true
-    fi
-    sleep 0.2
-  done
-}
-
-# wrk_percentile <pct> <wrk_output>: extracts latency token (e.g. "1.23ms") for
-# <pct> ("50%" / "99%") from wrk's Latency Distribution block, or empty when
-# --latency was not passed.
-wrk_percentile() {
-  printf '%s\n' "$2" | awk -v pct="$1" '
-    /Latency Distribution/ { in_dist = 1; next }
-    in_dist && $1 == pct { print $2; exit }
-    in_dist && NF != 2 { in_dist = 0 }'
 }
 
 # median_latency <token...>: median of wrk latency tokens (us/ms/s/m/h) sorted
@@ -178,47 +139,6 @@ seconds() {
     END { if (value != "") printf "%.2f", toSec(value); else printf "0" }' "$2"
 }
 
-port_open() {
-  if command -v nc >/dev/null 2>&1; then
-    nc -z 127.0.0.1 "$PORT" >/dev/null 2>&1
-  else
-    python3 -c "import socket,sys
-s=socket.socket(); s.settimeout(0.2)
-sys.exit(0 if s.connect_ex(('127.0.0.1',$PORT))==0 else 1)" 2>/dev/null
-  fi
-}
-
-wait_port_open() {
-  i=0
-  while [ "$i" -lt 150 ]; do
-    port_open && return 0
-    i=$((i+1))
-    sleep 0.2
-  done
-  return 1
-}
-
-wait_port_closed() {
-  i=0
-  while [ "$i" -lt 75 ]; do
-    port_open || return 0
-    i=$((i+1))
-    sleep 0.2
-  done
-  echo "bench: port $PORT still open, quitting" >&2
-  exit 1
-}
-
-stop_server() {
-  stop_rss_sampler
-  if [ -n "$SERVER_PID" ]; then
-    kill "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-    SERVER_PID=
-  fi
-  wait_port_closed
-}
-
 # verify_server <label>: curls / once and asserts the 26-byte body, so a
 # server that answers the wrong body never reaches the table.
 verify_server() {
@@ -248,10 +168,15 @@ measure() {
   fi
   sleep 1
   verify_server "$label"
+  # Discarded 2 s warmup with the measured arguments, so run 1 is not a cold start.
+  # shellcheck disable=SC2046
+  wrk $(printf '%s\n' "$WRK_ARGS" | sed 's/-d[0-9][0-9]*s/-d2s/') \
+    "http://127.0.0.1:$PORT/" >/dev/null 2>&1 || true
   rss_file=$BIN/rss.txt
   rss_init=$(rss_kb "$SERVER_PID")
   printf '%s\n' "$rss_init" > "$rss_file"
   sample_rss "$SERVER_PID" "$rss_file" "$rss_init" &
+  # shellcheck disable=SC2034 # read by stop_rss_sampler in lib.sh
   RSS_SAMPLER_PID=$!
   runs=
   p50_runs=
@@ -266,12 +191,7 @@ measure() {
     fi
     srv_cpu_after=$(cpu_seconds "$SERVER_PID")
     raw=$(cat "$BIN/wrk.out")
-    # wrk prints "Non-2xx or 3xx responses: N" only when N > 0; such a run
-    # measured an error page, not the server, so it is never recorded.
-    if printf '%s\n' "$raw" | grep -qiE 'non-2xx( or 3xx)? responses'; then
-      stop_server
-      die "$label: non-2xx responses; refusing to record numbers"
-    fi
+    reject_non2xx "$raw" "$label: non-2xx responses; refusing to record numbers"
     real=$(seconds real "$BIN/time.txt")
     wrk_cpu=$(awk -v u="$(seconds user "$BIN/time.txt")" \
                   -v s="$(seconds sys "$BIN/time.txt")" \
@@ -320,10 +240,6 @@ measure() {
   printf '| %s | %s | %s | %s | %s |\n' \
     "$label" "$stats" "$p50_med" "$p99_med" "$peak_rss" >> "$TABLE"
   stop_server
-}
-
-skip() {
-  printf '| %s | %s |\n' "$1" "$2" >> "$SKIPPED"
 }
 
 build_nim() {
@@ -379,7 +295,18 @@ run_workload() {
       continue
     fi
     LOG=$BIN/$bin.log
-    measure "$label ($workload)" "$BIN/$bin"
+    if [ "$name" != qummy ]; then
+      measure "$label ($workload)" "$BIN/$bin"
+      continue
+    fi
+    # shellcheck disable=SC2086 # QUMMY_ENV is a list of NAME=value words
+    measure "$label ($workload)" env $QUMMY_ENV "$BIN/$bin"
+    # Inline runs the handler on the reactor, so sleep10 would block it; only
+    # the plain workload gets an inline row.
+    if [ "$workload" = plain ]; then
+      # shellcheck disable=SC2086
+      measure "$label-inline ($workload)" env $QUMMY_ENV QUMMY_INLINE=1 "$BIN/$bin"
+    fi
   done
 
   if [ "$workload" = sleep10 ]; then
@@ -441,7 +368,9 @@ fi
 nproc=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo unknown)
 subject=$(git -C "$ROOT" log -1 --format=%s "$SHA")
 tree=clean
-[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble)" ] || tree=dirty
+[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble bench/servers bench/api_mix.lua bench/lib.sh)" ] || tree=dirty
+
+loadavg_end=$(loadavg_now)
 
 {
   echo "# Benchmark results"
@@ -449,6 +378,7 @@ tree=clean
   echo "Generated by \`bench/run.sh\` at commit \`$SHA\`; the file is named after"
   echo "that commit. Do not edit by hand, re-run the script."
   echo
+  quotable_banner
   echo "## Machine"
   echo
   echo "| Field | Value |"
@@ -462,9 +392,15 @@ tree=clean
   echo "| cpus | $nproc |"
   echo "| nim | $(nim -v 2>/dev/null | head -1) |"
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"
-  echo "| command | WRK_ARGS=\"$WRK_ARGS\" WRK_RUNS=$WRK_RUNS ./bench/run.sh |"
+  echo "| loadavg at start | $LOADAVG_START (threshold $LOADAVG_MAX) |"
+  echo "| loadavg at end | $loadavg_end |"
+  echo "| command | WRK_ARGS=\"$WRK_ARGS\" WRK_RUNS=$WRK_RUNS $QUMMY_ENV ./bench/run.sh |"
   echo "| wrk args | $WRK_ARGS http://127.0.0.1:$PORT/ |"
-  [ -z "${QUMMY_WORKERS:-}" ] || echo "| qummy workers | $QUMMY_WORKERS |"
+  echo "| qummy config | $QUMMY_ENV (\`default\` is the library default: ioThreads = cpus, workerThreads = cpus * 10); qummy-inline adds QUMMY_INLINE=1 |"
+  echo "| go | $(go version 2>/dev/null || echo 'not installed') |"
+  echo "| node | $(node --version 2>/dev/null || echo 'not installed') |"
+  echo "| cargo | $(cargo --version 2>/dev/null || echo 'not installed') |"
+  [ -z "${BENCH_VIRT_NOTE:-}" ] || echo "| virtualization | $BENCH_VIRT_NOTE |"
   echo
   echo "## Requests per second"
   echo
@@ -477,9 +413,11 @@ tree=clean
   echo
   echo "- \`sleep10\`: the server sleeps 10 ms per request, as in the original"
   echo "  benchmark this project inherited. It measures how many requests 100"
-  echo "  connections keep in flight. Regression net: recorded medians span"
-  echo "  roughly 5,700-8,700 req/s across servers; no finding to date."
+  echo "  connections keep in flight."
   echo "- \`plain\`: no sleep. This is the number that separates the servers."
+  echo
+  echo "Files written before the PERF-007 fix ran qummy as 1 reactor and 100"
+  echo "workers with no inline row; their qummy rows do not compare with these."
   echo
   echo "| Server | Median req/s | Min | Max | p50 | p99 | Peak RSS |"
   echo "| --- | --- | --- | --- | --- | --- | --- |"

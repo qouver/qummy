@@ -1,15 +1,5 @@
-## Stability row 4: `close()` must deliver the response already in flight and
-## then stop, instead of destroying the selector and every client socket at
-## once. Both halves are measured here, plus the two edges that come with a
-## drain: the deadline that bounds a peer which stopped reading, and the fresh
-## connection that must be refused once the shutdown has begun.
-##
-## (a) is the soak acceptance: a `/slow` request is in flight when `close()` is
-## called at +300 ms; the client must still read `200` with body `slow`, and the
-## process must be gone within 11 s of the close. (c) rides along in the same
-## window: a fresh connect while the drain is open is refused, not accepted.
-## (b) is the deadline: a peer that never reads a 4 MB response cannot hold the
-## shutdown, so `serve` returns inside ~2 s and the peer did not get the body.
+## `close()` delivers the response already in flight and then stops, and a peer that stopped reading
+## cannot hold shutdown past the drain deadline.
 
 import qummy, ./raw_tcp
 import std/atomics, std/monotimes, std/nativesockets, std/os, std/strutils
@@ -22,8 +12,10 @@ const
 
 var
   server: Server
-  served: Atomic[bool]
   serveFinished: Atomic[bool]
+  # Set by the in-flight /slow handler: isDraining() as seen while close() is draining.
+  drainSeenInFlight: Atomic[bool]
+  serveFailed: Atomic[bool]
   # Module scope, not a local in `startServing`: `createThread` hands the OS
   # thread `addr(t)` and the thread reads `dataFn` from it after it starts. A
   # stack local is gone by then, and under Linux the frame gets reused, so the
@@ -35,6 +27,10 @@ proc handler(request: Request) {.gcsafe.} =
   case request.path
   of "/slow":
     sleep(1000)
+    # Read while the request is still in flight: serve() cannot destroy the server
+    # until this response is written and the reactors have drained.
+    {.cast(gcsafe).}:
+      drainSeenInFlight.store(server.isDraining(), moRelease)
     request.respond(200, body = "slow")
   of "/big":
     request.respond(200, body = repeat('x', bigBody))
@@ -44,18 +40,17 @@ proc handler(request: Request) {.gcsafe.} =
 proc serveProc() {.thread.} =
   try:
     server.serve(port)
-  except Exception as e:
-    discard
+  except Exception:
+    serveFailed.store(true, moRelaxed)
   serveFinished.store(true, moRelaxed)
 
 proc startServing(server: Server) =
-  served.store(false, moRelaxed)
   serveFinished.store(false, moRelaxed)
+  serveFailed.store(false, moRelaxed)
   createThread(serveThread, serveProc)
   server.waitUntilReady()
-  # The thread handle is not joined: `serve` returning is observed through
-  # `serveFinished`, and the process exits with the test. It must stay alive
-  # until then, which is why it is not a local here.
+  # `serve` returning is observed through `serveFinished`; the caller joins
+  # `serveThread` afterwards.
 
 proc waitServeFinished(ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
@@ -74,10 +69,8 @@ block:
   doAssert not server.isDraining(), "draining before close() was called"
   let closedAt = getMonoTime().ticks
   server.close()
-  # The flag is stored before the drain wait: with /slow still in flight, the
-  # drain window is open and isDraining() must already be true.
-  doAssert server.isDraining(),
-    "isDraining() was false while the drain window was still open"
+  # isDraining() is checked from inside the in-flight /slow request below, not
+  # from this thread: once close() returns, the handle may be freed by serve().
 
   # The listener is gone, so a connection attempt now is refused rather than
   # queued behind a server that is on its way out.
@@ -98,6 +91,9 @@ block:
   doAssert waitServeFinished(int(drainExitDeadlineS * 1000)),
     "serve did not return within " & $drainExitDeadlineS & "s of close()"
   joinThread(serveThread)
+  doAssert drainSeenInFlight.load(moAcquire),
+    "isDraining() was false while /slow was in flight after close()"
+  doAssert not serveFailed.load(moRelaxed), "serve raised during shutdown"
   let elapsed = float64(getMonoTime().ticks - closedAt) / 1e9
   doAssert elapsed <= drainExitDeadlineS,
     "serve returned after " & $elapsed & "s, want <= " & $drainExitDeadlineS
@@ -106,7 +102,9 @@ block:
 
 # (b) a peer that never reads cannot hold the shutdown beyond the deadline.
 block:
-  server = newServer(handler, config = serverConfig(shutdownDrainTimeout = smallDrainS))
+  var cfg = defaultServerConfig()
+  cfg.shutdownDrainTimeout = smallDrainS
+  server = newServer(handler, config = cfg)
   server.startServing()
   let client = openTcpSocket(port, receiveBufferBytes = 1024)
   client.sendAll("GET /big HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
@@ -116,6 +114,7 @@ block:
   doAssert waitServeFinished(2000),
     "serve did not return within 2s of close() with a 0.5s drain"
   joinThread(serveThread)
+  doAssert not serveFailed.load(moRelaxed), "serve raised during shutdown"
   let elapsed = float64(getMonoTime().ticks - closedAt) / 1e9
   doAssert elapsed <= 2.0,
     "the drain deadline did not force the close: serve returned at +" & $elapsed

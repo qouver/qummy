@@ -1,10 +1,11 @@
-// API-mix workload server: the same three endpoints as srv_api_qummy.nim and
-// srv_api_node.js, byte for byte. The JSON body is a fixed literal so every
-// server answers GET /json with identical bytes.
+// API-mix benchmark server (GET /, GET /json, POST /echo).
+// The JSON body is a fixed literal so every server answers GET /json
+// with identical bytes.
 package main
 
 import (
 	"io"
+	"log"
 	"net/http"
 	"os"
 )
@@ -56,5 +57,5 @@ func main() {
 	if port == "" {
 		port = "8090"
 	}
-	http.ListenAndServe(":"+port, mux)
+	log.Fatal(http.ListenAndServe("127.0.0.1:"+port, mux))
 }

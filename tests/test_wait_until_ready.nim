@@ -7,16 +7,14 @@ proc handler(request: Request) =
   request.respond(200)
 
 block:
-  let server = newServer(handler, config = serverConfig(workerThreads = 1))
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 1
+  let server = newServer(handler, config = cfg)
   try:
     let started = getMonoTime()
-    var timedOut = false
-    try:
+    doAssertRaises QummyError:
       server.waitUntilReady(timeout = 0.25)
-    except QummyError:
-      timedOut = true
     let elapsedMs = (getMonoTime() - started).inMilliseconds
-    doAssert timedOut, "waitUntilReady did not raise QummyError on unserved server"
     doAssert elapsedMs >= 200 and elapsedMs < 2000,
       "unexpected waitUntilReady duration: " & $elapsedMs & "ms"
     echo "  unserved waitUntilReady(0.25): timed out in ", elapsedMs, "ms"

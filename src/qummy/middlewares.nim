@@ -3,8 +3,8 @@
 ## unless a `Router` registers it, and routes without middlewares keep their
 ## zero-wrapper dispatch.
 
-import ./common, ./server_types, ./response_io, ./ratelimit,
-  ./trusted_proxy, ./log_escape, std/[
+import ./private/[common, server_types, response_io, log_escape], ./ratelimit,
+  ./trusted_proxy, std/[
   atomics, monotimes, strutils
 ], webby/httpheaders
 
@@ -12,21 +12,28 @@ export ratelimit
 
 type
   CorsConfig* = object
-    ## `allowOrigins` is the only required field: CORS is off until an origin
-    ## is listed, and `"*"` echoes any origin unless credentials are allowed.
-    allowOrigins*: seq[string]
-    allowMethods*: seq[string]
-    allowHeaders*: seq[string]
-    exposeHeaders*: seq[string]
-    allowCredentials*: bool
-    maxAge*: int
+    ## `allowOrigins` is the only required field. CORS stays off until you list
+    ## an origin. `"*"` sends `"*"` unless `allowCredentials` is true.
+    ## `CorsConfig()` equals `defaultCorsConfig()`.
+    allowOrigins*: seq[string] = @[]
+    allowMethods*: seq[string] = @["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+    allowHeaders*: seq[string] = @["Content-Type", "Authorization"]
+    exposeHeaders*: seq[string] = @[]
+    allowCredentials*: bool = false
+    maxAge*: int = 600
 
   SecurityHeadersConfig* = object
-    xContentTypeOptions*: string
-    xFrameOptions*: string
-    referrerPolicy*: string
-    contentSecurityPolicy*: string
-    strictTransportSecurity*: string
+    ## `SecurityHeadersConfig()` equals `defaultSecurityHeadersConfig()`.
+    xContentTypeOptions*: string = "nosniff"
+    xFrameOptions*: string = "DENY"
+    referrerPolicy*: string = "strict-origin-when-cross-origin"
+    contentSecurityPolicy*: string = ""
+    strictTransportSecurity*: string = ""
+
+  RequestIdConfig* = object
+    ## Options for `requestIdMiddleware`; the defaults match its parameters.
+    headerName*: string = "X-Request-Id"
+    localKey*: string = "requestId"
 
   AccessLogFormat* = enum
     alfText
@@ -45,36 +52,17 @@ type
 proc defaultAccessLogConfig*(): AccessLogConfig {.raises: [], gcsafe.} =
   ## Returns the default access log config: text lines at `InfoLevel`, query
   ## strings and User-Agent off, no paths skipped.
-  AccessLogConfig(
-    format: alfText,
-    level: InfoLevel,
-    skipPaths: @[],
-    includeQuery: false,
-    includeUserAgent: false
-  )
+  AccessLogConfig()
 
 proc defaultCorsConfig*(): CorsConfig {.raises: [], gcsafe.} =
   ## Returns a CORS config with no allowed origin, so nothing is sent until a
   ## caller names the origins it serves.
-  CorsConfig(
-    allowOrigins: @[],
-    allowMethods: @["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: @["Content-Type", "Authorization"],
-    exposeHeaders: @[],
-    allowCredentials: false,
-    maxAge: 600
-  )
+  CorsConfig()
 
 proc defaultSecurityHeadersConfig*(): SecurityHeadersConfig {.raises: [], gcsafe.} =
   ## Returns the three headers that are safe for any site. CSP and HSTS stay
   ## empty: both depend on a deployment's own policy and TLS termination.
-  SecurityHeadersConfig(
-    xContentTypeOptions: "nosniff",
-    xFrameOptions: "DENY",
-    referrerPolicy: "strict-origin-when-cross-origin",
-    contentSecurityPolicy: "",
-    strictTransportSecurity: ""
-  )
+  SecurityHeadersConfig()
 
 proc addVaryOrigin(request: Request) {.raises: [], gcsafe.} =
   ## RFC 9110 12.5.5: the response differs per `Origin`, cached or not, so
@@ -92,17 +80,16 @@ proc corsMiddleware*(
   if config.allowCredentials and "*" in config.allowOrigins:
     raise newException(
       QummyError,
-      "CORS: allowCredentials cannot be combined with a \"*\" origin"
+      "CorsConfig.allowCredentials cannot be combined with a \"*\" origin"
     )
   if config.allowOrigins.len == 0:
     return proc(request: Request, next: RequestHandler) {.gcsafe.} =
       next(request)
   let
-    cfg = config
-    wildcard = "*" in cfg.allowOrigins
-    methods = cfg.allowMethods.join(", ")
-    allowHeaders = cfg.allowHeaders.join(", ")
-    exposeHeaders = cfg.exposeHeaders.join(", ")
+    wildcard = "*" in config.allowOrigins
+    methods = config.allowMethods.join(", ")
+    allowHeaders = config.allowHeaders.join(", ")
+    exposeHeaders = config.exposeHeaders.join(", ")
 
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     let
@@ -112,7 +99,7 @@ proc corsMiddleware*(
         origin.len > 0 and
         request.headers["Access-Control-Request-Method"].len > 0
       allowed =
-        origin.len > 0 and (wildcard or origin in cfg.allowOrigins)
+        origin.len > 0 and (wildcard or origin in config.allowOrigins)
 
     if not wildcard:
       request.addVaryOrigin()
@@ -124,14 +111,14 @@ proc corsMiddleware*(
       var headers: HttpHeaders
       headers["Access-Control-Allow-Origin"] =
         if wildcard: "*" else: origin
-      if cfg.allowCredentials:
+      if config.allowCredentials:
         headers["Access-Control-Allow-Credentials"] = "true"
       if methods.len > 0:
         headers["Access-Control-Allow-Methods"] = methods
       if allowHeaders.len > 0:
         headers["Access-Control-Allow-Headers"] = allowHeaders
-      if cfg.maxAge >= 0:
-        headers["Access-Control-Max-Age"] = $cfg.maxAge
+      if config.maxAge >= 0:
+        headers["Access-Control-Max-Age"] = $config.maxAge
       request.respond(204, headers)
       return
 
@@ -139,7 +126,7 @@ proc corsMiddleware*(
       var headers: HttpHeaders
       headers["Access-Control-Allow-Origin"] =
         if wildcard: "*" else: origin
-      if cfg.allowCredentials:
+      if config.allowCredentials:
         headers["Access-Control-Allow-Credentials"] = "true"
       if exposeHeaders.len > 0:
         headers["Access-Control-Expose-Headers"] = exposeHeaders
@@ -151,18 +138,19 @@ proc securityHeadersMiddleware*(
   config: SecurityHeadersConfig = defaultSecurityHeadersConfig()
 ): Middleware {.raises: [], gcsafe.} =
   ## Adds the configured security headers to every response the router writes.
+  var staticHeaders: HttpHeaders
+  if config.xContentTypeOptions.len > 0:
+    staticHeaders["X-Content-Type-Options"] = config.xContentTypeOptions
+  if config.xFrameOptions.len > 0:
+    staticHeaders["X-Frame-Options"] = config.xFrameOptions
+  if config.referrerPolicy.len > 0:
+    staticHeaders["Referrer-Policy"] = config.referrerPolicy
+  if config.contentSecurityPolicy.len > 0:
+    staticHeaders["Content-Security-Policy"] = config.contentSecurityPolicy
+  if config.strictTransportSecurity.len > 0:
+    staticHeaders["Strict-Transport-Security"] = config.strictTransportSecurity
+  let headers = staticHeaders
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
-    var headers: HttpHeaders
-    if config.xContentTypeOptions.len > 0:
-      headers["X-Content-Type-Options"] = config.xContentTypeOptions
-    if config.xFrameOptions.len > 0:
-      headers["X-Frame-Options"] = config.xFrameOptions
-    if config.referrerPolicy.len > 0:
-      headers["Referrer-Policy"] = config.referrerPolicy
-    if config.contentSecurityPolicy.len > 0:
-      headers["Content-Security-Policy"] = config.contentSecurityPolicy
-    if config.strictTransportSecurity.len > 0:
-      headers["Strict-Transport-Security"] = config.strictTransportSecurity
     mergeResponseHeaders(request.responseHeaders, headers)
     next(request)
 
@@ -180,9 +168,7 @@ proc nextRequestId(): string {.raises: [], gcsafe.} =
   ## Mixes monotonic ticks with a process-wide atomic sequence counter so
   ## concurrent worker threads never collide on generated request IDs.
   let ticks = uint64(getMonoTime().ticks)
-  var seqNum: uint64
-  {.gcsafe.}:
-    seqNum = requestIdCounter.fetchAdd(1'u64, moRelaxed)
+  let seqNum = requestIdCounter.fetchAdd(1'u64, moRelaxed)
   toHex(ticks) & "-" & toHex(seqNum)
 
 proc requestIdMiddleware*(
@@ -197,10 +183,15 @@ proc requestIdMiddleware*(
     if not isValidRequestId(id):
       id = nextRequestId()
     request.locals[localKey] = id
-    var headers: HttpHeaders
-    headers[headerName] = id
-    mergeResponseHeaders(request.responseHeaders, headers)
+    if not request.responseHeaders.contains(headerName):
+      request.responseHeaders[headerName] = id
     next(request)
+
+proc requestIdMiddleware*(
+  config: RequestIdConfig
+): Middleware {.raises: [], gcsafe.} =
+  ## `requestIdMiddleware` with its options taken from `config`.
+  requestIdMiddleware(config.headerName, config.localKey)
 
 proc recoveryMiddleware*(
   onError: RequestErrorHandler = nil
@@ -224,7 +215,7 @@ proc recoveryMiddleware*(
         else:
           request.impl.server.log(ErrorLevel, "Recovered handler error: " & e.msg)
           request.respond(500)
-      elif request.impl.server != nil:
+      else:
         request.impl.server.log(
           ErrorLevel,
           "Handler error after the response was committed: " & e.msg
@@ -242,9 +233,8 @@ proc accessLogMiddleware*(
   ## middleware's reach). The query string is logged only when `includeQuery`
   ## is set; path, User-Agent, and request ID are control-char escaped so a
   ## client cannot forge log lines.
-  let cfg = config
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
-    if request.path in cfg.skipPaths:
+    if request.path in config.skipPaths:
       next(request)
       return
     let start = getMonoTime()
@@ -257,39 +247,56 @@ proc accessLogMiddleware*(
             if request.responseStatus == 0: 500 else: request.responseStatus
           latencyMs = float64(getMonoTime().ticks - start.ticks) / 1e6
         var target = request.path
-        if cfg.includeQuery:
+        if config.includeQuery:
           let q = request.uri.find('?')
           if q >= 0:
             target = request.path & request.uri[q .. ^1]
         var requestId = request.responseHeaders["X-Request-Id"]
         if requestId.len == 0:
           requestId = request.headers["X-Request-Id"]
-        case cfg.format
+        case config.format
         of alfText:
-          var line = "method=" & escapeControlChars(request.httpMethod) &
-            " path=" & escapeControlChars(target) &
-            " status=" & $status &
-            " latency_ms=" & formatFloat(latencyMs, ffDecimal, 2) &
-            " client_ip=" & request.clientIp()
+          var line = newStringOfCap(128 + target.len)
+          line.add "method="
+          line.add escapeControlChars(request.httpMethod)
+          line.add " path="
+          line.add escapeControlChars(target)
+          line.add " status="
+          line.addInt status
+          line.add " latency_ms="
+          line.add formatFloat(latencyMs, ffDecimal, 2)
+          line.add " client_ip="
+          line.add request.clientIp()
           if requestId.len > 0:
-            line.add " request_id=" & escapeControlChars(requestId)
-          if cfg.includeUserAgent:
-            line.add " user_agent=" &
-              escapeControlChars(request.headers["User-Agent"])
-          request.impl.server.log(cfg.level, line)
+            line.add " request_id="
+            line.add escapeControlChars(requestId)
+          if config.includeUserAgent:
+            line.add " user_agent="
+            line.add escapeControlChars(request.headers["User-Agent"])
+          request.impl.server.log(config.level, line)
         of alfJson:
-          var line = "{\"method\":\"" & jsonEscape(request.httpMethod) &
-            "\",\"path\":\"" & jsonEscape(target) &
-            "\",\"status\":" & $status &
-            ",\"latency_ms\":" & formatFloat(latencyMs, ffDecimal, 2) &
-            ",\"client_ip\":\"" & jsonEscape(request.clientIp()) & "\""
+          var line = newStringOfCap(160 + target.len)
+          line.add "{\"method\":\""
+          line.add jsonEscape(request.httpMethod)
+          line.add "\",\"path\":\""
+          line.add jsonEscape(target)
+          line.add "\",\"status\":"
+          line.addInt status
+          line.add ",\"latency_ms\":"
+          line.add formatFloat(latencyMs, ffDecimal, 2)
+          line.add ",\"client_ip\":\""
+          line.add jsonEscape(request.clientIp())
+          line.add '\"'
           if requestId.len > 0:
-            line.add ",\"request_id\":\"" & jsonEscape(requestId) & "\""
-          if cfg.includeUserAgent:
-            line.add ",\"user_agent\":\"" &
-              jsonEscape(request.headers["User-Agent"]) & "\""
-          line.add "}"
-          request.impl.server.log(cfg.level, line)
+            line.add ",\"request_id\":\""
+            line.add jsonEscape(requestId)
+            line.add '\"'
+          if config.includeUserAgent:
+            line.add ",\"user_agent\":\""
+            line.add jsonEscape(request.headers["User-Agent"])
+            line.add '\"'
+          line.add '}'
+          request.impl.server.log(config.level, line)
 
 proc bodyLimitMiddleware*(
   maxBytes: int
@@ -300,7 +307,7 @@ proc bodyLimitMiddleware*(
   ## socket-level buffering before dispatch; this enforces tighter per-route
   ## ceilings on top (a 10 MiB global for `/upload`, 64 KiB on `/api/*`).
   if maxBytes < 0:
-    raise newException(QummyError, "bodyLimitMiddleware: maxBytes must be >= 0")
+    raise newException(QummyError, "bodyLimitMiddleware.maxBytes must be >= 0")
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     if request.body.len > maxBytes:
       request.respond(413)

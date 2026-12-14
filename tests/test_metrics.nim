@@ -1,13 +1,11 @@
-## OPS-1: the Prometheus text exposition and the JSON log format.
-##
-## The metrics assertions pin the wire format an operator's scraper depends on:
-## `# HELP` then `# TYPE` then one sample line, LF only, and a `_total` suffix
-## on every counter. The log assertions pin RFC 8259: one object per line, every
-## control byte escaped, and invalid UTF-8 replaced rather than written through
-## (one bad byte from a client must not turn every later line into invalid JSON).
+## OPS-1: the Prometheus text exposition (HELP, TYPE, sample, LF only, `_total` counters)
+## and the JSON log format (one object per line, control bytes escaped, invalid UTF-8 replaced).
 
 import qummy, qummy/metrics, qummy/fileloggers, ./raw_tcp
 import std/[json, os, sequtils, strutils]
+
+# lfJson is deprecated in 0.14.0 but still supported; these tests pin its output.
+{.push warning[Deprecated]: off.}
 
 block formatIsPrometheusText004:
   let metrics = ServerMetrics(
@@ -109,15 +107,6 @@ block invalidUtf8BecomesReplacementCharacter:
   doAssert obj["msg"].getStr() == "before" & "\uFFFD" & "after",
     repr(obj["msg"].getStr())
 
-block textFormatIsStillTheDefault:
-  let path = getTempDir() / "qummy_textlog_" & $getCurrentProcessId()
-  removeFile(path)
-  let logger = newFileLogger(path)
-  logger.info("plain")
-  logger.close()
-  doAssert readFile(path) == "plain\n"
-  removeFile(path)
-
 const port = Port(8163)
 
 var server: Server
@@ -129,9 +118,9 @@ proc clientProc() {.thread.} =
   let scrape = exchange(port,
     "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   doAssert scrape.startsWith("HTTP/1.1 200"), scrape
-  # The `/metrics` request itself is counted before its handler builds the
-  # body, so both counters are read as "at least one" rather than an exact
-  # number that would depend on dispatch order.
+  # The `/metrics` request itself is counted in requests_total before its
+  # handler builds the body, so that counter is only bounded from below. Its
+  # own 2xx response is not counted yet, so 2xx is exactly the earlier GET.
   proc metricValue(name: string): int =
     for line in scrape.split('\n'):
       if line.startsWith(name & " "):
@@ -167,3 +156,5 @@ var clientThread: Thread[void]
 createThread(clientThread, clientProc)
 server.serve(port)
 joinThread(clientThread)
+
+{.pop.}

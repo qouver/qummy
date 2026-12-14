@@ -1,7 +1,10 @@
 import qummy
 
+## This example shows a minimal server with one handler that answers GET /.
+## Run: nim c -r --threads:on --mm:orc examples/basic.nim
+
 proc handler(request: Request) =
-  case request.uri:
+  case request.path:
   of "/":
     if request.httpMethod == "GET":
       var headers: HttpHeaders

@@ -1,10 +1,6 @@
 ## A peer that aborts a connection (SO_LINGER {1, 0}, so close sends RST)
-## mid-request must not vanish silently: the recv that meets the reset closes
-## the connection as recv-error and the errno lands in the per-reactor errno
-## table, which the QUMMY_CLOSE_REASONS report prints. Until this test the
-## read path's error branch had no end-to-end coverage: the only reset
-## injection in the suite targeted WebSocket teardown, never recv() returning
-## ECONNRESET on an ordinary connection.
+## mid-request is closed as recv-error, and the errno lands in the per-reactor
+## errno table that the QUMMY_CLOSE_REASONS report prints.
 
 import qummy, ./raw_tcp
 import std/[nativesockets, os, strutils]
@@ -63,7 +59,9 @@ when defined(posix):
     flushFile(stderr)
     putEnv("QUMMY_CLOSE_REASONS", "1")
 
-    activeServer = newServer(handler, config = serverConfig(workerThreads = 2))
+    var cfg = defaultServerConfig()
+    cfg.workerThreads = 2
+    activeServer = newServer(handler, config = cfg)
     var requesterThread: Thread[void]
     createThread(requesterThread, requesterProc)
     activeServer.serve(port)

@@ -1,4 +1,4 @@
-import qummy, qummy/routers
+import qummy, qummy/routers, qummy/helpers
 
 ## This example shows how to create custom handlers that take more parameters
 ## than just the Request object.
@@ -9,35 +9,27 @@ import qummy, qummy/routers
 ##
 ## We can then create any number of handlers using the AuthenticatedHandler
 ## signature and have them all go through one authentication code path.
+## Any number of parameters of any type works the same way.
 
 type AuthenticatedHandler = proc(request: Request, userId: string) {.gcsafe.}
 
 proc indexHandler(request: Request) =
-  request.respond(200, @[("Content-Type", "text/plain")], "Hello, World!")
+  request.respondText(200, "Hello, World!")
 
 proc profileHandler(request: Request, userId: string) =
-  # This is the authenticated endpoint for a user's profile.
-  request.respond(200, @[("Content-Type", "text/plain")], "Hello " & userId)
+  request.respondText(200, "Hello " & userId)
 
 proc settingsHandler(request: Request, userId: string) =
-  # This is the authenticated endpoint for a user's settings.
-  request.respond(200, @[("Content-Type", "text/plain")], "Settings for " & userId)
+  request.respondText(200, "Settings for " & userId)
 
 proc toHandler(wrapped: AuthenticatedHandler): RequestHandler =
-  # Calling `toHandler` returns a simple RequestHandler proc for an
-  # AuthenticatedHandler so it can be registered with a Router.
   return proc(request: Request) =
-    # This code runs before we call the AuthenticatedHandler.
-    # We can do the user authentication that all AuthenticatedHandlers
-    # expect here.
-    # (The auth faked in this example)
-    let accessToken = request.headers["Access-Token"]
-    if accessToken == "abc":
-      # This is a valid token so call the wrapped AuthenticatedHandler.
+    # Runs before the AuthenticatedHandler: the authentication every one of them
+    # expects. The token check is a stand-in; a real app would look the token up.
+    if bearerToken(request) == "abc":
       wrapped(request, "User 123")
     else:
-      # This is not a valid access token, send error response.
-      request.respond(401, @[("Content-Type", "text/plain")], "Invalid token")
+      request.respondText(401, "Invalid token")
 
 var router: Router
 router.get("/", indexHandler)
@@ -48,9 +40,3 @@ let server = newServer(router)
 echo "Serving on http://localhost:8080"
 server.serve(Port(8080))
 
-## While only one parameter of a simple string type is added in this example,
-## there are no limitations with this approach.
-##
-## You can add any number of parameters of any type you want to a custom
-## handler type and then use the example above for how to wrap it in a
-## simple RequestHandler.

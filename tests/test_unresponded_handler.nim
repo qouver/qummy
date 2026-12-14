@@ -3,7 +3,7 @@
 ## `shutdownDrainTimeout`. `workerProc` logs an error and answers 500 with
 ## `Connection: close`, while WebSocket upgrades (101) stay unaffected.
 
-import qummy, ./raw_tcp
+import qummy, ./raw_ws
 import std/atomics, std/monotimes, std/nativesockets, std/strutils
 
 const port = Port(8135)
@@ -39,16 +39,16 @@ proc serveProc() {.thread.} =
   try:
     server.serve(port)
   except Exception as e:
-    stderr.writeLine("serveProc failed: ", e.msg)
+    raise e
 
+var cfg = defaultServerConfig()
+cfg.idleTimeout = 1.0
+cfg.shutdownDrainTimeout = 5.0
 server = newServer(
   handler,
   websocketHandler = wsHandler,
   logHandler = logHandler,
-  config = serverConfig(
-    idleTimeout = 1.0,
-    shutdownDrainTimeout = 5.0
-  )
+  config = cfg
 )
 
 createThread(serveThread, serveProc)
@@ -73,15 +73,7 @@ block:
   # WebSocket upgrade (101) must NOT trigger the forgotten-response 500 path.
   let socket = openTcpSocket(port)
   try:
-    socket.sendAll(
-      "GET /ws HTTP/1.1\r\n" &
-      "Host: localhost\r\n" &
-      "Upgrade: websocket\r\n" &
-      "Connection: Upgrade\r\n" &
-      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" &
-      "Sec-WebSocket-Version: 13\r\n" &
-      "\r\n"
-    )
+    socket.sendAll(handshakeRequest())
     let response = socket.recvFor(200)
     doAssert response.startsWith("HTTP/1.1 101"), repr(response)
     doAssert "HTTP/1.1 500" notin response, repr(response)

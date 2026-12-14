@@ -3,8 +3,8 @@
 #
 # A/B comparisons on this machine swing +/-15% with background load, so cell
 # medians from separate sittings do not resolve differences under ~15%. This
-# script interleaves the two sides — every pair runs both sides back to back,
-# order alternating per pair — and reports the per-pair delta distribution
+# script interleaves the two sides (every pair runs both sides back to back,
+# order alternating per pair) and reports the per-pair delta distribution
 # (median, min, max), which cancels slow drift that a cell median cannot.
 #
 #   ./bench/paired_ab.sh --label-a base --label-b danger \
@@ -17,6 +17,17 @@
 # discarded wrk run, then measured once; peak RSS is sampled while wrk runs.
 # Output is a markdown file under bench/results/ with the per-pair table, the
 # pair-delta summary and the raw wrk outputs; nothing is typed by hand.
+#
+# Host guards (a file is only quotable from a quiet host):
+# - Start: 1-minute loadavg >= BENCH_LOADAVG_MAX (4) refuses the run and
+#   writes nothing; BENCH_LOADAVG_FORCE=1 writes a file labelled NOT
+#   QUOTABLE. BENCH_LOADAVG_FAKE=<n> (self-check only) fakes the reading.
+# - Each pair waits up to BENCH_PAIR_SETTLE (120) s for the load to fall
+#   under the threshold, else it is discarded (forced runs only record it).
+# - A pair whose window holds a sleep/wake in `pmset -g log` is discarded
+#   (macOS; skipped elsewhere, and the file says so).
+# - A pair where a side falls BENCH_COLLAPSE_PCT (40) % below that side's
+#   median is discarded as a collapse. Fewer than half the pairs left: no file.
 set -eu
 
 PAIRS=6
@@ -34,17 +45,21 @@ CMD_A=
 CMD_B=
 OUT=
 
-die() {
-  echo "paired_ab: $*" >&2
-  exit 1
-}
+export BENCH_TAG=paired_ab
+. "$(dirname -- "$0")/lib.sh"
+
+PAIR_SETTLE=${BENCH_PAIR_SETTLE:-120}
+COLLAPSE_PCT=${BENCH_COLLAPSE_PCT:-40}
 
 usage() {
-  sed -n '2,20p' "$0" >&2
+  sed -n '2,31p' "$0" >&2
   exit 64
 }
 
 while [ $# -gt 0 ]; do
+  case $1 in
+    --*) [ $# -ge 2 ] || die "$1 needs a value" ;;
+  esac
   case $1 in
     --pairs) PAIRS=$2; shift 2 ;;
     --port) PORT=$2; shift 2 ;;
@@ -66,9 +81,13 @@ done
 
 [ -n "$CMD_A" ] || die "--a command is required"
 [ -n "$CMD_B" ] || die "--b command is required"
+[ -z "$LUA" ] || [ -f "$LUA" ] || die "--lua file not found: $LUA"
 case $VERIFY in api|hello|none) ;; *) die "--verify must be api, hello or none" ;; esac
 case $PAIRS in ''|*[!0-9]*) die "--pairs must be a positive integer" ;; esac
 [ "$PAIRS" -ge 1 ] || die "--pairs must be at least 1"
+for flag_value in "$PORT" "$THREADS" "$CONNS" "$DUR" "$WARMUP" "$PAIR_SETTLE" "$COLLAPSE_PCT"; do
+  case $flag_value in ''|*[!0-9]*) die "numeric flag expected, got '$flag_value'" ;; esac
+done
 
 command -v wrk >/dev/null 2>&1 || die "wrk not found"
 command -v curl >/dev/null 2>&1 || die "curl not found"
@@ -79,6 +98,8 @@ SHA=$(git -C "$ROOT" rev-parse HEAD)
 BIN=${TMPDIR:-/tmp}/qummy-paired-$$
 CSV=$BIN/pairs.csv
 RAW=$BIN/raw.txt
+GONE=$BIN/discarded.csv
+HOST=$BIN/host.txt
 SERVER_PID=
 LOG=
 
@@ -96,78 +117,12 @@ trap 'exit 143' TERM HUP
 mkdir -p "$BIN" "$ROOT/bench/results"
 : > "$CSV"
 : > "$RAW"
+: > "$GONE"
+: > "$HOST"
+: > "$BIN/windows.csv"
 if [ -z "$OUT" ]; then
   OUT=$ROOT/bench/results/paired-$SHA-$(date -u '+%Y%m%d')-$$.md
 fi
-
-rss_kb() {
-  ps -o rss= -p "$1" 2>/dev/null | awk '
-    NF && $1 ~ /^[0-9]+$/ { v = $1; exit }
-    END { print (v != "" ? v : 0) }'
-}
-
-wrk_percentile() {
-  printf '%s\n' "$2" | awk -v pct="$1" '
-    /Latency Distribution/ { in_dist = 1; next }
-    in_dist && $1 == pct { print $2; exit }
-    in_dist && NF != 2 { in_dist = 0 }'
-}
-
-port_open() {
-  if command -v nc >/dev/null 2>&1; then
-    nc -z 127.0.0.1 "$PORT" >/dev/null 2>&1
-  else
-    python3 -c "import socket,sys
-s=socket.socket(); s.settimeout(0.2)
-sys.exit(0 if s.connect_ex(('127.0.0.1',$PORT))==0 else 1)" 2>/dev/null
-  fi
-}
-
-wait_port_open() {
-  i=0
-  while [ "$i" -lt 150 ]; do
-    port_open && return 0
-    i=$((i+1))
-    sleep 0.2
-  done
-  return 1
-}
-
-wait_port_closed() {
-  i=0
-  while [ "$i" -lt 75 ]; do
-    port_open || return 0
-    i=$((i+1))
-    sleep 0.2
-  done
-  die "port $PORT still open, quitting"
-}
-
-stop_server() {
-  if [ -n "$SERVER_PID" ]; then
-    kill "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-    SERVER_PID=
-  fi
-  wait_port_closed
-}
-
-# verify_api: the byte-checks from bench/run_api.sh; a server that answers the
-# wrong body never reaches the table.
-verify_api() {
-  label=$1
-  hello=$(curl -sS "http://127.0.0.1:$PORT/") || die "$label: GET / failed"
-  [ "$hello" = "abcdefghijklmnopqrstuvwxyz" ] ||
-    die "$label: GET / body mismatch, expected the 26-byte alphabet"
-  json_len=$(curl -sS "http://127.0.0.1:$PORT/json" | wc -c | tr -d ' ')
-  [ "$json_len" = "961" ] ||
-    die "$label: GET /json returned $json_len bytes, expected 961"
-  big_len=$(head -c 4096 /dev/zero | tr '\000' 'e' | curl -sS -X POST \
-    -H 'Content-Type: application/json' --data-binary @- \
-    "http://127.0.0.1:$PORT/echo" | wc -c | tr -d ' ')
-  [ "$big_len" = "4096" ] ||
-    die "$label: POST /echo returned $big_len bytes for a 4096-byte body"
-}
 
 verify_hello() {
   label=$1
@@ -176,21 +131,11 @@ verify_hello() {
     die "$label: GET / body mismatch, expected the 26-byte alphabet"
 }
 
-# wait_churn_settle: same settle as bench/run_api.sh. Connection-close churn
-# exhausts the macOS ephemeral-port range between back-to-back runs (closed
-# tuples sit in TIME_WAIT for 30 s), so wait for the table to drain before
-# every churn run. Darwin-only: Linux loopback reuses tuples without this.
-wait_churn_settle() {
+# settle_if_churn: connection-close churn exhausts the macOS ephemeral-port
+# range between back-to-back runs, so drain TIME_WAIT before every churn run.
+settle_if_churn() {
   [ "$SCENARIO" = churn ] || return 0
-  [ "$(uname -s)" = Darwin ] || return 0
-  i=0
-  while [ "$i" -lt 90 ]; do
-    tw=$(netstat -an 2>/dev/null | grep -c TIME_WAIT || true)
-    [ "$tw" -lt 2000 ] && return 0
-    i=$((i+1))
-    sleep 1
-  done
-  echo "paired_ab: TIME_WAIT still ${tw:-unknown} after 90s, running anyway" >&2
+  wait_churn_settle
 }
 
 # run_side <pair> <side>: one fresh server, one warmup, one measured run.
@@ -206,7 +151,7 @@ run_side() {
     label=$LABEL_B
   fi
   LOG=$BIN/server_$side.log
-  PORT=$PORT sh -c "$cmd" >"$LOG" 2>&1 &
+  PORT=$PORT sh -c "exec $cmd" >"$LOG" 2>&1 &
   SERVER_PID=$!
   if ! wait_port_open; then
     cat "$LOG" >&2 || true
@@ -220,13 +165,14 @@ run_side() {
   if [ -n "$LUA" ]; then
     lua_args="-s $LUA"
   fi
-  wait_churn_settle
+  settle_if_churn
   # shellcheck disable=SC2086
   if ! SCENARIO=$SCENARIO wrk -t"$THREADS" -c"$CONNS" -d"${WARMUP}s" \
        $lua_args "http://127.0.0.1:$PORT/" >"$BIN/warmup.out" 2>&1; then
     stop_server
     die "$label (pair $pair): wrk warmup failed"
   fi
+  settle_if_churn
   # shellcheck disable=SC2086
   SCENARIO=$SCENARIO wrk -t"$THREADS" -c"$CONNS" -d"${DUR}s" --latency \
     $lua_args "http://127.0.0.1:$PORT/" >"$BIN/wrk.out" 2>&1 &
@@ -235,17 +181,12 @@ run_side() {
   while kill -0 "$WRK_PID" 2>/dev/null; do
     rss=$(rss_kb "$SERVER_PID")
     [ "$rss" -le "$peak" ] || peak=$rss
-    sleep 1
+    sleep 0.2
   done
   wait "$WRK_PID" || { stop_server; die "$label (pair $pair): wrk failed"; }
+  settle_if_churn
   raw=$(cat "$BIN/wrk.out")
-  # api_mix.lua reports "N non-2xx responses in scenario X" on stderr; without
-  # a lua script wrk itself prints "Non-2xx or 3xx responses: N" (only when N
-  # is non-zero). Either line means the run measured errors, not the server.
-  if printf '%s\n' "$raw" | grep -qiE 'non-2xx( or 3xx)? responses'; then
-    stop_server
-    die "$label (pair $pair): non-2xx responses; refusing to record numbers"
-  fi
+  reject_non2xx "$raw" "$label (pair $pair): non-2xx responses; refusing to record numbers"
   rps=$(printf '%s\n' "$raw" | awk '/Requests\/sec:/ {print $2}')
   [ -n "$rps" ] || { stop_server; die "$label (pair $pair): no Requests/sec"; }
   p50=$(wrk_percentile "50%" "$raw")
@@ -256,8 +197,31 @@ run_side() {
 }
 
 echo "paired_ab: $LABEL_A vs $LABEL_B, $PAIRS pairs, scenario=$SCENARIO c$CONNS ${DUR}s" >&2
+load_gate_start
+echo "paired_ab: start loadavg $LOADAVG_START" >&2
+
+# settle_load: wait up to PAIR_SETTLE s for the 1-minute load to fall under
+# the threshold (the previous pair's own wrk and server raise it). Prints the
+# load the pair starts at; fails if the host never settles.
+settle_load() {
+  waited=0
+  while :; do
+    now=$(loadavg_now)
+    load_busy "$now" || { printf '%s' "$now"; return 0; }
+    if [ "${BENCH_LOADAVG_FORCE:-}" = 1 ] || [ "$waited" -ge "$PAIR_SETTLE" ]; then
+      printf '%s' "$now"
+      return 1
+    fi
+    sleep 5
+    waited=$((waited+5))
+  done
+}
+
 pair=1
 while [ "$pair" -le "$PAIRS" ]; do
+  pair_load_ok=yes
+  pair_load=$(settle_load) || pair_load_ok=no
+  pair_start=$(date '+%Y-%m-%d %H:%M:%S')
   # Alternate the order per pair so slow drift does not favour one side.
   if [ $((pair % 2)) -eq 1 ]; then
     run_side "$pair" A
@@ -266,60 +230,98 @@ while [ "$pair" -le "$PAIRS" ]; do
     run_side "$pair" B
     run_side "$pair" A
   fi
-  echo "paired_ab: pair $pair/$PAIRS done" >&2
+  pair_end=$(date '+%Y-%m-%d %H:%M:%S')
+  printf 'pair %s: %s .. %s, loadavg at pair start %s\n' \
+    "$pair" "$pair_start" "$pair_end" "$pair_load" >> "$HOST"
+  printf '%s,%s,%s\n' "$pair" "$pair_start" "$pair_end" >> "$BIN/windows.csv"
+  if [ "$pair_load_ok" = no ]; then
+    if [ "${BENCH_LOADAVG_FORCE:-}" = 1 ]; then
+      NOT_QUOTABLE="${NOT_QUOTABLE:+$NOT_QUOTABLE; }pair $pair started at loadavg $pair_load"
+    else
+      printf '%s,busy host: loadavg %s after %ss settle\n' "$pair" "$pair_load" "$PAIR_SETTLE" >> "$GONE"
+    fi
+  fi
+  echo "paired_ab: pair $pair/$PAIRS done (start load $pair_load)" >&2
   pair=$((pair+1))
 done
+
+# Sleep guard: a pair whose window contains a sleep or wake event measured a
+# host that stopped; pmset logs local time, as `date` above does.
+if [ "$(uname -s)" = Darwin ] && command -v pmset >/dev/null 2>&1; then
+  sleep_check="pmset -g log, sleep/wake/clamshell events inside each pair window"
+  pmset -g log 2>/dev/null |
+    awk '$1 ~ /^[0-9][0-9][0-9][0-9]-/ && ($4 ~ /^(Sleep|Wake|DarkWake)$/ || /Clamshell/) {
+           print $1 " " $2 "," $4 }' > "$BIN/power.csv" || true
+  awk -F, 'FILENAME == ARGV[1] { t[++n] = $1; ev[n] = $2; next }
+    { for (i = 1; i <= n; i++)
+        if (t[i] >= $2 && t[i] <= $3) { printf "%s,host %s at %s\n", $1, ev[i], t[i]; break } }' \
+    "$BIN/power.csv" "$BIN/windows.csv" >> "$GONE"
+else
+  sleep_check="skipped (no pmset: not macOS)"
+fi
 
 # --- summary ---------------------------------------------------------------
 
 # Per-pair delta: (B - A) / A * 100, A always the baseline side regardless of
-# run order. Median, min, max of the deltas; medians of each side's rps.
-stats=$(awk -F, '
-  { if ($2 == "A") { a[$1] = $3; rssA[$1] = $6 } else { b[$1] = $3; rssB[$1] = $6 } }
+# run order. Pairs already discarded (load, sleep) are dropped first; then a
+# pair where either side fell COLLAPSE_PCT % below that side's median is
+# dropped as a collapse. Median, min, max of the kept deltas; medians of each
+# side's rps and RSS. median() sorts a copy, so min and max are tracked
+# separately and never depend on sort order.
+stats=$(awk -F, -v collapse="$COLLAPSE_PCT" '
+  function median(src, n,    v, i, j, x, mid) {
+    for (i = 1; i <= n; i++) v[i] = src[i]
+    for (i = 2; i <= n; i++) {
+      x = v[i]; j = i - 1
+      while (j >= 1 && v[j] > x) { v[j+1] = v[j]; j-- }
+      v[j+1] = x
+    }
+    mid = int((n + 1) / 2)
+    return (n % 2 == 1) ? v[mid] : (v[mid] + v[mid + 1]) / 2
+  }
+  FILENAME == ARGV[1] { if (!($1 in gone)) gone[$1] = $2; next }
+  { if ($1 + 0 > max_p) max_p = $1 + 0
+    if ($2 == "A") { a[$1] = $3; rssA[$1] = $6 } else { b[$1] = $3; rssB[$1] = $6 } }
   END {
-    n = 0
-    for (p in a) {
-      if (!(p in b)) continue
+    m = 0
+    for (p = 1; p <= max_p; p++)
+      if ((p in a) && (p in b) && !(p in gone)) { m++; sa[m] = a[p]; sb[m] = b[p] }
+    if (m > 0) {
+      floor = 1 - collapse / 100
+      amid = median(sa, m); bmid = median(sb, m)
+      for (p = 1; p <= max_p; p++)
+        if ((p in a) && (p in b) && !(p in gone) && (a[p] < floor * amid || b[p] < floor * bmid))
+          gone[p] = sprintf("collapse: A=%.0f B=%.0f vs side medians %.0f / %.0f", a[p], b[p], amid, bmid)
+    }
+    n = 0; dropped = 0
+    for (p = 1; p <= max_p; p++) {
+      if (!((p in a) && (p in b))) continue
+      if (p in gone) {
+        dropped++
+        printf "pair %s: A=%.2f B=%.2f DISCARDED (%s)\n", p, a[p], b[p], gone[p] > "/dev/stderr"
+        continue
+      }
       n++
       d[n] = (b[p] - a[p]) / a[p] * 100
+      if (n == 1 || d[n] < dmin) dmin = d[n]
+      if (n == 1 || d[n] > dmax) dmax = d[n]
       ra[n] = a[p]; rb[n] = b[p]
       ma[n] = rssA[p]; mb[n] = rssB[p]
       printf "pair %s: A=%.2f B=%.2f delta=%+.2f%%\n", p, a[p], b[p], d[n] > "/dev/stderr"
     }
-    if (n == 0) { print "no complete pairs"; exit 1 }
-    # insertion sort
-    for (i = 2; i <= n; i++) {
-      v = d[i]; j = i - 1
-      while (j >= 1 && d[j] > v) { d[j+1] = d[j]; j-- }
-      d[j+1] = v
-    }
-    mid = int((n + 1) / 2)
-    if (n % 2 == 1) dmed = d[mid]; else dmed = (d[mid] + d[mid + 1]) / 2
-    for (i = 2; i <= n; i++) {
-      v = ra[i]; j = i - 1
-      while (j >= 1 && ra[j] > v) { ra[j+1] = ra[j]; j-- }
-      ra[j+1] = v
-      v = rb[i]; j = i - 1
-      while (j >= 1 && rb[j] > v) { rb[j+1] = rb[j]; j-- }
-      rb[j+1] = v
-      v = ma[i]; j = i - 1
-      while (j >= 1 && ma[j] > v) { ma[j+1] = ma[j]; j-- }
-      ma[j+1] = v
-      v = mb[i]; j = i - 1
-      while (j >= 1 && mb[j] > v) { mb[j+1] = mb[j]; j-- }
-      mb[j+1] = v
-    }
-    amid = int((n + 1) / 2)
-    if (n % 2 == 1) {
-      armed = ra[amid]; brmed = rb[amid]; amed = ma[amid]; bmed = mb[amid]
-    } else {
-      armed = (ra[amid] + ra[amid + 1]) / 2; brmed = (rb[amid] + rb[amid + 1]) / 2
-      amed = (ma[amid] + ma[amid + 1]) / 2; bmed = (mb[amid] + mb[amid + 1]) / 2
-    }
-    printf "%d|%.2f|%.2f|%.2f|%.2f|%.2f|%.1f|%.1f", n, dmed, d[1], d[n], armed, brmed, amed / 1024.0, bmed / 1024.0
-  }' "$CSV" 2>"$BIN/pairs.txt")
+    if (n == 0) { printf "0|%d", dropped; exit }
+    printf "%d|%+.2f|%+.2f|%+.2f|%.2f|%.2f|%.1f|%.1f|%d", n, median(d, n), dmin, dmax,
+      median(ra, n), median(rb, n), median(ma, n) / 1024.0, median(mb, n) / 1024.0, dropped
+  }' "$GONE" "$CSV" 2>"$BIN/pairs.txt")
 
 n=$(printf '%s' "$stats" | cut -d'|' -f1)
+if [ "$n" -eq 0 ] || [ $((n * 2)) -lt "$PAIRS" ]; then
+  cat "$BIN/pairs.txt" >&2
+  [ "$n" -gt 0 ] && [ "${BENCH_LOADAVG_FORCE:-}" = 1 ] ||
+    die "only $n of $PAIRS pairs survived the host guards; refusing to record"
+  NOT_QUOTABLE="${NOT_QUOTABLE:+$NOT_QUOTABLE; }only $n of $PAIRS pairs survived the host guards"
+fi
+dropped=$(printf '%s' "$stats" | cut -d'|' -f9)
 dmed=$(printf '%s' "$stats" | cut -d'|' -f2)
 dmin=$(printf '%s' "$stats" | cut -d'|' -f3)
 dmax=$(printf '%s' "$stats" | cut -d'|' -f4)
@@ -334,7 +336,12 @@ if [ "$(uname -s)" = Darwin ]; then
 else
   cpu=$(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
 fi
-loadavg=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || echo unknown)
+loadavg=$(loadavg_now)
+if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+  tree_state=dirty
+else
+  tree_state=clean
+fi
 
 {
   echo "# Paired A/B: $LABEL_A vs $LABEL_B"
@@ -342,12 +349,16 @@ loadavg=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || e
   echo "Generated by \`bench/paired_ab.sh\` at commit \`$SHA\`. Do not edit by"
   echo "hand, re-run the script."
   echo
+  quotable_banner
   echo "| Field | Value |"
   echo "| --- | --- |"
   echo "| date | $(date -u '+%Y-%m-%dT%H:%M:%SZ') |"
   echo "| commit | $SHA |"
+  echo "| tree | $tree_state |"
   echo "| cpu | ${cpu:-unknown} |"
+  echo "| loadavg at start | $LOADAVG_START (threshold $LOADAVG_MAX) |"
   echo "| loadavg at end | $loadavg |"
+  echo "| sleep check | $sleep_check |"
   echo "| nim | $(nim -v 2>/dev/null | head -1) |"
   echo "| wrk | $(wrk --version 2>&1 | head -1) |"
   echo "| side A ($LABEL_A) | \`$CMD_A\` |"
@@ -355,7 +366,7 @@ loadavg=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || e
   echo "| scenario | $SCENARIO (lua: ${LUA:-none}) |"
   echo "| wrk | -t$THREADS -c$CONNS -d${DUR}s --latency, warmup ${WARMUP}s |"
   echo "| verify | $VERIFY |"
-  echo "| pairs | $n (order alternates per pair) |"
+  echo "| pairs | $n kept of $PAIRS, $dropped discarded (order alternates per pair) |"
   echo
   echo "Pair delta is (B - A) / A per pair; the pair is the unit of comparison,"
   echo "so slow host drift cancels. Read the median with the min-max spread:"
@@ -365,6 +376,12 @@ loadavg=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || e
   echo
   echo '```'
   cat "$BIN/pairs.txt"
+  echo '```'
+  echo
+  echo "## Host state per pair"
+  echo
+  echo '```'
+  cat "$HOST"
   echo '```'
   echo
   echo "## Summary"
@@ -388,3 +405,4 @@ loadavg=$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null || e
 mv "$OUT.tmp" "$OUT"
 echo "paired_ab: wrote $OUT" >&2
 echo "paired_ab: $LABEL_A vs $LABEL_B: pair-delta median ${dmed}% (min ${dmin}%, max ${dmax}%, n=$n)" >&2
+[ -z "$NOT_QUOTABLE" ] || echo "paired_ab: file labelled NOT QUOTABLE: $NOT_QUOTABLE" >&2

@@ -1,17 +1,43 @@
-import std/[atomics, strutils], qummy, qummy/routers, webby/urls
+import std/[atomics, strutils], qummy, qummy/routers, webby/urls, ./raw_tcp
+
+# Raised by the 404 handler so a site names the one miss it expects;
+# any other AssertionDefect from the router still fails the test.
+type NotFoundHit = object of CatchableError
+
+const
+  served = true # the route handler runs and nothing raises
+  missed = false # the 404 handler raises NotFoundHit
 
 proc handler(request: Request) =
   discard
 
-block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
+proc strictRouter(): Router =
+  ## A router whose 404 raises NotFoundHit, whose 405 fails the test, and
+  ## whose error handler re-raises.
+  result.notFoundHandler = proc(request: Request) =
+    raise newException(NotFoundHit, request.path)
+  result.methodNotAllowedHandler = proc(request: Request) =
     doAssert false
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+  result.errorHandler = proc(request: Request, e: ref Exception) =
+    raise e
 
+proc checkGets(router: Router, cases: openArray[(string, bool)]) =
+  ## GETs each path in order on one request: `served` must dispatch without
+  ## raising, `missed` must reach the 404 handler.
+  let routerHandler = router.toHandler()
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
+  request.httpMethod = "GET"
+  for (path, found) in cases:
+    request.path = path
+    if found:
+      routerHandler(request)
+    else:
+      doAssertRaises NotFoundHit:
+        routerHandler(request)
+
+block:
+  var router = strictRouter()
   router.get("/", handler)
   router.get("/page.html", handler)
   router.get("/*.js", handler)
@@ -39,129 +65,42 @@ block:
     let s = "abc"
     router.get(s, handler)
 
-  let routerHandler = router.toHandler()
-
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  request.httpMethod = "GET"
-
-  request.path = ""
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "page.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/"
-  routerHandler(request)
-
-  request.path = "/a"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/page.html"
-  routerHandler(request)
-
-  request.path = "/script.js"
-  routerHandler(request)
-
-  request.path = "/.js"
-  routerHandler(request)
-
-  request.path = "/script.j"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/script.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/script"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/min.js"
-  routerHandler(request)
-
-  request.path = "/index.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/a/index.html"
-  routerHandler(request)
-
-  request.path = "/b/index.html"
-  routerHandler(request)
-
-  request.path = "/a/b/index.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/styles/index.css"
-  routerHandler(request)
-
-  request.path = "/styles/2/index.css"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/styles/script.js"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/partial"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/partial/something"
-  routerHandler(request)
-
-  request.path = "/partial/more/here"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/literal*"
-  routerHandler(request)
-
-  request.path = "/literal*asdf&asdf"
-  routerHandler(request)
-
-  request.path = "/literalasdf"
-  routerHandler(request)
-
-  request.path = "/adoubleb"
-  routerHandler(request)
-
-  request.path = "/longerdoubleevenmore"
-  routerHandler(request)
-
-  request.path = "/doubleb"
-  routerHandler(request)
-
-  request.path = "/adouble"
-  routerHandler(request)
-
-  request.path = "/double"
-  routerHandler(request)
-
-  request.path = "/doubl"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  block:
-    let url = parseUrl("/%E8%B3%AA%E5%95%8F/%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AEURL%E3%81%AF%E3%81%A9%E3%81%86%E3%81%99%E3%82%8B")
-    request.path = url.path
-    routerHandler(request)
-
-  deallocShared(request)
+  router.checkGets([
+    ("", missed),
+    ("page.html", missed),
+    ("/", served),
+    ("/a", missed),
+    ("/page.html", served),
+    ("/script.js", served),
+    ("/.js", served),
+    ("/script.j", missed),
+    ("/script.html", missed),
+    ("/script", missed),
+    ("/min.js", served),
+    ("/index.html", missed),
+    ("/a/index.html", served),
+    ("/b/index.html", served),
+    ("/a/b/index.html", missed),
+    ("/styles/index.css", served),
+    ("/styles/2/index.css", missed),
+    ("/styles/script.js", missed),
+    ("/partial", missed),
+    ("/partial/something", served),
+    ("/partial/more/here", missed),
+    ("/literal*", served),
+    ("/literal*asdf&asdf", served),
+    ("/literalasdf", served),
+    ("/adoubleb", served),
+    ("/longerdoubleevenmore", served),
+    ("/doubleb", served),
+    ("/adouble", served),
+    ("/double", served),
+    ("/doubl", missed),
+    (parseUrl("/%E8%B3%AA%E5%95%8F/%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AEURL%E3%81%AF%E3%81%A9%E3%81%86%E3%81%99%E3%82%8B").path, served),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    doAssert false
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+  var router = strictRouter()
 
   proc badHandler(request: Request) =
     doAssert false
@@ -169,292 +108,98 @@ block:
   router.get("/**", handler)
   router.get("/**", badHandler)
 
-  let routerHandler = router.toHandler()
-
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  request.httpMethod = "GET"
-
-  request.path = "/"
-  routerHandler(request)
-
-  request.path = "/index.html"
-  routerHandler(request)
-
-  request.path = "/path"
-  routerHandler(request)
-
-  request.path = "/path/to/thing.html"
-  routerHandler(request)
-
-  request.path = "/a/b/c/d/e/f/g/h.txt"
-  routerHandler(request)
+  router.checkGets([
+    ("/", served),
+    ("/index.html", served),
+    ("/path", served),
+    ("/path/to/thing.html", served),
+    ("/a/b/c/d/e/f/g/h.txt", served),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    doAssert false
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
-
+  var router = strictRouter()
   router.get("/**/TEST/**", handler)
-
-  let routerHandler = router.toHandler()
-
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  request.httpMethod = "GET"
-
-  request.path = "/"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/TEST/page.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/TEST/a/b/c/d.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/a/TEST/b.html"
-  routerHandler(request)
+  router.checkGets([
+    ("/", missed),
+    ("/TEST/page.html", missed),
+    ("/TEST/a/b/c/d.html", missed),
+    ("/a/TEST/b.html", served),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    doAssert false
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
-
+  var router = strictRouter()
   router.get("/**/TEST/**/TEST2/**", handler)
-
-  let routerHandler = router.toHandler()
-
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  request.httpMethod = "GET"
-
-  request.path = "/"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/index.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/path"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/path/to/thing.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/a/b/c/d/e/f/g/h.txt"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/a/b/TEST/d/f/g.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/a/TEST/page.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/a/b/TEST/d/f/g/TEST2/page.html"
-  routerHandler(request)
-
-  request.path = "/a/TEST/b/TEST2/page.html"
-  routerHandler(request)
-
-  request.path = "/TEST/page.html&3"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/TEST/TEST2/"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/TEST/TEST2/page.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/a/TEST/TEST2/"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/a/TEST/TEST2/page.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
+  router.checkGets([
+    ("/", missed),
+    ("/index.html", missed),
+    ("/path", missed),
+    ("/path/to/thing.html", missed),
+    ("/a/b/c/d/e/f/g/h.txt", missed),
+    ("/a/b/TEST/d/f/g.html", missed),
+    ("/a/TEST/page.html", missed),
+    ("/a/b/TEST/d/f/g/TEST2/page.html", served),
+    ("/a/TEST/b/TEST2/page.html", served),
+    ("/TEST/page.html&3", missed),
+    ("/TEST/TEST2/", missed),
+    ("/TEST/TEST2/page.html", missed),
+    ("/a/TEST/TEST2/", missed),
+    ("/a/TEST/TEST2/page.html", missed),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    doAssert false
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
-
+  var router = strictRouter()
   router.get("/*page/**/*.html", handler)
-
-  let routerHandler = router.toHandler()
-
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  request.httpMethod = "GET"
-
-  request.path = "/"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/page/thing/do.html"
-  routerHandler(request)
-
-  request.path = "/2page/thing/do.html"
-  routerHandler(request)
-
-  request.path = "/wowpage/do.html"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/wowpage/a/do.htm"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
+  router.checkGets([
+    ("/", missed),
+    ("/page/thing/do.html", served),
+    ("/2page/thing/do.html", served),
+    ("/wowpage/do.html", missed),
+    ("/wowpage/a/do.htm", missed),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    doAssert false
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
-
+  var router = strictRouter()
   router.get("/*a", handler)
-
-  let routerHandler = router.toHandler()
-
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  request.httpMethod = "GET"
-
-  request.path = "/a"
-  routerHandler(request)
-
-  request.path = "/aa"
-  routerHandler(request)
-
-  request.path = "/somethinga"
-  routerHandler(request)
-
-  request.path = "/a/"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/something"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
+  router.checkGets([
+    ("/a", served),
+    ("/aa", served),
+    ("/somethinga", served),
+    ("/a/", missed),
+    ("/something", missed),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    doAssert false
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
-
+  var router = strictRouter()
   router.get("/*something*", handler)
-
-  let routerHandler = router.toHandler()
-
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  request.httpMethod = "GET"
-
-  request.path = "/something"
-  routerHandler(request)
-
-  request.path = "/asomething"
-  routerHandler(request)
-
-  request.path = "/somethingb"
-  routerHandler(request)
-
-  request.path = "/asomethingb"
-  routerHandler(request)
-
-  request.path = "/something/"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/something/else"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
+  router.checkGets([
+    ("/something", served),
+    ("/asomething", served),
+    ("/somethingb", served),
+    ("/asomethingb", served),
+    ("/something/", missed),
+    ("/something/else", missed),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    doAssert false
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
-
+  var router = strictRouter()
   router.get("/a*b", handler) # Not a wildcard here
-
-  let routerHandler = router.toHandler()
-
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  request.httpMethod = "GET"
-
-  request.path = "/a"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/ab"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/asomethingb"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/a*b"
-  routerHandler(request)
+  router.checkGets([
+    ("/a", missed),
+    ("/ab", missed),
+    ("/asomethingb", missed),
+    ("/a*b", served),
+  ])
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    doAssert false
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
-
+  var router = strictRouter()
   router.get("/**z", handler) # Not a wildcard here
   router.get("/a**b", handler) # Not a wildcard here
-
-  let routerHandler = router.toHandler()
-
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  request.httpMethod = "GET"
-
-  request.path = "/a"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/ab"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/asomethingb"
-  doAssertRaises AssertionDefect:
-    routerHandler(request)
-
-  request.path = "/a**b"
-  routerHandler(request)
+  router.checkGets([
+    ("/a", missed),
+    ("/ab", missed),
+    ("/asomethingb", missed),
+    ("/a**b", served),
+  ])
 
 block:
   var pathParams: PathParams
@@ -465,13 +210,7 @@ block:
   doAssert pathParams["foo"] == "bar"
 
 block:
-  var router: Router
-  router.notFoundHandler = proc(request: Request) =
-    doAssert false
-  router.methodNotAllowedHandler = proc(request: Request) =
-    doAssert false
-  router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+  var router = strictRouter()
 
   proc routeHandler1(request: Request) =
     doAssert "id" in request.pathParams
@@ -514,27 +253,13 @@ block:
 
   router.get("/a/**/literal/@name", routeHandler5)
 
-  let routerHandler = router.toHandler()
-
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
-  request.httpMethod = "GET"
-
-  request.path = "/123"
-  routerHandler(request)
-
-  request.path = "/abc/123"
-  routerHandler(request)
-
-  request.path = "/a/zzz/b"
-  routerHandler(request)
-
-  request.path = "/a/wild/b"
-  routerHandler(request)
-
-  request.path = "/a/b/c/d/literal/bob"
-  routerHandler(request)
-
-  deallocShared(request)
+  router.checkGets([
+    ("/123", served),
+    ("/abc/123", served),
+    ("/a/zzz/b", served),
+    ("/a/wild/b", served),
+    ("/a/b/c/d/literal/bob", served),
+  ])
 
 proc testWildcardBeforeStatic() =
   # Wildcard / dynamic before static preserves registration-order precedence.
@@ -547,7 +272,7 @@ proc testWildcardBeforeStatic() =
   router.methodNotAllowedHandler = proc(request: Request) =
     hit = 405
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/*", proc(request: Request) = hit = 1)
   router.get("/health", proc(request: Request) = hit = 2)
@@ -558,7 +283,8 @@ proc testWildcardBeforeStatic() =
   router.get("/deep/a/b", proc(request: Request) = hit = 7)
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/health"
@@ -582,8 +308,6 @@ proc testWildcardBeforeStatic() =
   routerHandler(request)
   doAssert hit == 405
 
-  deallocShared(request)
-
 testWildcardBeforeStatic()
 
 proc testMethodMismatchPrecedence() =
@@ -598,7 +322,7 @@ proc testMethodMismatchPrecedence() =
   router.methodNotAllowedHandler = proc(request: Request) =
     hit = 405
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   # Dynamic before static with different method
   router.get("/items/@id", proc(request: Request) =
@@ -637,7 +361,8 @@ proc testMethodMismatchPrecedence() =
   )
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
 
   request.httpMethod = "GET"
   request.path = "/items/new"
@@ -700,8 +425,6 @@ proc testMethodMismatchPrecedence() =
   routerHandler(request)
   doAssert hit == 7 and captured == "hello"
 
-  deallocShared(request)
-
 testMethodMismatchPrecedence()
 
 proc testThousandStaticRoutes() =
@@ -715,7 +438,7 @@ proc testThousandStaticRoutes() =
   router.methodNotAllowedHandler = proc(request: Request) =
     hit = -405
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   proc makeHandler(idx: int, hitPtr: ptr int): RequestHandler =
     return proc(request: Request) =
@@ -725,7 +448,8 @@ proc testThousandStaticRoutes() =
     router.get("/api/v1/res/" & $i, makeHandler(i, addr hit))
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   for target in [1, 500, 1000]:
@@ -743,8 +467,6 @@ proc testThousandStaticRoutes() =
   routerHandler(request)
   doAssert hit == -404
 
-  deallocShared(request)
-
 testThousandStaticRoutes()
 
 proc testDynamicEdgeCases() =
@@ -760,7 +482,7 @@ proc testDynamicEdgeCases() =
   router.methodNotAllowedHandler = proc(request: Request) =
     hit = 405
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/@", proc(request: Request) = hit = 1)
   router.get("/files/**/*.tar.gz", proc(request: Request) = hit = 2)
@@ -782,7 +504,8 @@ proc testDynamicEdgeCases() =
   )
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/@"
@@ -822,8 +545,6 @@ proc testDynamicEdgeCases() =
   routerHandler(request)
   doAssert hit == 7 and captured == "leaf"
 
-  deallocShared(request)
-
 testDynamicEdgeCases()
 
 proc testConcurrentDispatch() =
@@ -843,7 +564,7 @@ proc testConcurrentDispatch() =
   router.methodNotAllowedHandler = proc(request: Request) =
     discard hits[].fetchAdd(1)
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   for i in 1 .. 64:
     router.get("/static/" & $i, proc(request: Request) =
@@ -860,7 +581,8 @@ proc testConcurrentDispatch() =
   var routerHandler = router.toHandler()
 
   proc worker(arg: WorkerArg) {.thread.} =
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
     for iter in 0 ..< 200:
       request.httpMethod = "GET"
       request.path = "/static/" & $((iter mod 64) + 1)
@@ -879,7 +601,6 @@ proc testConcurrentDispatch() =
       request.httpMethod = "GET"
       request.path = "/missing/path"
       arg.handler[](request)
-    deallocShared(request)
 
   var threads: array[4, Thread[WorkerArg]]
   let arg = WorkerArg(handler: addr routerHandler, hits: hits)
@@ -907,7 +628,7 @@ proc testMultiWildcardAndParamReset() =
     hit = 405
     seenParamsLen = request.pathParams.len
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/**/a/b", proc(request: Request) = hit = 1)
   router.get("/x/y/a", proc(request: Request) = hit = 2)
@@ -918,7 +639,8 @@ proc testMultiWildcardAndParamReset() =
   )
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   # /**/a/b must not match /x/y/a (nor shadow the later static /x/y/a route)
@@ -980,8 +702,6 @@ proc testMultiWildcardAndParamReset() =
   routerHandler(request)
   doAssert hit == 404 and seenParamsLen == 0 and request.pathParams.len == 0
 
-  deallocShared(request)
-
 testMultiWildcardAndParamReset()
 
 proc testMultiWildcardBacktracking() =
@@ -999,7 +719,7 @@ proc testMultiWildcardBacktracking() =
     hit = 405
     seenAllow = request.allowedMethods()
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   router.get("/**/thing", proc(request: Request) = hit = 1)
   router.get("/**/a/b", proc(request: Request) = hit = 2)
@@ -1016,7 +736,8 @@ proc testMultiWildcardBacktracking() =
   router.post("/**/m/n", proc(request: Request) = hit = 6)
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
 
   request.httpMethod = "GET"
   request.path = "/a/thing/thing"
@@ -1058,8 +779,6 @@ proc testMultiWildcardBacktracking() =
   doAssert hit == 405 and seenAllow == "GET, POST",
     "expected 405 Allow: GET, POST, got hit=" & $hit & " allow=" & seenAllow
 
-  deallocShared(request)
-
 testMultiWildcardBacktracking()
 
 proc testMount() =
@@ -1077,7 +796,7 @@ proc testMount() =
     hit = 405
     seenAllow = request.allowedMethods()
   router.errorHandler = proc(request: Request, e: ref Exception) =
-    doAssert false
+    raise e
 
   var users: Router
   users.get("/", proc(request: Request) = hit = 1)
@@ -1112,7 +831,8 @@ proc testMount() =
   router.mount("/empty", empty)
 
   let routerHandler = router.toHandler()
-  let request = cast[Request](allocShared0(sizeof(RequestObj)))
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
   request.httpMethod = "GET"
 
   request.path = "/users"
@@ -1143,8 +863,6 @@ proc testMount() =
   routerHandler(request)
   doAssert hit == 405 and seenAllow == "GET, POST", seenAllow
 
-  deallocShared(request)
-
   # Prefix validation raises QummyError (unified with joinRoutePath / addRoute).
   var other: Router
   doAssertRaises QummyError:
@@ -1172,12 +890,12 @@ proc testAutoHead() =
     router.post("/items", proc(request: Request) = hit = 2)
 
     let h = router.toHandler()
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
     request.httpMethod = "HEAD"
     request.path = "/items"
     h(request)
     doAssert hit == 405 # 0.9.x behavior preserved by default
-    deallocShared(request)
 
   block optIn:
     var router: Router
@@ -1202,7 +920,8 @@ proc testAutoHead() =
     router.head("/explicit", proc(request: Request) = hit = 5)
 
     let h = router.toHandler()
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
 
     # Static route: HEAD is served by the GET handler.
     request.httpMethod = "HEAD"
@@ -1236,8 +955,6 @@ proc testAutoHead() =
     h(request)
     doAssert hit == 1
 
-    deallocShared(request)
-
 testAutoHead()
 
 proc testAutoHeadShadowing() =
@@ -1256,7 +973,8 @@ proc testAutoHeadShadowing() =
     router.head("/*", proc(request: Request) = hit = 2)
 
     let h = router.toHandler()
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
     request.httpMethod = "HEAD"
     request.path = "/x"
     h(request)
@@ -1265,7 +983,6 @@ proc testAutoHeadShadowing() =
     request.httpMethod = "GET"
     h(request)
     doAssert hit == 1 # GET dispatch is unaffected
-    deallocShared(request)
 
   block dynamicHeadBeforeStaticGet:
     var router: Router
@@ -1279,12 +996,12 @@ proc testAutoHeadShadowing() =
     router.get("/x", proc(request: Request) = hit = 1)
 
     let h = router.toHandler()
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
     request.httpMethod = "HEAD"
     request.path = "/x"
     h(request)
     doAssert hit == 2 # explicit HEAD registered first still wins
-    deallocShared(request)
 
   block autoHeadWhenFallbackCannotMatchHead:
     # A later fallback route matching the path but not HEAD must not stop
@@ -1304,7 +1021,8 @@ proc testAutoHeadShadowing() =
     router.post("/*", proc(request: Request) = hit = 3)
 
     let h = router.toHandler()
-    let request = cast[Request](allocShared0(sizeof(RequestObj)))
+    let request = newTestRequest()
+    defer: freeTestRequest(request)
     request.httpMethod = "HEAD"
     request.path = "/x"
     h(request)
@@ -1313,6 +1031,5 @@ proc testAutoHeadShadowing() =
     request.httpMethod = "DELETE"
     h(request)
     doAssert hit == 405 and seenAllow == "GET, HEAD, POST", seenAllow
-    deallocShared(request)
 
 testAutoHeadShadowing()

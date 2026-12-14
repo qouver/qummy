@@ -1,26 +1,15 @@
-## TS-04: lane stealing, pinned deterministically.
-##
-## `ioThreads = 2` with `workerThreads = 2` gives two one-worker lanes. One
-## keep-alive connection parks its lane's only worker in a blocking handler.
-## Probe requests then arrive on fresh connections; a probe whose
-## `request.reactorIdx` equals the parked request's reactor was queued into
-## the busy lane, and the only worker that can answer it is the OTHER lane's
-## idle worker, through the 25ms steal poll. That probe must arrive while the
-## first handler is still parked (stealing removed: it waits behind the parked
-## handler and the read times out), on a different worker thread, and within a
-## bound far above the poll interval. Which reactor a fresh connection lands
-## on is the kernel's choice, so probes repeat until one hits the busy lane;
-## exhausting the attempts is an explicit failure, not a pass.
+## TS-04: with two one-worker lanes, a probe queued behind a parked worker is answered by the
+## other lane's idle worker while the first handler is still parked.
 
-import qummy, qummy/server_types, ./raw_tcp
-import std/[atomics, nativesockets, os, times]
+import qummy, qummy/private/server_types, ./raw_tcp
+import std/[atomics, monotimes, nativesockets, os, times]
 
 const port = Port(8188)
 
 var
   activeServer: Server
   serveThread: Thread[void]
-  holdEntered: Atomic[bool]
+  holdEntered: Atomic[int]
   holdRelease: Atomic[bool]
   holdReactor: Atomic[int]
   holdThread: Atomic[uint]
@@ -33,14 +22,14 @@ proc serveProc() {.thread.} =
   try:
     activeServer.serve(port)
   except Exception as e:
-    stderr.writeLine("serveProc failed: ", e.msg)
+    raise e
 
 proc stealingHandler(request: Request) {.gcsafe.} =
   let id = cast[uint](addr threadMarker)
   if request.path == "/hold":
     holdThread.store(id, moRelease)
     holdReactor.store(request.impl.reactorIdx.int, moRelease)
-    holdEntered.store(true, moRelease)
+    holdEntered.store(1, moRelease)
     while not holdRelease.load(moAcquire):
       sleep(5)
     request.respond(200, body = "held")
@@ -50,25 +39,19 @@ proc stealingHandler(request: Request) {.gcsafe.} =
     discard probeCount.fetchAdd(1, moRelease)
     request.respond(200, body = "probe")
 
-holdEntered.store(false)
+holdEntered.store(0)
 holdRelease.store(false)
-activeServer = newServer(
-  stealingHandler,
-  config = serverConfig(
-    workerThreads = 2,
-    ioThreads = 2,
-    shutdownDrainTimeout = 3.0
-  )
-)
+var cfg = defaultServerConfig()
+cfg.workerThreads = 2
+cfg.ioThreads = 2
+cfg.shutdownDrainTimeout = 3.0
+activeServer = newServer(stealingHandler, config = cfg)
 createThread(serveThread, serveProc)
 activeServer.waitUntilReady()
 
 let held = openTcpSocket(port)
 sendAll(held, "GET /hold HTTP/1.1\r\nHost: x\r\n\r\n")
-var deadline = epochTime() + 5
-while not holdEntered.load(moAcquire):
-  doAssert epochTime() < deadline, "the /hold handler never started"
-  sleep(5)
+doAssert waitFor(holdEntered, 1, 5000), "the /hold handler never started"
 
 var
   stolenSeen = false
@@ -77,7 +60,7 @@ var
 for _ in 0 ..< 40:
   inc attempts
   let socket = openTcpSocket(port)
-  let sentAt = epochTime()
+  let sentAt = getMonoTime()
   sendAll(socket, "GET /probe HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
   # recvUntilClose fails the test if the probe is never answered, which is
   # exactly what a broken steal does to a probe that landed in the busy lane.
@@ -86,7 +69,7 @@ for _ in 0 ..< 40:
   doAssert response.startsWith("HTTP/1.1 200"), repr(response)
   if probeReactor.load(moAcquire) == holdReactor.load(moAcquire):
     stolenSeen = true
-    stolenLatency = epochTime() - sentAt
+    stolenLatency = float((getMonoTime() - sentAt).inMicroseconds) / 1e6
     break
 
 doAssert stolenSeen,

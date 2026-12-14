@@ -19,7 +19,7 @@ mechanical rename plus a dependency swap.
 Qummy ships no `mummy` module. A leftover `import mummy` therefore either fails
 to compile (only Qummy installed) or silently resolves to upstream Mummy 0.4.8
 (both installed), receive-buffer bug included. That second case compiles and
-runs, which is why it is worth checking.
+runs, so check for it.
 
 Remove `mummy` from your dependencies in the same change, then before you ship:
 
@@ -30,7 +30,7 @@ grep -rn "import mummy\|requires \"mummy\"" .
 ## Upgrading from 0.7.x to 0.8.0
 
 Qummy `0.8.0` ships a modular internal core, composable `Router` middleware and
-route groups, `Request.locals`, and **three focused breaking API changes**:
+route groups, `Request.locals`, and three breaking API changes:
 
 ### 1. `newServer` tuning kwargs moved to `ServerConfig`
 
@@ -48,6 +48,10 @@ let server = newServer(
   config = serverConfig(workerThreads = 8, maxConnections = 2048, idleTimeout = 15.0)
 )
 ```
+
+`serverConfig` was removed in 0.14.0. On 0.14.0, build the config from
+`defaultServerConfig()` as shown in
+[Upgrading from 0.13.x to 0.14.0](#upgrading-from-013x-to-0140).
 
 `validate(config)` now fails closed with `QummyError` on any negative, `NaN`,
 or `+Inf` timeout (`0.0` explicitly disables a timeout), invalid bounds, or
@@ -71,11 +75,11 @@ responses now include the RFC 9110 §15.5.6 `Allow` header, and custom
 ## Upgrading from 0.8.0 to 0.9.0
 
 **No breaking changes.** Every 0.9.0 addition is opt-in or additive; a server
-that compiles against 0.8.0 compiles unchanged. The things worth knowing about:
+that compiles against 0.8.0 compiles unchanged. Changes:
 
 - **New config fields.** `serverConfig(...)` gained `trustedProxies`,
   `maxConnectionsPerPeer`, `overloadRetryAfter`, and `fileTransferTimeout`.
-  Their defaults keep the 0.8.0 behaviour: no proxy is trusted, there is no
+  Their defaults keep the 0.8.0 behavior: no proxy is trusted, there is no
   per-peer cap, `fileTransferTimeout` defaults to `300.0` seconds for
   `sendfile` transfers, and `503`s do carry the new `Retry-After: 1`. Set
   `overloadRetryAfter = 0` to keep the old header-less `503`.
@@ -88,31 +92,6 @@ that compiles against 0.8.0 compiles unchanged. The things worth knowing about:
 nimble install qummy@0.9.1
 ```
 
-## Upgrading from 0.10.x to 0.11.0
-
-No API changes; one default changes behavior.
-
-- **`ioThreads` now defaults to one reactor per core** (previously `1`).
-  Measured effect on the default dispatched mode: +17-33% throughput on
-  epoll, +4-15% on kqueue (`docs/benchmarks.md`). Those figures were
-  cross-sitting; a committed same-sitting kqueue A/B now exists at
-  `bench/results/paired-iothreads-hello.md` and reads higher (+36%
-  median). Two things to check when upgrading:
-  - **File descriptors:** each reactor costs about three fds at startup
-    (selector plus wakeup pipe). Under a tight `ulimit -n` (roughly below
-    `10 + 3 x cores`), either raise the limit or set `ioThreads`
-    explicitly; startup fails fast with `Too many open files` otherwise.
-  - **Per-connection ordering assumptions:** connections are now spread
-    across reactors, so two connections from one client may be served by
-    different threads. Anything keyed to a single reactor (in-process
-    connection registries without a lock, for example) needs the same
-    synchronization it would need for any multi-threaded server.
-  - To keep the previous behavior exactly: `serverConfig(ioThreads = 1)`.
-- **`inlineHandler` stays opt-in.** If your handlers never block, see
-  "Choosing a configuration" in the README: `inlineHandler = true` removes
-  the dispatch handoff and is the highest-throughput setup on both
-  selector backends.
-
 ## Upgrading from 0.9.x to 0.10.0
 
 Move past 0.9.1 to get `413` on oversized bodies instead of a dropped
@@ -120,8 +99,7 @@ connection: 0.9.2 changed the parser to answer `413 Payload Too Large` where
 0.9.1 silently closed the socket.
 
 **No breaking changes.** Every 0.10.0 addition is opt-in or additive; a server
-that compiles against 0.9.1 compiles unchanged. The things worth knowing
-about:
+that compiles against 0.9.1 compiles unchanged. Changes:
 
 - **New middlewares.** `accessLogMiddleware` logs each request as text or
   JSON (query strings are off by default so tokens do not land in logs), and
@@ -159,13 +137,54 @@ about:
 nimble install qummy@0.10.0
 ```
 
-## 0.12.x to 0.13.0
+## Upgrading from 0.10.x to 0.11.0
+
+No API changes; one default changes behavior.
+
+- **`ioThreads` now defaults to one reactor per core** (previously `1`).
+  The committed measurement is a kqueue A/B in
+  `bench/results/paired-iothreads-hello.md`, discussed in
+  [docs/benchmarks.md](docs/benchmarks.md); there is no committed epoll
+  measurement. Two things to check when upgrading:
+  - **File descriptors:** each reactor holds about 6 fds on Linux (derived
+    from the code) and 10 on macOS (measured). Size
+    `ulimit -n >= maxConnections + 10 x ioThreads + 10`, or set `ioThreads`
+    explicitly; startup fails fast with `Too many open files` otherwise. See
+    [docs/RUNBOOK.md](docs/RUNBOOK.md).
+  - **Per-connection ordering assumptions:** connections are now spread
+    across reactors, so two connections from one client may be served by
+    different threads. Anything keyed to a single reactor (in-process
+    connection registries without a lock, for example) needs the same
+    synchronization it would need for any multi-threaded server.
+  - To keep the previous behavior exactly, set `ioThreads = 1` on the config.
+- **`inlineHandler` stays opt-in.** If your handlers never block,
+  `inlineHandler = true` removes the dispatch handoff; see
+  [Choosing a configuration](README.md#choosing-a-configuration).
+
+## Upgrading from 0.11.x to 0.12.0
+
+**No breaking API changes.** Three behaviors change at runtime:
+
+- **`serve` and `serveUnix` handle SIGTERM and SIGHUP (POSIX).** They now run
+  the full `close()` drain instead of letting the process terminate hard.
+  In-flight requests complete within `shutdownDrainTimeout`. See
+  [docs/RUNBOOK.md](docs/RUNBOOK.md).
+- **Malformed multipart bodies answer `400`, not `500`.** Structural errors
+  now raise `BadRequestError`, which is still a `QummyError`, so existing
+  `except QummyError` blocks keep working.
+- **`writeChunk` can return `false`.** Streamed bytes now count against the
+  connection's `maxQueuedBytes`; past the cap the chunk is refused and the
+  connection closes once queued bytes flush. Stop writing when it returns
+  `false`.
+
+## Upgrading from 0.12.x to 0.13.0
 
 ### `ServerObj` nests `config: ServerConfig` and drops dead fields
 
-`newServer(...)`, `defaultServerConfig()`, and `serverConfig(...)` call sites
-are unchanged. Code that read configuration fields directly off a `Server`
-handle now reads them through `server.config`:
+`newServer(...)` and `defaultServerConfig()` call sites are unchanged
+(`serverConfig(...)` still works but is deprecated, see below). Code that read
+configuration fields directly off a `Server` handle now reads them through
+`server.config`:
 
 ```nim
 # Before (0.12.x):
@@ -205,7 +224,7 @@ unreachable via `import qummy`:
   `clientId`, `reactorIdx`, `reqClose`, `reqKeepAlive`, `responseState`,
   `allowMethods`, `inlineDataEntry`, `inlineNeedsClose`, `streamSerial`,
   `requestGeneration`, `cookiesParsed`, `parsedCookies`, `clientIpCached`,
-  `cachedClientIp`) are hidden. Use `request.responded()`,
+  `cachedClientIp`) are hidden. Use `request.isResponded()`,
   `request.allowedMethods()`, `request.cookies()`, and `request.clientIp()`.
 - **`ResponseStream`**: all internal fields (`server`, `clientSocket`,
   `clientId`, `reactorIdx`, `serial`, `requestGeneration`, `request`,
@@ -300,7 +319,140 @@ remains as the atomic length mirror).
   - `qummy` re-exports `webby/httpheaders` and `webby/queryparams`;
     `qummy/middlewares` re-exports `qummy/ratelimit`.
 
----
+## Upgrading from 0.13.x to 0.14.0
+
+### Internal modules moved to `qummy/private/`
+
+The public API is `qummy` plus `qummy/cookies`, `fileloggers`, `health`,
+`helpers`, `metrics`, `middlewares`, `multipart`, `ratelimit`, `routers`,
+`static_files` and `trusted_proxy`, which keep their paths. Every other module
+moved under `qummy/private/` and is internal: it can change in any release.
+
+| 0.13.x import | 0.14.0 |
+| --- | --- |
+| `qummy/common` | `qummy` (re-exports the whole module) |
+| `qummy/server_types` | `qummy` (`Request`, `Server`, `ServerConfig`, `WebSocket`, `Message`, handler types) |
+| `qummy/response_io` | `qummy` (`respond`, `send`, `close`, `startStream`, `writeChunk`, `finish`, `upgradeToWebSocket`, `mergeResponseHeaders`) |
+| `qummy/ip_limits` | `qummy` (`normalizePeerKey`) |
+| any other moved module | `qummy/private/<name>` (internal, no stability promise) |
+
+### Deprecated APIs from 0.13.0 removed
+
+- `serverConfig(...)` is removed. Start from `defaultServerConfig()` and set the
+  fields you need:
+
+  ```nim
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 4
+  cfg.maxQueuedBytes = 1024 * 1024
+  let server = newServer(handler, config = cfg)
+  ```
+
+  Before 0.14.0 the two constructors gave the same defaults, so this changes no
+  behavior.
+- `CorsConfig()`, `SecurityHeadersConfig()` and `RateLimitConfig()` now start
+  with the defaults that `defaultCorsConfig()` and its siblings return. Before,
+  a bare constructor gave empty or zero fields. If you build these types
+  directly, check every field you did not set.
+- `request.responded` is removed. Use `request.isResponded`.
+- `RateLimiter.destroy()` is removed. Use `limiter.close()`.
+- The `PathParams` `toBase` converter is removed. Use the accessors:
+  `request.pathParams["id"]`, `len`, `items`, and `clear`.
+
+### Deprecated stream procs removed
+
+The `ResponseStream` procs deprecated in 0.13.0 are gone. They were reactor
+plumbing, exported by accident. Stream from a handler with the public API:
+`startStream`, `writeChunk` and `finish`. The `qummy/private/stream_registry`
+procs behind them have no stability promise.
+
+| Removed | Public replacement |
+| --- | --- |
+| `clearActiveStream` | `finish`. Returning from the handler without it also finishes and closes the stream |
+| `streamRegistered` | none needed: `writeChunk` returns `false` once the stream is unusable |
+| `isStreamAlive` | the result of `writeChunk`: `false` when the stream is closed, `HEAD`, or the peer is gone |
+| `enqueueStreamBuffer` | `writeChunk` |
+
+The reactor hook fields and the `ClearStreamProc`, `EnqueueStreamProc` and
+`StreamRegisteredProc` types that served them are internal and removed too.
+
+### `httpDateOf` renamed to `formatHttpDate`
+
+`httpDateOf(epochSeconds)` is removed. `formatHttpDate(sec)` takes the same
+`int64` Unix seconds and returns the same IMF-fixdate string.
+
+### Internal helpers are no longer exported
+
+`waitCloseSignaling`, `stopStartedReactors`, `acceptClientWindows`,
+`printCloseReasons`, `afterRecv`, `headIsSent`, `sendCloseFrame`,
+`updateHandle2`, `noteClose` and `unquoteEtag` were exported by accident. Code
+outside the library should call `close()` and `serve` instead.
+
+### Other internal changes that show in the API gate
+
+- `headerContainsToken` takes `HttpHeaders` by value instead of `var`. Existing
+  call sites still compile.
+- `rejectHttp` returns nothing, and the 3-argument `afterRecvHttp(Reactor, ...)`
+  overload and `rejectForCapacity` are removed.
+- `DataEntry.closeFrameSent` is removed; `closeFrameSentAt > 0` says the same.
+- `httpDayNames` and `httpMonthNames` are new exports of `qummy/private/http_parse`.
+
+### Counter accessors removed: use `metrics()`
+
+The single-counter procs on `Server` are removed. `server.metrics()` returns a
+`ServerMetrics` snapshot with every counter; read the field you need.
+
+| Removed | 0.14.0 |
+| --- | --- |
+| `activeConnections()` | `server.metrics().activeConnections` |
+| `activeWebSocketCount()` | `server.metrics().activeWebSockets` |
+| `queuedTaskCount()` | `server.metrics().queuedTasks` |
+| `busyWorkerCount()` | `server.metrics().busyWorkers` |
+| `requestsTotal()` | `server.metrics().requestsTotal` |
+| `bytesRead()` | `server.metrics().bytesReadTotal` |
+| `bytesWritten()` | `server.metrics().bytesWrittenTotal` |
+| `connectionsRejected()` | `server.metrics().connectionsRejectedTotal` |
+| `perPeerConnectionsRejected()` | `server.metrics().perPeerConnectionsRejectedTotal` |
+| `tasksRejected()` | `server.metrics().tasksRejectedTotal` |
+| `acceptFailureCount()` | `server.metrics().acceptFailuresTotal` |
+| `slowConsumersClosed()` | `server.metrics().slowConsumersClosedTotal` |
+| `websocketsDropped()` | `server.metrics().websocketsDroppedTotal` |
+| `retainedEventBytes()` | `server.metrics().retainedEventBytes` |
+| `eventBytesDropped()` | `server.metrics().eventBytesDroppedTotal` |
+
+### `lfJson` is deprecated
+
+`lfJson` still works in 0.14.0 and is marked `{.deprecated.}`. For plain log
+lines use `lfText`. For access logs use `accessLogMiddleware(AccessLogConfig(format: alfJson))`.
+Pairing `lfJson` with `alfJson` double-encodes the message.
+
+### Cookies are Secure by default
+
+`newCookie`, `deleteCookie` and a bare `Cookie(...)` now default `secure` to
+true, so every `Set-Cookie` carries `Secure` unless you opt out. Browsers drop
+`Secure` cookies over plain HTTP, so a plain-HTTP setup (local development
+without TLS) must restore the old behaviour explicitly:
+
+```nim
+request.setCookie(newCookie("session", id, secure = false))
+```
+
+### `request.rawPath` and path decoding
+
+`request.path` is unchanged: it decodes `%2F` to `/` and keeps `..` segments,
+so a handler that builds a file path from it must use a safe join; the new
+`request.rawPath` returns the path as sent, undecoded.
+
+### Config objects for multipart and request IDs
+
+`decodeMultipartToDir` and `requestIdMiddleware` gain overloads that take
+`MultipartConfig` and `RequestIdConfig`. The parameter forms still work; no
+change is required.
+
+```nim
+let entries = request.decodeMultipartToDir(MultipartConfig(tempDir: dir))
+router.use(requestIdMiddleware(RequestIdConfig(headerName: "X-Trace-Id")))
+```
 
 ## One release at a time
 
@@ -319,24 +471,22 @@ tree does not have.
 
 ## Requirements change
 
-Since 0.6.0 Qummy requires Nim 2.2.6 or newer, `--threads:on` and `--mm:orc`
-(or `--mm:arc`). A project still on Nim 1.6.x cannot install it; raise the
-toolchain first. On the 2.4 line use 2.4.2: 2.4.0 has an ORC destructor
-segfault under `-d:release` (nim-lang/Nim#26707, fixed in 2.4.2) and no
-2.4.1 exists.
+The supported Nim versions and build flags are in the README's
+[Requirements](README.md#requirements); 0.14.0 raises the floor to Nim 2.4.2.
+A project on an older toolchain cannot install it; raise the toolchain first.
 
 ## Compatibility policy
 
 Qummy follows SemVer 2.0.0, read for a 0.x line as follows:
 
 - **Minor releases are additive by default.** New procs, new modules, new
-  config fields with behaviour-preserving defaults. A server that compiles
+  config fields with behavior-preserving defaults. A server that compiles
   against the previous minor compiles unchanged, unless that minor's
   migration note says otherwise.
 - **Breaking changes ship only in a minor release and only with a migration
   note in this file.** 0.8.0 is the model: three breaking changes, each with
   an exact upgrade recipe above.
-- **Patch releases are fixes only.** No API additions and no behaviour change
+- **Patch releases are fixes only.** No API additions and no behavior change
   beyond the defect being fixed.
 
 Deprecations use Nim's `deprecated` pragma on the symbol, so the compiler
@@ -344,62 +494,11 @@ warns at every call site. A deprecation is announced in the changelog one
 minor release before the symbol is removed, and the removal itself carries a
 migration note here.
 
-`ServerObj` fields are governed by this policy: renaming or removing an
-exported field is a breaking change that ships in a minor release with a
-migration note.
+Exported fields on public types (`ServerConfig`, `RequestObj`,
+`ServerObj.config`) are governed by this policy: renaming or removing one is a
+breaking change that ships in a minor release with a migration note.
 
 This policy governs API shape. The support window is the adjacent promise in
 [SECURITY.md](SECURITY.md): only the latest minor release gets security fixes.
 
-## What Qummy changes after the fork point
-
-The upstream project stopped at 0.4.8, and Qummy preserves its API with
-additive capabilities and hardening:
-
-- **0.4.9**: four overlapping receive-buffer fixes, `copyMem` -> `moveMem`,
-  with `tests/test_overlappingrecv.nim` as the regression test. It fails on the
-  0.4.8 source under AddressSanitizer and passes here.
-- **0.5.0**: the module and package are `qummy`. The API is unchanged apart
-  from the import path and `MummyError` -> `QummyError`.
-- **0.6.0**: Nim floor raised to 2.2.6, all tests plus fuzzers run in
-  CI, and two gates keep the receive-buffer fix from regressing: ASan on
-  `test_overlappingrecv`, and a mutation job that puts `copyMem` back at every
-  fixed site and requires the abort.
-- **0.7.1**: RFC 9110/9112/6455 and multipart security hardening, connection
-  and queue bounds/timeouts, ThreadSanitizer CI coverage, hot-path performance
-  optimizations (including O(1) static routing, multi-reactor `ioThreads`, and
-  opt-in `inlineHandler`), plus additive IPv6/dual-stack listeners, chunked
-  streaming/SSE, incremental multipart parsing/temp-file spilling, and atomic
-  metrics getters. Zero breaking API changes.
-- **0.8.0**: modular internal architecture (`src/qummy.nim` reduced to a clean
-  public facade over focused internal modules), `ServerConfig`,
-  strict HTTP response lifecycle and duplicate-`respond()` no-op,
-  `Request.locals`, `Router` middleware/groups and RFC 9110 `405 Allow`,
-  8/8 ASan mutation coverage (including `multipart.nim`), and a
-  deterministic quality gate.
-- **0.9.0**: `sendfile` file responses and `staticDirHandler`, `serveUnix`,
-  portable UTF-8 fast path, `request.responseHeaders` and the middleware suite,
-  cookies, helpers, `maxConnectionsPerPeer`, trusted-proxy resolution with a
-  fail-closed `X-Forwarded-For` walk, an O(1) LRU token-bucket rate limiter,
-  Prometheus 0.0.4 metrics and a lock-free `ServerMetrics` snapshot, `503
-  Retry-After`, JSON file logging, an 80% coverage gate, and a chaos soak
-  harness. Zero breaking API changes.
-- **0.9.1**: security, reactor, protocol, and CI hardening across the entire
-  codebase (strict allocation-free HTTP date parsing and FD ownership guard in
-  `static_files`, serialized cross-segment HTTP/1.1 pipelining, bounded 0-byte
-  WebSocket frame queuing, `FileLogger` nil/double-close and shutdown write
-  serialization, reactor shutdown/inline/accept safety, RFC 9110 zlib `deflate`,
-  `Router` `**` backtracking, multi-`Cookie` parsing with `maxAge = -1` default,
-  Windows `SOMAXCONN`/`accept` fixes, and isolated macOS + higher-FD soak CI).
-  Zero breaking API changes.
-- **0.10.0**: `accessLogMiddleware` and `bodyLimitMiddleware`, drain-aware
-  health/readiness probes with `server.isDraining()`, precompressed `.br`/`.gz`
-  `sendfile` sidecars, `Router.mount` with opt-in `autoHead`,
-  typed request helpers (`paramInt`, `queryInt`, `bearerToken`) with RFC 9457
-  `respondProblem` and `respondNoContent`, BSD `openat` static-file
-  containment, Windows runtime CI, and optional cross-language benchmark rows
-  (`axum`, `fastify`). Zero breaking API changes.
-- CI also builds and tests on Alpine/musl, which is what production runs.
-
-Fork point, upstream commits and attribution: [NOTICE](NOTICE). Release notes:
-[CHANGELOG.md](CHANGELOG.md).
+Fork point, upstream commits and attribution: [NOTICE](NOTICE).

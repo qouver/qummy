@@ -1,18 +1,8 @@
-## RFC 9112 5.1: a field line is `field-name ":" OWS field-value OWS`, the name
-## is a token and there is no whitespace between the name and the colon. A
-## parser that trims the name disagrees with a front-end that rejects the line,
-## and the two disagree about where the next field, and the body, begins. Same
-## class as CVE-2021-22960 and CVE-2023-4527.
-##
-## RFC 9112 5.2: obs-fold is obsolete and a server must reject it with 400 or
-## replace it with SP. Making it a field of its own is neither, and it is the
-## third shape a front-end can count differently.
-##
-## The handler echoes the fields the deviations would create, so a case can say
-## which field the parser made instead of only which status came back.
+## RFC 9112 5.1 / 5.2: whitespace before the colon and obs-fold are rejected, so the parser never
+## creates a field the front-end would count differently.
 
 import qummy, ./raw_tcp
-import std/atomics, std/os
+import std/atomics
 
 const port = Port(8102)
 
@@ -97,7 +87,6 @@ proc requesterProc() =
     doAssert "Content-Length: 0" in response, repr(response)
     doAssert "Connection: close" in response, repr(response)
     doAssert bodyOf(response) == "", repr(response)
-    sleep(50)
     doAssert handlerCalls.load(moRelaxed) == before,
       "a request with a space in a field name reached the handler"
     echo "  space inside a field name: 400, handler not called"
@@ -119,7 +108,6 @@ proc requesterProc() =
     doAssert "Connection: close" in response, repr(response)
     doAssert bodyOf(response) == "", repr(response)
     doAssert "X-B" notin response, repr(response)
-    sleep(50)
     doAssert handlerCalls.load(moRelaxed) == before,
       "a request with an obs-fold line reached the handler"
     echo "  obs-fold header line: 400, handler not called"
@@ -143,7 +131,6 @@ proc requesterProc() =
       doAssert "Content-Length: 0" in response, label & ": " & repr(response)
       doAssert "Connection: close" in response, label & ": " & repr(response)
       doAssert bodyOf(response) == "", label & ": " & repr(response)
-      sleep(50)
       doAssert handlerCalls.load(moRelaxed) == before,
         label & " reached the handler"
       echo "  ", label, ": 400, handler not called"

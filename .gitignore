@@ -7,21 +7,13 @@ nimcache/
 *.out
 *.sqlite3
 
-# Compiler output lives next to its source with the extension stripped, so
-# `tests/test_http.nim` builds the extensionless `tests/test_http`. Inside these
-# two directories that is the whole rule: no extension means build product.
-#
-# The previous version applied this at the repository root, where it also hid
-# `Dockerfile`, `Makefile` and `.github/CODEOWNERS`, and a plain `git status`
-# stayed silent about them. Scoping it here keeps that trap out of the root
-# while a new test is still picked up without editing this file.
+# Extensionless compiled binaries under tests/ and examples/:
 tests/*
 !tests/*.*
 examples/*
 !examples/*.*
 
-# Editor and OS files. Dotfiles only, which is what the previous `.*` rule
-# caught.
+# Editor and OS dotfiles:
 .*
 
 # The repository's own dotfiles, which `.*` would otherwise hide:
@@ -32,10 +24,9 @@ examples/*
 # internal plans and working notes, never published:
 docs/internal/
 
-# Bench build products: cargo writes the lock file next to the manifest on
-# every build; the target dir already lives under $BIN (see bench/run.sh).
-bench/servers/srv_axum/Cargo.lock
-bench/servers/srv_api_axum/Cargo.lock
+# Bench build products: the cargo target dir lives under $BIN (see
+# bench/run.sh). The Rust servers' Cargo.lock files are committed: they pin
+# the opponent versions listed in bench/opponents.lock.
 # zig 0.17 vendors fetched packages into the project directory on every
 # build, and a plain `zig build` without --prefix/--cache-dir (which
 # bench/run_api.sh always passes) drops these two next to the sources.

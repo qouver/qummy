@@ -1,11 +1,11 @@
-## SEC-3: a token-bucket rate limiter with an O(1) LRU bound.
+## A token-bucket rate limiter with an O(1) LRU bound.
 ##
 ## Every operation is hash lookup plus a fixed number of list-pointer updates:
 ## promoting a key to most-recently-used and evicting the least-recently-used
-## key are both constant time. There is no sweep on insert, so a flood of new
-## keys costs one allocation and one eviction each, never a scan.
+## key are both constant time. Inserting a new key does not sweep the table:
+## it allocates one node and evicts from the LRU tail when its shard is full.
 
-import ./common, ./server_types, ./response_io, ./ip_limits,
+import ./private/[common, server_types, response_io, ip_limits],
   ./trusted_proxy, std/[
   locks, math, monotimes, tables
 ], webby/httpheaders
@@ -22,9 +22,10 @@ type
     ## A monotonic clock in nanoseconds. `nil` uses `getMonoTime()`.
 
   RateLimitConfig* = object
-    requestsPerSecond*: float64
-    burst*: int
-    maxKeys*: int
+    ## `RateLimitConfig()` equals `defaultRateLimitConfig()`.
+    requestsPerSecond*: float64 = 100.0
+    burst*: int = 200
+    maxKeys*: int = 65_536
     keyExtractor*: RateLimitKeyExtractor
       ## `nil` keys by `normalizePeerKey(clientIp())`, i.e. per transport peer.
     clock*: ClockProc
@@ -55,13 +56,7 @@ type
 
 proc defaultRateLimitConfig*(): RateLimitConfig {.raises: [], gcsafe.} =
   ## 100 requests per second with a burst of 200, keeping up to 65,536 keys.
-  RateLimitConfig(
-    requestsPerSecond: 100.0,
-    burst: 200,
-    maxKeys: 65_536,
-    keyExtractor: nil,
-    clock: nil
-  )
+  RateLimitConfig()
 
 proc unlink(shard: var Shard, idx: int) {.raises: [].} =
   let
@@ -138,11 +133,6 @@ proc close*(limiter: RateLimiter) {.raises: [], gcsafe.} =
     `=destroy`(limiter.config)
   deallocShared(limiter)
 
-proc destroy*(limiter: RateLimiter) {.raises: [], gcsafe,
-    deprecated: "Use close instead; destroy will be removed in 0.14.0".} =
-  ## Deprecated alias for `close`.
-  limiter.close()
-
 proc shardOf(limiter: RateLimiter, key: string): int {.inline, raises: [], gcsafe.} =
   seededShardIndex(key, limiter.seed, limiterShards.uint64)
 
@@ -210,12 +200,16 @@ proc take*(
   key: string,
   now: int64
 ): tuple[allowed: bool, remaining: int, retryAfterMs: int] {.raises: [], gcsafe.} =
+  ## Takes one token from `key`'s bucket at monotonic time `now` (ns); when
+  ## the bucket is empty, `allowed` is false and `retryAfterMs` says how long to wait.
   takeImpl(limiter, key, useMonoClock = false, explicitNow = now)
 
 proc take*(
   limiter: RateLimiter,
   key: string
 ): tuple[allowed: bool, remaining: int, retryAfterMs: int] {.raises: [], gcsafe.} =
+  ## Takes one token from `key`'s bucket now, using `config.clock` when set
+  ## and `getMonoTime()` otherwise.
   if limiter.config.clock != nil:
     takeImpl(limiter, key, useMonoClock = false, explicitNow = limiter.config.clock())
   else:
@@ -225,18 +219,16 @@ proc middleware*(limiter: RateLimiter): Middleware {.raises: [], gcsafe.} =
   ## A middleware that answers `429 Too Many Requests` with `Retry-After` when
   ## the caller's bucket is empty, and otherwise adds `X-RateLimit-Limit` and
   ## `X-RateLimit-Remaining` to the response.
-  let
-    cfg = limiter.config
-    limit =
-      if cfg.requestsPerSecond >= 1e9: 1_000_000_000
-      else: max(int(cfg.requestsPerSecond.ceil), 1)
+  let limit =
+    if limiter.config.requestsPerSecond >= 1e9: 1_000_000_000
+    else: max(int(limiter.config.requestsPerSecond.ceil), 1)
   result = proc(request: Request, next: RequestHandler) {.gcsafe.} =
     let key =
-      if cfg.keyExtractor != nil: cfg.keyExtractor(request)
-      else: normalizePeerKey(request.clientIp())
-    let decision =
-      if cfg.clock != nil: limiter.take(key, cfg.clock())
-      else: limiter.take(key)
+      if limiter.config.keyExtractor != nil:
+        limiter.config.keyExtractor(request)
+      else:
+        normalizePeerKey(request.clientIp())
+    let decision = limiter.take(key)
     var headers: HttpHeaders
     headers["X-RateLimit-Limit"] = $limit
     headers["X-RateLimit-Remaining"] = $decision.remaining

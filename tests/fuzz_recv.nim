@@ -2,11 +2,14 @@ when not defined(qummyNoWorkers):
   {.error: "Requires -d:qummyNoWorkers".}
 
 include qummy
-import qummy/[http_parse, http_conn, ws_conn]
+import qummy/private/[http_parse, http_conn, ws_conn]
 import std/[deques, random, tables]
 from std/strutils import toLowerAscii
+from std/times import getTime, toUnix
 
-randomize()
+let seed = getTime().toUnix
+randomize(seed)
+echo "fuzz_recv seed: ", seed
 
 const iterations = 1000
 
@@ -230,7 +233,7 @@ block:
           )
           doAssert request.body == body
           dec dataEntry.requestCounter
-        server.close
+        server.close()
 
       block:
         # Truncated

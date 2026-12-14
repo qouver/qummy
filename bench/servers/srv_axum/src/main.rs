@@ -23,7 +23,7 @@ async fn main() {
         }),
     );
 
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
         .await
         .expect("bind");
     axum::serve(listener, app).await.expect("serve");

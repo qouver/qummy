@@ -2,7 +2,7 @@ import qummy, qummy/routers, std/locks, std/sets
 
 ## This example shows a basic chat server over WebSocket.
 ##
-## To try the example, run the server (nim c -r examples/chat.nim)
+## To try the example, run the server (nim c --threads:on --mm:orc -r examples/chat.nim)
 ## then open a few tabs to http://localhost:8080
 ##
 ## Each tab can send messages and they'll be received by all tabs.
@@ -55,7 +55,6 @@ proc websocketHandler(
   case event:
   of OpenEvent:
     echo "Client connected"
-    # When a new client connects, we add it to a set of connected clients.
     # Qummy uses threads so we need to lock the global memory
     # before we modify it.
     {.gcsafe.}:
@@ -63,18 +62,22 @@ proc websocketHandler(
         clients.incl(websocket)
   of MessageEvent:
     echo "Message received from client"
-    # To broadcast this message to all clients, we need to lock the global
-    # set of connected clients so it does not get modified while we are
-    # iterating.
-    {.gcsafe.}:
-      withLock lock:
-        for client in clients:
-          client.send(message.data)
+    if message.kind == Ping:
+      websocket.send("", Pong)
+    elif message.kind in {TextMessage, BinaryMessage}:
+      # Copy the set under the lock and send after releasing it, so one slow
+      # client cannot hold up every other open, close, or broadcast.
+      var targets: seq[WebSocket]
+      {.gcsafe.}:
+        withLock lock:
+          for client in clients:
+            targets.add client
+      for client in targets:
+        client.send(message.data, message.kind)
   of ErrorEvent:
     discard
   of CloseEvent:
     echo "Client disconnected"
-    # When a client disconnects, remove it from the set of connected clients.
     {.gcsafe.}:
       withLock lock:
         clients.excl(websocket)

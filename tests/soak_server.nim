@@ -1,6 +1,5 @@
-# Probe server for tests/soak.py. Not a test: it has no pass/fail verdict, and
-# `nimble test` only discovers tests/test_*.nim, so this file is never compiled
-# by CI.
+# Probe server for tests/soak.nim, which builds and runs it. Not a test: it has
+# no pass/fail verdict, and `nimble test` only discovers tests/test_*.nim.
 #
 # Routes:
 #   /fast   200 "fast"
@@ -44,6 +43,7 @@ var
 proc watchForArm() {.thread.} =
   while not armRequested.load(moRelaxed):
     sleep(10)
+  # Delays close() so the /slow response is still in flight when it runs.
   sleep(parseInt(getEnv("QSOAK_ARM_MS", "300")))
   server.close()
 
@@ -58,9 +58,9 @@ proc handler(request: Request) {.gcsafe.} =
     else:
       request.respondFile($cast[cstring](unsafeAddr filePathBuf[0]))
   elif request.path == "/slow":
-    if not armRequested.exchange(true):
-      discard # the watcher thread performs the close, never the handler
-    sleep(1000)
+    # The watcher thread performs the close, never the handler.
+    armRequested.store(true, moRelaxed)
+    sleep(1000) # the in-flight response the shutdown-drain probe closes on
     request.respond(200, body = "slow")
   else:
     request.respond(200, body = "fast")
@@ -74,7 +74,6 @@ proc wsHandler(
     for i in 0 ..< 1000:
       websocket.send(repeat('a', 64 * 1024))
 
-armRequested.store(false, moRelaxed)
 block:
   let configured = getEnv("QSOAK_FILE", "")
   if configured.len >= filePathBuf.len:
@@ -94,34 +93,23 @@ let
   # A held idle socket must not be swept, otherwise the population the sweep
   # scale phase measures against disappears inside its own measurement window.
   noTimeouts = parseInt(getEnv("QSOAK_NO_TIMEOUTS", "0"))
-server =
-  if workers > 0:
-    newServer(
-      handler,
-      wsHandler,
-      config = serverConfig(
-        workerThreads = workers,
-        ioThreads = ioThreads,
-        maxConnections = maxConnections,
-        maxQueuedTasks = maxQueuedTasks,
-        headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
-        bodyTimeout = (if noTimeouts > 0: 0.0 else: 60.0),
-        idleTimeout = (if noTimeouts > 0: 0.0 else: 10.0)
-      )
-    )
-  else:
-    newServer(
-      handler,
-      wsHandler,
-      config = serverConfig(
-        ioThreads = ioThreads,
-        maxConnections = maxConnections,
-        maxQueuedTasks = maxQueuedTasks,
-        headerTimeout = (if noTimeouts > 0: 0.0 else: 10.0),
-        bodyTimeout = (if noTimeouts > 0: 0.0 else: 60.0),
-        idleTimeout = (if noTimeouts > 0: 0.0 else: 10.0)
-      )
-    )
+var cfg = defaultServerConfig()
+if workers > 0:
+  cfg.workerThreads = workers
+cfg.ioThreads = ioThreads
+cfg.maxConnections = maxConnections
+cfg.maxQueuedTasks = maxQueuedTasks
+if noTimeouts > 0:
+  cfg.headerTimeout = 0.0
+  cfg.bodyTimeout = 0.0
+  cfg.idleTimeout = 0.0
+# Per-refusal 503 lines are DebugLevel, and the default logger drops them
+# (BP-003). The accept-cap probe sets QSOAK_DEBUG_LOG=1 to count them.
+proc printAllLevels(level: LogLevel, args: varargs[string]) {.gcsafe.} =
+  echo $level, ": ", args.join("")
+
+let logHandler = if getEnv("QSOAK_DEBUG_LOG") == "1": printAllLevels else: nil
+server = newServer(handler, wsHandler, config = cfg, logHandler = logHandler)
 if getEnv("QSOAK_ARM_MS") != "":
   createThread(watcher, watchForArm)
 server.serve(Port(parseInt(paramStr(1))), "127.0.0.1")

@@ -1,8 +1,8 @@
-## BK-02 / ARCH-2 / ARCH-3 / ARCH-4: verifies narrow RequestLocals, explicit
+## BK-02 / ARCH-2 / ARCH-3 / ARCH-4: narrow RequestLocals, explicit
 ## ResponseState transitions (INVARIANTS.md §2), duplicate respond() no-op on
 ## pipelined keep-alive connections, and full RequestObj pool reset.
 
-import qummy, ./raw_tcp
+import qummy, ./raw_ws
 import std/[atomics, nativesockets, os, strutils]
 
 # 1. Narrow RequestLocals API & no seq-converter leak.
@@ -67,7 +67,7 @@ proc checkFreshPoolState(request: Request) {.gcsafe.} =
     "secret" in request.locals or
     request.pathParams.len != 0 or
     request.responseStatus != 0 or
-    request.responded:
+    request.isResponded:
     discard poolLeakCount.fetchAdd(1, moRelaxed)
 
 proc httpHandler(request: Request) {.gcsafe.} =
@@ -78,17 +78,17 @@ proc httpHandler(request: Request) {.gcsafe.} =
   case request.path
   of "/dup":
     request.respond(200, body = "first")
-    if request.responseStatus != 200 or not request.responded:
+    if request.responseStatus != 200 or not request.isResponded:
       discard handlerErrors.fetchAdd(1, moRelaxed)
     request.respond(500, body = "second")
     if request.responseStatus != 200:
       discard handlerErrors.fetchAdd(1, moRelaxed)
   of "/100-then-200":
     request.respond(100)
-    if request.responded:
+    if request.isResponded:
       discard handlerErrors.fetchAdd(1, moRelaxed)
     request.respond(200, body = "after-100")
-    if request.responseStatus != 200 or not request.responded:
+    if request.responseStatus != 200 or not request.isResponded:
       discard handlerErrors.fetchAdd(1, moRelaxed)
     request.respond(400, body = "ignored-third")
   of "/respond-then-stream":
@@ -100,7 +100,7 @@ proc httpHandler(request: Request) {.gcsafe.} =
       discard handlerErrors.fetchAdd(1, moRelaxed)
   of "/stream-then-respond":
     var s = request.startStream(200)
-    if request.responseStatus != 200 or not request.responded:
+    if request.responseStatus != 200 or not request.isResponded:
       discard handlerErrors.fetchAdd(1, moRelaxed)
     request.respond(500, body = "ignored-during-stream")
     var s2 = request.startStream(201)
@@ -133,7 +133,7 @@ proc httpHandler(request: Request) {.gcsafe.} =
     s.finish()
   of "/upgrade-then-respond":
     discard request.upgradeToWebSocket()
-    if request.responseStatus != 101 or request.responded:
+    if request.responseStatus != 101 or request.isResponded:
       discard handlerErrors.fetchAdd(1, moRelaxed)
     request.respond(200, body = "ignored-after-ws")
     var s = request.startStream(200)
@@ -169,13 +169,13 @@ proc serveWorkerProc() {.thread.} =
   try:
     activeServer.serve(workerPort)
   except Exception as e:
-    stderr.writeLine("serveWorkerProc failed: ", e.msg)
+    raise e
 
 proc serveInlineProc() {.thread.} =
   try:
     activeServer.serve(inlinePort)
   except Exception as e:
-    stderr.writeLine("serveInlineProc failed: ", e.msg)
+    raise e
 
 proc readExactlyNResponses(sock: SocketHandle, expected: int): string =
   for _ in 0 ..< 40:
@@ -192,11 +192,14 @@ block:
   errorLogs.store(0, moRelaxed)
   poolLeakCount.store(0, moRelaxed)
   handlerErrors.store(0, moRelaxed)
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.shutdownDrainTimeout = 2.0
   activeServer = newServer(
     httpHandler,
     websocketHandler = wsHandler,
     logHandler = logHandler,
-    config = serverConfig(workerThreads = 2, shutdownDrainTimeout = 2.0)
+    config = cfg
   )
   createThread(serveThread, serveWorkerProc)
   activeServer.waitUntilReady()
@@ -212,7 +215,7 @@ block:
         )
         let resp = sock.recvUntilClose()
         doAssert resp.count("HTTP/1.1 200") == 2, repr(resp)
-        doAssert "500" notin resp, repr(resp)
+        doAssert "HTTP/1.1 500" notin resp, repr(resp)
         doAssert "second" notin resp, repr(resp)
         doAssert resp.count("first") == 2, repr(resp)
       finally:
@@ -229,7 +232,7 @@ block:
       doAssert resp.startsWith("HTTP/1.1 100"), repr(resp)
       doAssert "HTTP/1.1 200" in resp, repr(resp)
       doAssert "after-100" in resp, repr(resp)
-      doAssert "400" notin resp and "ignored-third" notin resp, repr(resp)
+      doAssert "HTTP/1.1 400" notin resp and "ignored-third" notin resp, repr(resp)
       echo "  1xx then non-1xx then duplicate respond(): ok"
 
     # respond() then startStream() -> only 200 plain.
@@ -252,7 +255,7 @@ block:
       doAssert resp.count("HTTP/1.1 ") == 1, repr(resp)
       doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
       doAssert "stream-ok" in resp, repr(resp)
-      doAssert "500" notin resp and "502" notin resp and "ignored" notin resp, repr(resp)
+      doAssert "HTTP/1.1 500" notin resp and "HTTP/1.1 502" notin resp and "ignored" notin resp, repr(resp)
       echo "  startStream() then respond()/startStream(): ok"
 
     # respond() then upgradeToWebSocket() -> only 200, no 101/500.
@@ -263,12 +266,12 @@ block:
         "Host: localhost\r\n" &
         "Upgrade: websocket\r\n" &
         "Connection: close\r\n" &
-        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" &
+        "Sec-WebSocket-Key: " & nonce() & "\r\n" &
         "Sec-WebSocket-Version: 13\r\n\r\n"
       )
       doAssert resp.count("HTTP/1.1 ") == 1, repr(resp)
       doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
-      doAssert "101" notin resp and "500" notin resp, repr(resp)
+      doAssert "HTTP/1.1 101" notin resp and "HTTP/1.1 500" notin resp, repr(resp)
       echo "  respond() then upgradeToWebSocket(): ok"
 
     # startStream() then upgradeToWebSocket() -> only 200 stream, no 101/500.
@@ -279,12 +282,12 @@ block:
         "Host: localhost\r\n" &
         "Upgrade: websocket\r\n" &
         "Connection: close\r\n" &
-        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" &
+        "Sec-WebSocket-Key: " & nonce() & "\r\n" &
         "Sec-WebSocket-Version: 13\r\n\r\n"
       )
       doAssert resp.count("HTTP/1.1 ") == 1, repr(resp)
       doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
-      doAssert "chunk" in resp and "101" notin resp and "500" notin resp, repr(resp)
+      doAssert "chunk" in resp and "HTTP/1.1 101" notin resp and "HTTP/1.1 500" notin resp, repr(resp)
       echo "  startStream() then upgradeToWebSocket(): ok"
 
     # upgradeToWebSocket() then respond() / startStream() / upgradeToWebSocket().
@@ -296,13 +299,13 @@ block:
           "Host: localhost\r\n" &
           "Upgrade: websocket\r\n" &
           "Connection: Upgrade\r\n" &
-          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" &
+          "Sec-WebSocket-Key: " & nonce() & "\r\n" &
           "Sec-WebSocket-Version: 13\r\n\r\n"
         )
         let resp = readExactlyNResponses(sock, 1)
         doAssert resp.count("HTTP/1.1 ") == 1, repr(resp)
         doAssert resp.startsWith("HTTP/1.1 101"), repr(resp)
-        doAssert "200" notin resp and "500" notin resp, repr(resp)
+        doAssert "HTTP/1.1 200" notin resp and "HTTP/1.1 500" notin resp, repr(resp)
       finally:
         sock.close()
       echo "  upgradeToWebSocket() then respond()/startStream()/upgrade: ok"
@@ -315,7 +318,7 @@ block:
       )
       doAssert resp.count("HTTP/1.1 ") == 1, repr(resp)
       doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
-      doAssert "sent-before-raise" in resp and "500" notin resp, repr(resp)
+      doAssert "sent-before-raise" in resp and "HTTP/1.1 500" notin resp, repr(resp)
       echo "  respond() then raise exception: ok"
 
     # Raise before respond -> 500, and pooled RequestObj resets cleanly.
@@ -381,14 +384,14 @@ block:
 block:
   poolLeakCount.store(0, moRelaxed)
   handlerErrors.store(0, moRelaxed)
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 0
+  cfg.inlineHandler = true
+  cfg.shutdownDrainTimeout = 2.0
   activeServer = newServer(
     httpHandler,
     logHandler = logHandler,
-    config = serverConfig(
-      workerThreads = 0,
-      inlineHandler = true,
-      shutdownDrainTimeout = 2.0
-    )
+    config = cfg
   )
   createThread(serveThread, serveInlineProc)
   activeServer.waitUntilReady()
@@ -403,7 +406,7 @@ block:
       )
       let resp = sock.recvUntilClose()
       doAssert resp.count("HTTP/1.1 200") == 3, repr(resp)
-      doAssert "500" notin resp and "second" notin resp, repr(resp)
+      doAssert "HTTP/1.1 500" notin resp and "second" notin resp, repr(resp)
     finally:
       sock.close()
 

@@ -1,22 +1,7 @@
-## Pipelined fairness across connections: when more connections hold buffered
-## pipelined requests than one pass may parse (`maxRequestsPerRecvEvent` = 16),
-## every connection must still be answered. `drainPipelinedParse` used to pop
-## newest-first, so with 17 backlogged connections the oldest queue entry was
-## never reached: that connection starved until the header timeout closed it
-## with legal requests unanswered. The assertion below is on arrival order, so
-## it fails under the newest-first pop without waiting for any timeout: the
-## starved connection is still at its arrival head start when the other
-## sixteen have all finished.
-##
-## Inline mode makes the re-queue synchronous with the parse, which is what
-## keeps the pending queue at full depth on every drain pass; on the worker
-## path a drained entry can be popped again during a quiet pass before its
-## response comes back, which masks the ordering defect behind timing.
-##
-## The pipeline is deeper than one drain budget so no connection can finish
-## on its arrival head start alone: a fair queue has every connection most of
-## the way done when the sixteenth completes, while the newest-first pop has
-## served the front of the queue not at all.
+## Pipelined fairness across connections: with more backlogged connections than
+## one parse pass handles (`maxRequestsPerRecvEvent` = 16), every connection is
+## still answered in arrival order and none starves until the header timeout.
+## Inline mode keeps the pending queue at full depth on every drain pass.
 
 import qummy, ./raw_tcp
 import std/nativesockets
@@ -29,12 +14,12 @@ const
 proc handler(request: Request) =
   request.respond(200, body = "[" & request.path & "]")
 
-let server = newServer(handler, config = serverConfig(
-  ioThreads = 1, # one reactor, so all connections share one pending queue
-  inlineHandler = true,
-  workerThreads = 0,
-  headerTimeout = 30.0 # must not fire: the assertion is on order, not on time
-))
+var cfg = defaultServerConfig()
+cfg.ioThreads = 1 # one reactor, so all connections share one pending queue
+cfg.inlineHandler = true
+cfg.workerThreads = 0
+cfg.headerTimeout = 30.0 # must not fire: the assertion is on order, not on time
+let server = newServer(handler, config = cfg)
 
 var requesterThread: Thread[void]
 

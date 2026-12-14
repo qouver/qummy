@@ -1,30 +1,20 @@
 name: BSD check
 
-# Isolated from CI so BSD coverage work cannot mark the main Linux CI
-# workflow red, mirroring the macOS and Windows workflows. Not a required
-# check.
-#
-# What this proves: the BSD static-file containment path
-# (src/qummy/static_files.nim, the openat walk) and the public facade
-# typecheck against a FreeBSD target. What it does not prove: a
-# cross-compile typecheck is not a runtime test. No BSD runner executes the
-# suite; a real BSD runtime runner remains the open item.
+# Isolated from main CI like macOS and Windows; not a required check.
+# Typechecks all src/ modules (including the openat walk in static_files.nim)
+# against a FreeBSD target. Cross-compile typechecking does not run the test
+# suite on a BSD host.
 on:
   push:
     branches: [main]
-    # The typecheck below compiles the full import closure of the facade
-    # (reactor, workers, response_io with its per-OS sendfile branches, ...),
-    # not just the two files a narrow filter once named; any src/ change can
-    # break the FreeBSD target. This also gives every main commit a run, so
-    # the RELEASING.md pre-flight item "bsd-check green on the tagged commit"
-    # is satisfiable.
-    paths:
-      - 'src/**'
-      - '.github/workflows/bsd-check.yml'
+    # No path filter on push to main so every main commit runs this check
+    # (required by docs/RELEASING.md before tagging).
   pull_request:
     paths:
       - 'src/**'
       - '.github/workflows/bsd-check.yml'
+      - '.github/actions/setup-nim-deps/action.yml'
+      - '.github/actions/setup-nim-deps/pins.txt'
   workflow_dispatch:
 
 permissions:
@@ -40,25 +30,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nim-deps
         with:
           nim-version: '2.4.2'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Cache Nimble packages
-        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
-        with:
-          path: ~/.nimble
-          key: ${{ runner.os }}-nimble-2.4.2-${{ hashFiles('qummy.nimble', '.github/workflows/bsd-check.yml') }}
-          restore-keys: ${{ runner.os }}-nimble-2.4.2-
-      - run: >
-          nimble install -y
-          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
       - name: Typecheck against FreeBSD
-        # static_files.nim carries the openat containment walk that
-        # SECURITY.md scopes as a vulnerability boundary on the BSDs;
-        # qummy.nim is the facade a consumer imports.
+        # Check every module under src/, including static_files.nim (openat
+        # containment walk) and public modules not imported by src/qummy.nim.
         run: |
           set -euo pipefail
-          nim check --hints:off --os:freebsd --cpu:amd64 src/qummy/static_files.nim
-          nim check --hints:off --os:freebsd --cpu:amd64 src/qummy.nim
+          for f in src/qummy.nim src/qummy/*.nim; do
+            nim check --hints:off --os:freebsd --cpu:amd64 "$f"
+          done

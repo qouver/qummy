@@ -1,8 +1,9 @@
-import ./common, ./server_types, std/[options, os, strutils, sysrand],
+import ./private/[common, http_parse, server_types], std/[options, os, strutils, sysrand],
   webby/httpheaders
 
 when defined(posix):
-  from std/posix import open, close, O_WRONLY, O_CREAT, O_EXCL, Mode, errno, EEXIST
+  from std/posix import open, close, O_WRONLY, O_CREAT, O_EXCL, O_CLOEXEC, Mode,
+    errno, EEXIST
 
 export options
 
@@ -11,19 +12,15 @@ const
   # delimiter and searched for in every entry, so a longer one is refused
   # before `realBoundary` exists.
   maxBoundaryLen = 70
-  # A real form has a handful of parts. Every part is a pass over the body, so
-  # a body with thousands of them is built to be walked rather than submitted;
-  # this is the bound that stops the loop, and 256 is well clear of a real form.
+  # Caps per-part header allocations and handler work; 256 exceeds normal forms.
   defaultMaxParts = 256
   # A multipart part normally carries one or two headers (Content-Disposition,
   # Content-Type). Without per-part caps, a 1 MB body packed with tiny header
   # lines triggers hundreds of thousands of allocations inside a single part.
   defaultMaxPartHeaders = 64
   defaultMaxPartHeadersLen = 8 * 1024
-  ows = {' ', '\t'}
   hexDigits = "0123456789abcdef"
   maxTempCreateAttempts = 16
-  streamChunkSize = 64 * 1024
 
 type
   MultipartEntry* = object
@@ -65,6 +62,12 @@ type
     tempFilePath*: Option[string] ## Path to randomized temp file inside `tempDir` when `size > memoryThreshold`.
     size*: int ## Total decoded byte length of this part.
 
+  MultipartConfig* = object
+    ## Options for `decodeMultipartToDir`; the defaults match its parameters.
+    tempDir*: string ## Directory for spilled parts; set it, there is no default.
+    memoryThreshold*: int = 64 * 1024
+    maxParts*: int = defaultMaxParts
+
 proc cMemchr(
   s: pointer,
   c: cint,
@@ -86,6 +89,24 @@ template raiseInvalidBody(extra = "") =
 template raiseInvalidContentDisposition() =
   raise newException(BadRequestError, "Invalid Content-Disposition header")
 
+template raiseTooManyParts(limit: int) =
+  raise newException(
+    BadRequestError,
+    "Multipart body has more than " & $limit & " parts"
+  )
+
+template raiseTooManyPartHeaders(limit: int) =
+  raise newException(
+    BadRequestError,
+    "Multipart part has more than " & $limit & " headers"
+  )
+
+template raisePartHeadersTooLong(limit: int) =
+  raise newException(
+    BadRequestError,
+    "Multipart part headers longer than " & $limit & " bytes"
+  )
+
 proc normalizeContentType(contentType, userAgent: string): string =
   result = contentType
   # Wolfram HTTPClient in Wolfram Language uses a comma instead of
@@ -96,16 +117,9 @@ proc normalizeContentType(contentType, userAgent: string): string =
       "multipart/form-data;"
     )
 
-proc eqIgnoreCase(s: string, start, stop: int, target: string): bool =
-  if stop - start != target.len:
-    return false
-  for idx in 0 ..< target.len:
-    if toLowerAscii(s[start + idx]) != toLowerAscii(target[idx]):
-      return false
-  true
-
 proc formDataValue(
-  contentDisposition, name: string
+  contentDisposition: string,
+  name: static string
 ): Option[string] {.raises: [QummyError].} =
   var pos = contentDisposition.find(';')
   if pos == -1:
@@ -113,7 +127,7 @@ proc formDataValue(
 
   while pos < contentDisposition.len:
     inc pos
-    while pos < contentDisposition.len and contentDisposition[pos] in ows:
+    while pos < contentDisposition.len and contentDisposition[pos] in whitespace:
       inc pos
     if pos >= contentDisposition.len:
       break
@@ -133,53 +147,54 @@ proc formDataValue(
       continue
 
     var keyEnd = pos
-    while keyEnd > keyStart and contentDisposition[keyEnd - 1] in ows:
+    while keyEnd > keyStart and contentDisposition[keyEnd - 1] in whitespace:
       dec keyEnd
 
     let isMatch =
-      result.isNone and eqIgnoreCase(contentDisposition, keyStart, keyEnd, name)
+      result.isNone and
+      eqIgnoreCaseSlice(contentDisposition, keyStart, keyEnd - keyStart, name)
 
     inc pos
-    while pos < contentDisposition.len and contentDisposition[pos] in ows:
+    while pos < contentDisposition.len and contentDisposition[pos] in whitespace:
       inc pos
 
-    if pos < contentDisposition.len and contentDisposition[pos] == '"':
-      inc pos
-      var value = ""
-      var closed = false
-      while pos < contentDisposition.len:
-        let ch = contentDisposition[pos]
-        if ch == '"':
-          inc pos
-          closed = true
-          break
-        if ch == '\\' and pos + 1 < contentDisposition.len and
-            contentDisposition[pos + 1] in {'"', '\\'}:
-          inc pos
-          if isMatch:
-            value.add(contentDisposition[pos])
-          inc pos
-        else:
-          if isMatch:
-            value.add(ch)
-          inc pos
-      if not closed:
-        raiseInvalidContentDisposition()
-      while pos < contentDisposition.len and contentDisposition[pos] in ows:
-        inc pos
-      if pos < contentDisposition.len and contentDisposition[pos] != ';':
-        raiseInvalidContentDisposition()
-      if isMatch:
-        result = some(move value)
-    else:
+    if pos >= contentDisposition.len or contentDisposition[pos] != '"':
       let valStart = pos
       while pos < contentDisposition.len and contentDisposition[pos] != ';':
         inc pos
       var valEnd = pos
-      while valEnd > valStart and contentDisposition[valEnd - 1] in ows:
+      while valEnd > valStart and contentDisposition[valEnd - 1] in whitespace:
         dec valEnd
       if isMatch and valEnd > valStart:
         result = some(contentDisposition[valStart ..< valEnd])
+      continue
+    inc pos
+    var value = ""
+    var closed = false
+    while pos < contentDisposition.len:
+      let ch = contentDisposition[pos]
+      if ch == '"':
+        inc pos
+        closed = true
+        break
+      if ch == '\\' and pos + 1 < contentDisposition.len and
+          contentDisposition[pos + 1] in {'"', '\\'}:
+        inc pos
+        if isMatch:
+          value.add(contentDisposition[pos])
+        inc pos
+      else:
+        if isMatch:
+          value.add(ch)
+        inc pos
+    if not closed:
+      raiseInvalidContentDisposition()
+    while pos < contentDisposition.len and contentDisposition[pos] in whitespace:
+      inc pos
+    if pos < contentDisposition.len and contentDisposition[pos] != ';':
+      raiseInvalidContentDisposition()
+    if isMatch:
+      result = some(move value)
 
 proc extractBoundary(contentType: string): string {.raises: [QummyError].} =
   ## RFC 2046 5.1.1 / RFC 7578: strip OWS around the media type and extract
@@ -192,11 +207,13 @@ proc extractBoundary(contentType: string): string {.raises: [QummyError].} =
   var
     typeStart = 0
     typeEnd = firstSemi
-  while typeStart < typeEnd and contentType[typeStart] in ows:
+  while typeStart < typeEnd and contentType[typeStart] in whitespace:
     inc typeStart
-  while typeEnd > typeStart and contentType[typeEnd - 1] in ows:
+  while typeEnd > typeStart and contentType[typeEnd - 1] in whitespace:
     dec typeEnd
-  if not eqIgnoreCase(contentType, typeStart, typeEnd, "multipart/form-data"):
+  if not eqIgnoreCaseSlice(
+    contentType, typeStart, typeEnd - typeStart, "multipart/form-data"
+  ):
     raiseInvalidContentType()
 
   var boundaryOpt: Option[string]
@@ -217,13 +234,20 @@ proc extractBoundary(contentType: string): string {.raises: [QummyError].} =
       "Multipart boundary longer than " & $maxBoundaryLen & " characters"
     )
 
-proc addPartHeader(headers: var HttpHeaders, header: string) {.inline.} =
-  let parts = header.split(':', maxsplit = 1)
-  if parts.len == 2:
-    headers.add((parts[0].strip(), parts[1].strip()))
+proc addPartHeader(
+  headers: var HttpHeaders,
+  line: string,
+  lineEnd: int
+) {.inline.} =
+  let colon = line.find(':', start = 0, last = lineEnd - 1)
+  if colon >= 0:
+    headers.add((
+      line[0 ..< colon].strip(),
+      line[colon + 1 ..< lineEnd].strip()
+    ))
   else:
-    # Malformed header, include it for debugging purposes
-    headers.add((header, ""))
+    # Keep malformed header lines intact for caller inspection.
+    headers.add((line[0 ..< lineEnd], ""))
 
 proc parseContentDisposition(
   headers: HttpHeaders
@@ -233,121 +257,15 @@ proc parseContentDisposition(
   if firstSemi == -1:
     raiseInvalidContentDisposition()
   var dispEnd = firstSemi
-  while dispEnd > 0 and contentDisposition[dispEnd - 1] in ows:
+  while dispEnd > 0 and contentDisposition[dispEnd - 1] in whitespace:
     dec dispEnd
-  if not eqIgnoreCase(contentDisposition, 0, dispEnd, "form-data"):
+  if not eqIgnoreCaseSlice(contentDisposition, 0, dispEnd, "form-data"):
     raiseInvalidContentDisposition()
   var entryName = contentDisposition.formDataValue("name")
   if not entryName.isSome:
     raiseInvalidContentDisposition() # A name is required
   result.name = move entryName.get
   result.filename = contentDisposition.formDataValue("filename")
-
-proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyError].} =
-  let contentType = normalizeContentType(
-    request.headers["Content-Type"],
-    request.headers["User-Agent"]
-  )
-  let
-    boundary = extractBoundary(contentType)
-    realBoundary = "--" & boundary
-    crlfBoundary = "\r\n" & realBoundary
-
-  var i: int
-  while true:
-    if i + realBoundary.len + 2 > request.body.len:
-      raiseInvalidBody("no room for boundary line")
-
-    if not equalMem(
-      request.body[i].addr,
-      realBoundary.cstring,
-      realBoundary.len
-    ):
-      raiseInvalidBody("entry does not start with boundary")
-
-    i += realBoundary.len
-
-    if request.body[i] == '-' and request.body[i + 1] == '-':
-      i += 2
-      if i == request.body.len:
-        break
-      # If we are not, allow \r\n at the end of the request body
-      if request.body.len == i + 2:
-        if request.body[i] == '\r' and request.body[i + 1] == '\n':
-          break
-      raiseInvalidBody("error with multipart body end marker")
-
-    if request.body[i] != '\r' or request.body[i + 1] != '\n':
-      raiseInvalidBody("boundary line does not end with \\r\\n")
-
-    if result.len >= defaultMaxParts:
-      raise newException(
-        BadRequestError,
-        "Multipart body has more than " & $defaultMaxParts & " parts"
-      )
-
-    i += 2
-
-    var entry: MultipartEntry
-
-    block: # Entry headers
-      var headerBytes = 0
-      while true:
-        if i >= request.body.len:
-          raiseInvalidBody("header line does not end with \\r\\n")
-
-        let
-          remaining = defaultMaxPartHeadersLen - headerBytes
-          searchLast = min(request.body.len - 1, i + max(remaining, 2) - 1)
-          lineEnd = request.body.find("\r\n", start = i, last = searchLast)
-        if lineEnd == -1:
-          if request.body.len - i > remaining:
-            raise newException(
-              BadRequestError,
-              "Multipart part headers longer than " & $defaultMaxPartHeadersLen & " bytes"
-            )
-          raiseInvalidBody("header line does not end with \\r\\n")
-
-        if lineEnd == i:
-          i += 2
-          break
-
-        if entry.headers.len >= defaultMaxPartHeaders:
-          raise newException(
-            BadRequestError,
-            "Multipart part has more than " & $defaultMaxPartHeaders & " headers"
-          )
-
-        headerBytes += (lineEnd - i) + 2
-        if headerBytes > defaultMaxPartHeadersLen:
-          raise newException(
-            BadRequestError,
-            "Multipart part headers longer than " & $defaultMaxPartHeadersLen & " bytes"
-          )
-
-        entry.headers.addPartHeader(request.body[i ..< lineEnd])
-
-        i = lineEnd + 2
-
-    let nextBoundary =
-      if i < request.body.len:
-        request.body.find(crlfBoundary, start = i)
-      else:
-        -1
-    if nextBoundary == -1:
-      raiseInvalidBody("entry missing next boundary")
-
-    if nextBoundary > i:
-      entry.data = some((i, nextBoundary - 1))
-
-    i = nextBoundary + 2
-
-    result.add(move entry)
-
-  for entry in result.mitems:
-    let (name, filename) = parseContentDisposition(entry.headers)
-    entry.name = name
-    entry.filename = filename
 
 proc appendSlice(
   dst: var string,
@@ -399,6 +317,211 @@ proc initMultipartParser*(
   result.maxPartHeadersLen = maxPartHeadersLen
   result.state = msInitialBoundary
 
+type
+  PartStartCb = proc(meta: MultipartPartMeta)
+  PartDataCb = proc(data: openArray[char])
+  PartEndCb = proc()
+
+# Each feed step consumes from `chunk` at `pos` for one parser state and
+# returns true when the outer feed loop must stop.
+
+proc feedInitialBoundary(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int
+): bool =
+  let
+    need = parser.realBoundary.len - parser.buf.len
+    take = min(chunk.len - pos, need)
+  parser.buf.appendSlice(chunk, pos, take)
+  pos += take
+  if parser.buf.len < parser.realBoundary.len:
+    return true
+  if parser.buf != parser.realBoundary:
+    raiseInvalidBody("entry does not start with boundary")
+  parser.buf.setLen(0)
+  parser.state = msAfterBoundary
+
+proc feedAfterBoundary(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int
+): bool =
+  let
+    need = 2 - parser.buf.len
+    take = min(chunk.len - pos, need)
+  parser.buf.appendSlice(chunk, pos, take)
+  pos += take
+  if parser.buf.len < 2:
+    return true
+  if parser.buf[0] == '-' and parser.buf[1] == '-':
+    parser.buf.setLen(0)
+    parser.state = msEpilogue
+  elif parser.buf[0] == '\r' and parser.buf[1] == '\n':
+    if parser.partCount >= parser.maxParts:
+      raiseTooManyParts(parser.maxParts)
+    inc parser.partCount
+    parser.buf.setLen(0)
+    parser.curHeaders.setLen(0)
+    parser.curHeaderBytes = 0
+    parser.state = msHeaders
+  else:
+    raiseInvalidBody("boundary line does not end with \\r\\n")
+
+proc endHeaderLine(
+  parser: var MultipartStreamParser,
+  onPartStart: PartStartCb
+): bool {.effectsOf: onPartStart.} =
+  ## Handles one complete CRLF-terminated line in `parser.buf`; returns true
+  ## when it was the empty line that ends the part headers.
+  if parser.buf.len == 2:
+    parser.buf.setLen(0)
+    let (name, filename) = parseContentDisposition(parser.curHeaders)
+    let meta = MultipartPartMeta(
+      name: name,
+      filename: filename,
+      headers: move parser.curHeaders
+    )
+    parser.curHeaderBytes = 0
+    parser.state = msBody
+    if onPartStart != nil:
+      onPartStart(meta)
+    return true
+  if parser.curHeaders.len >= parser.maxPartHeaders:
+    raiseTooManyPartHeaders(parser.maxPartHeaders)
+  if parser.curHeaderBytes + parser.buf.len > parser.maxPartHeadersLen:
+    raisePartHeadersTooLong(parser.maxPartHeadersLen)
+  parser.curHeaderBytes += parser.buf.len
+  parser.curHeaders.addPartHeader(parser.buf, parser.buf.len - 2)
+  parser.buf.setLen(0)
+
+proc feedHeaders(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int,
+  onPartStart: PartStartCb
+) {.effectsOf: onPartStart.} =
+  while pos < chunk.len:
+    let
+      remaining = parser.maxPartHeadersLen - parser.curHeaderBytes
+      lineLimit = max(remaining, 2)
+      allow = lineLimit - parser.buf.len
+    if allow <= 0:
+      raisePartHeadersTooLong(parser.maxPartHeadersLen)
+    let
+      scanLen = min(chunk.len - pos, allow)
+      hit = cMemchr(
+        chunk[pos].unsafeAddr,
+        cint(ord('\n')),
+        csize_t(scanLen)
+      )
+    if hit == nil:
+      parser.buf.appendSlice(chunk, pos, scanLen)
+      pos += scanLen
+      if pos < chunk.len:
+        raisePartHeadersTooLong(parser.maxPartHeadersLen)
+      break
+    let
+      lfIdx = int(cast[uint](hit) - cast[uint](chunk[0].unsafeAddr))
+      take = lfIdx - pos + 1
+    parser.buf.appendSlice(chunk, pos, take)
+    pos += take
+    if parser.buf.len >= 2 and
+        parser.buf[^2] == '\r' and parser.buf[^1] == '\n':
+      if parser.endHeaderLine(onPartStart):
+        break
+
+proc feedBodyTail(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int,
+  onPartData: PartDataCb,
+  onPartEnd: PartEndCb
+): bool {.effectsOf: [onPartData, onPartEnd].} =
+  ## Body step while a lookback tail from the previous chunk is buffered.
+  let
+    m = parser.crlfBoundary.len
+    k = parser.buf.len
+    oldPos = pos
+    avail = chunk.len - oldPos
+    take = min(avail, m - 1)
+  parser.buf.appendSlice(chunk, oldPos, take)
+  if parser.buf.len < m:
+    pos = oldPos + take
+    return true
+  let idx = findPattern(parser.buf, 0, parser.crlfBoundary)
+  if idx >= 0:
+    if idx > 0 and onPartData != nil:
+      onPartData(parser.buf.toOpenArray(0, idx - 1))
+    parser.buf.setLen(0)
+    pos = oldPos + (idx + m - k)
+    parser.state = msAfterBoundary
+    if onPartEnd != nil:
+      onPartEnd()
+  elif take == m - 1:
+    # Every byte in the old lookback tail is cleared of starting crlfBoundary.
+    if onPartData != nil:
+      onPartData(parser.buf.toOpenArray(0, k - 1))
+    parser.buf.setLen(0)
+    pos = oldPos
+  else:
+    let safeLen = parser.buf.len - (m - 1)
+    if onPartData != nil:
+      onPartData(parser.buf.toOpenArray(0, safeLen - 1))
+    moveMem(parser.buf[0].addr, parser.buf[safeLen].addr, m - 1) # overlap-shift-guard
+    parser.buf.setLen(m - 1)
+    pos = oldPos + take
+    return true
+
+proc feedBody(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int,
+  onPartData: PartDataCb,
+  onPartEnd: PartEndCb
+): bool {.effectsOf: [onPartData, onPartEnd].} =
+  if parser.buf.len > 0:
+    return parser.feedBodyTail(chunk, pos, onPartData, onPartEnd)
+  let
+    m = parser.crlfBoundary.len
+    avail = chunk.len - pos
+  if avail < m:
+    parser.buf.appendSlice(chunk, pos, avail)
+    pos = chunk.len
+    return true
+  let matchIdx = findPattern(chunk, pos, parser.crlfBoundary)
+  if matchIdx >= 0:
+    if matchIdx > pos and onPartData != nil:
+      onPartData(chunk.toOpenArray(pos, matchIdx - 1))
+    pos = matchIdx + m
+    parser.state = msAfterBoundary
+    if onPartEnd != nil:
+      onPartEnd()
+  else:
+    let emitEnd = chunk.len - (m - 1)
+    if onPartData != nil:
+      onPartData(chunk.toOpenArray(pos, emitEnd - 1))
+    parser.buf.appendSlice(chunk, emitEnd, m - 1)
+    pos = chunk.len
+    return true
+
+proc feedEpilogue(
+  parser: var MultipartStreamParser,
+  chunk: openArray[char],
+  pos: var int
+) =
+  let ch = chunk[pos]
+  inc pos
+  if parser.buf.len == 0:
+    if ch != '\r':
+      raiseInvalidBody("error with multipart body end marker")
+    parser.buf.add(ch)
+  else:
+    if ch != '\n':
+      raiseInvalidBody("error with multipart body end marker")
+    parser.buf.setLen(0)
+    parser.state = msDone
+
 proc feed*(
   parser: var MultipartStreamParser,
   chunk: openArray[char],
@@ -413,156 +536,18 @@ proc feed*(
   while pos < chunk.len:
     case parser.state
     of msInitialBoundary:
-      let
-        need = parser.realBoundary.len - parser.buf.len
-        take = min(chunk.len - pos, need)
-      parser.buf.appendSlice(chunk, pos, take)
-      pos += take
-      if parser.buf.len < parser.realBoundary.len:
+      if parser.feedInitialBoundary(chunk, pos):
         break
-      if parser.buf != parser.realBoundary:
-        raiseInvalidBody("entry does not start with boundary")
-      parser.buf.setLen(0)
-      parser.state = msAfterBoundary
-
     of msAfterBoundary:
-      let
-        need = 2 - parser.buf.len
-        take = min(chunk.len - pos, need)
-      parser.buf.appendSlice(chunk, pos, take)
-      pos += take
-      if parser.buf.len < 2:
+      if parser.feedAfterBoundary(chunk, pos):
         break
-      if parser.buf[0] == '-' and parser.buf[1] == '-':
-        parser.buf.setLen(0)
-        parser.state = msEpilogue
-      elif parser.buf[0] == '\r' and parser.buf[1] == '\n':
-        if parser.partCount >= parser.maxParts:
-          raise newException(
-            BadRequestError,
-            "Multipart body has more than " & $parser.maxParts & " parts"
-          )
-        inc parser.partCount
-        parser.buf.setLen(0)
-        parser.curHeaders.setLen(0)
-        parser.curHeaderBytes = 0
-        parser.state = msHeaders
-      else:
-        raiseInvalidBody("boundary line does not end with \\r\\n")
-
     of msHeaders:
-      while pos < chunk.len:
-        let ch = chunk[pos]
-        inc pos
-        parser.buf.add(ch)
-        if parser.buf.len >= 2 and
-            parser.buf[^2] == '\r' and parser.buf[^1] == '\n':
-          if parser.buf.len == 2:
-            parser.buf.setLen(0)
-            let (name, filename) = parseContentDisposition(parser.curHeaders)
-            let meta = MultipartPartMeta(
-              name: name,
-              filename: filename,
-              headers: move parser.curHeaders
-            )
-            parser.curHeaders = @[]
-            parser.curHeaderBytes = 0
-            parser.state = msBody
-            if onPartStart != nil:
-              onPartStart(meta)
-            break
-          else:
-            if parser.curHeaders.len >= parser.maxPartHeaders:
-              raise newException(
-                BadRequestError,
-                "Multipart part has more than " & $parser.maxPartHeaders & " headers"
-              )
-            if parser.curHeaderBytes + parser.buf.len > parser.maxPartHeadersLen:
-              raise newException(
-                BadRequestError,
-                "Multipart part headers longer than " & $parser.maxPartHeadersLen & " bytes"
-              )
-            parser.curHeaderBytes += parser.buf.len
-            parser.curHeaders.addPartHeader(parser.buf[0 ..< parser.buf.len - 2])
-            parser.buf.setLen(0)
-        else:
-          let remaining = parser.maxPartHeadersLen - parser.curHeaderBytes
-          if parser.buf.len > max(remaining, 2):
-            raise newException(
-              BadRequestError,
-              "Multipart part headers longer than " & $parser.maxPartHeadersLen & " bytes"
-            )
-
+      parser.feedHeaders(chunk, pos, onPartStart)
     of msBody:
-      let m = parser.crlfBoundary.len
-      if parser.buf.len > 0:
-        let
-          k = parser.buf.len
-          oldPos = pos
-          avail = chunk.len - oldPos
-          take = min(avail, m - 1)
-        parser.buf.appendSlice(chunk, oldPos, take)
-        if parser.buf.len < m:
-          pos = oldPos + take
-          break
-        let idx = findPattern(parser.buf, 0, parser.crlfBoundary)
-        if idx >= 0:
-          if idx > 0 and onPartData != nil:
-            onPartData(parser.buf.toOpenArray(0, idx - 1))
-          parser.buf.setLen(0)
-          pos = oldPos + (idx + m - k)
-          parser.state = msAfterBoundary
-          if onPartEnd != nil:
-            onPartEnd()
-        elif take == m - 1:
-          # Every byte in the old lookback tail is cleared of starting crlfBoundary.
-          if onPartData != nil:
-            onPartData(parser.buf.toOpenArray(0, k - 1))
-          parser.buf.setLen(0)
-          pos = oldPos
-        else:
-          let safeLen = parser.buf.len - (m - 1)
-          if onPartData != nil:
-            onPartData(parser.buf.toOpenArray(0, safeLen - 1))
-          moveMem(parser.buf[0].addr, parser.buf[safeLen].addr, m - 1) # overlap-shift-guard
-          parser.buf.setLen(m - 1)
-          pos = oldPos + take
-          break
-      else:
-        let avail = chunk.len - pos
-        if avail < m:
-          parser.buf.appendSlice(chunk, pos, avail)
-          pos = chunk.len
-          break
-        let matchIdx = findPattern(chunk, pos, parser.crlfBoundary)
-        if matchIdx >= 0:
-          if matchIdx > pos and onPartData != nil:
-            onPartData(chunk.toOpenArray(pos, matchIdx - 1))
-          pos = matchIdx + m
-          parser.state = msAfterBoundary
-          if onPartEnd != nil:
-            onPartEnd()
-        else:
-          let emitEnd = chunk.len - (m - 1)
-          if onPartData != nil:
-            onPartData(chunk.toOpenArray(pos, emitEnd - 1))
-          parser.buf.appendSlice(chunk, emitEnd, m - 1)
-          pos = chunk.len
-          break
-
+      if parser.feedBody(chunk, pos, onPartData, onPartEnd):
+        break
     of msEpilogue:
-      let ch = chunk[pos]
-      inc pos
-      if parser.buf.len == 0:
-        if ch != '\r':
-          raiseInvalidBody("error with multipart body end marker")
-        parser.buf.add(ch)
-      else:
-        if ch != '\n':
-          raiseInvalidBody("error with multipart body end marker")
-        parser.buf.setLen(0)
-        parser.state = msDone
-
+      parser.feedEpilogue(chunk, pos)
     of msDone:
       raiseInvalidBody("error with multipart body end marker")
 
@@ -580,13 +565,44 @@ proc finish*(parser: var MultipartStreamParser) {.raises: [QummyError].} =
     raiseInvalidBody("no room for boundary line")
   of msHeaders:
     if parser.curHeaderBytes + parser.buf.len > parser.maxPartHeadersLen:
-      raise newException(
-        BadRequestError,
-        "Multipart part headers longer than " & $parser.maxPartHeadersLen & " bytes"
-      )
+      raisePartHeadersTooLong(parser.maxPartHeadersLen)
     raiseInvalidBody("header line does not end with \\r\\n")
   of msBody:
     raiseInvalidBody("entry missing next boundary")
+
+proc decodeMultipart*(request: Request): seq[MultipartEntry] {.raises: [QummyError].} =
+  ## Parses a buffered `multipart/form-data` body into entries whose `data`
+  ## indexes `request.body`; raises QummyError on a malformed body. For large
+  ## uploads use `decodeMultipartToDir`, which streams and spills to disk.
+  let contentType = normalizeContentType(
+    request.headers["Content-Type"], request.headers["User-Agent"])
+  var
+    parser = initMultipartParser(contentType)
+    entries: seq[MultipartEntry]
+    cur: MultipartEntry
+  let baseAddr =
+    if request.body.len > 0: cast[uint](request.body[0].unsafeAddr)
+    else: 0'u
+
+  proc onStart(meta: MultipartPartMeta) {.raises: [].} =
+    cur = MultipartEntry(
+      name: meta.name,
+      filename: meta.filename,
+      headers: meta.headers
+    )
+
+  proc onData(data: openArray[char]) {.raises: [].} =
+    if data.len > 0:
+      let start = int(cast[uint](data[0].unsafeAddr) - baseAddr)
+      cur.data = some((start, start + data.len - 1))
+
+  proc onEnd() {.raises: [].} =
+    entries.add(move cur)
+
+  if request.body.len > 0:
+    parser.feed(request.body.toOpenArray(0, request.body.len - 1), onStart, onData, onEnd)
+  parser.finish()
+  result = move entries
 
 proc cleanup*(entries: seq[SpilledMultipartEntry]) {.raises: [], gcsafe.} =
   ## Removes all temporary files created for spilled multipart entries.
@@ -611,7 +627,7 @@ proc createTempSpillFile(
     when defined(posix):
       let fd = posix.open(
         path.cstring,
-        O_WRONLY or O_CREAT or O_EXCL,
+        O_WRONLY or O_CREAT or O_EXCL or O_CLOEXEC,
         Mode(0o600)
       )
       if fd < 0:
@@ -669,7 +685,6 @@ proc decodeMultipartToDir*(
       filename: meta.filename,
       headers: meta.headers
     )
-    fileOpen = false
 
   proc onData(data: openArray[char]) {.raises: [IOError, OSError].} =
     if data.len == 0:
@@ -689,26 +704,22 @@ proc decodeMultipartToDir*(
     else:
       curEntry.data.appendSlice(data, 0, data.len)
 
-  proc onEnd() {.raises: [IOError].} =
+  proc onEnd() {.raises: [].} =
     if fileOpen:
       flushFile(curFile)
       close(curFile)
       fileOpen = false
     entries.add(move curEntry)
-    curEntry = SpilledMultipartEntry()
 
   var ok = false
   try:
-    var offset = 0
-    while offset < request.body.len:
-      let last = min(offset + streamChunkSize - 1, request.body.len - 1)
+    if request.body.len > 0:
       parser.feed(
-        request.body.toOpenArray(offset, last),
+        request.body.toOpenArray(0, request.body.len - 1),
         onStart,
         onData,
         onEnd
       )
-      offset = last + 1
     parser.finish()
     ok = true
     result = move entries
@@ -720,3 +731,15 @@ proc decodeMultipartToDir*(
       if curEntry.tempFilePath.isSome:
         discard tryRemoveFile(curEntry.tempFilePath.get)
       cleanup(entries)
+
+proc decodeMultipartToDir*(
+  request: Request,
+  config: MultipartConfig
+): seq[SpilledMultipartEntry] {.raises: [QummyError, IOError, OSError].} =
+  ## `decodeMultipartToDir` with its options taken from `config`.
+  decodeMultipartToDir(
+    request,
+    config.tempDir,
+    memoryThreshold = config.memoryThreshold,
+    maxParts = config.maxParts
+  )

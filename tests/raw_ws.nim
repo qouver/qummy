@@ -5,9 +5,7 @@
 
 import ./raw_tcp
 export raw_tcp
-import std/base64, std/nativesockets
-
-const wsReadTimeoutMs = 3000
+import std/[atomics, base64, nativesockets, os]
 
 proc nonce*(): string =
   ## The handshake key is built here instead of written as a literal: a base64
@@ -27,36 +25,24 @@ proc handshakeRequest*(version = "13", extraHeaders = ""): string =
   extraHeaders &
   "\r\n"
 
-proc readFor*(socket: SocketHandle, ms = wsReadTimeoutMs): string =
-  ## Reads until the socket closes or `ms` pass with nothing to read, so a
-  ## server that never closes means a failed assertion, not a hung test.
-  var buffer = newString(4096)
-  while true:
-    var readable = @[socket]
-    if selectRead(readable, ms) == 0:
-      return
-    let bytesReceived = socket.recv(buffer[0].addr, buffer.len.cint, 0)
-    if bytesReceived <= 0:
-      return
-    result.add buffer[0 ..< bytesReceived]
-
-proc readUntil*(socket: SocketHandle, marker: string): string =
-  ## Reads until `marker` is in the capture, or until the socket closes.
-  var buffer = newString(4096)
-  while not result.contains(marker):
-    var readable = @[socket]
-    if selectRead(readable, wsReadTimeoutMs) == 0:
-      return
-    let bytesReceived = socket.recv(buffer[0].addr, buffer.len.cint, 0)
-    if bytesReceived <= 0:
-      return
-    result.add buffer[0 ..< bytesReceived]
-
 proc handshake*(socket: SocketHandle, version = "13",
   extraHeaders = ""): string =
   ## Sends one handshake and returns the response head.
   socket.sendAll(handshakeRequest(version, extraHeaders))
   result = socket.readUntil("\r\n\r\n")
+
+proc openWebSocket*(
+  port: Port,
+  receiveBufferBytes = 0,
+  version = "13",
+  extraHeaders = ""
+): SocketHandle =
+  ## Connects to `port`, performs the WebSocket handshake, and asserts 101.
+  result = openTcpSocket(port, receiveBufferBytes = receiveBufferBytes)
+  let head = result.handshake(version = version, extraHeaders = extraHeaders)
+  if not head.startsWith("HTTP/1.1 101"):
+    result.close()
+    doAssert false, "expected HTTP/1.1 101, got " & repr(head)
 
 const clientMask = [0x37'u8, 0xfa'u8, 0x21'u8, 0x3d'u8]
 
@@ -145,3 +131,45 @@ proc frames*(bytes: string): seq[ServerFrame] =
       return
     result.add (opcode, bytes[pos ..< pos + payloadLen])
     offset = pos + payloadLen
+
+proc closeCode*(list: seq[ServerFrame]): int =
+  ## Returns the first Close frame code: 0 if empty, -2 if 1 byte, or -1 if absent.
+  for frame in list:
+    if frame.opcode == 0x8:
+      if frame.payload.len == 0:
+        return 0
+      if frame.payload.len < 2:
+        return -2
+      return (frame.payload[0].uint8.int shl 8) or frame.payload[1].uint8.int
+  -1
+
+template withNeverReadingPeer*(port: Port, openEvents: var Atomic[int],
+    openTimeoutMs: int, body: untyped) =
+  ## Opens `stuck`, a WebSocket whose 1 KiB receive buffer keeps the kernel
+  ## from swallowing queued server frames, waits for onOpen, runs `body` while
+  ## the peer reads nothing, and closes the socket however `body` exits.
+  block:
+    let stuck {.inject.} = openWebSocket(port, receiveBufferBytes = 1024)
+    try:
+      doAssert waitFor(openEvents, 1, openTimeoutMs), "onOpen did not fire"
+      body
+    finally:
+      stuck.close()
+
+proc expectOneClose*(closeEvents: var Atomic[int], windowMs: int,
+    timeoutMessage: string) =
+  ## onClose fires within `windowMs` and no duplicate follows within 200 ms.
+  doAssert waitFor(closeEvents, 1, windowMs), timeoutMessage
+  sleep(200) # window for a duplicate onClose to show up
+  doAssert closeEvents.load(moRelaxed) == 1,
+    "onClose fired " & $closeEvents.load(moRelaxed) & " times, want exactly 1"
+
+proc expectServed*(port: Port, path = "/", message = "") =
+  ## A fresh connection gets 200 for `path`: with `maxConnections` 1 this
+  ## proves the stuck peer's slot was released.
+  let fresh = exchange(
+    port,
+    "GET " & path & " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+  )
+  doAssert fresh.startsWith("HTTP/1.1 200"),
+    (if message.len > 0: message else: repr(fresh))

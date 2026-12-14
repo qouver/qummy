@@ -3,7 +3,7 @@
 ## HEAD streams, keep-alive follow-up on the same socket, forgotten `finish()`
 ## auto-close (clean return + mid-stream exception), and `ioThreads = 2`, TSan clean.
 
-import qummy, ./raw_ws
+import qummy, ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, strutils]
 
 const port = Port(8152)
@@ -13,6 +13,19 @@ var
   serveThread: Thread[void]
   mrClients: array[4, Thread[int]]
   mrFailed: Atomic[bool]
+
+proc exchangeAndClose(
+  port: Port,
+  request: string
+): tuple[data: string, closed: bool] =
+  ## Sends `request` without asking for a close, then reports whether the
+  ## server closed the connection itself within the read timeout.
+  let socket = openTcpSocket(port)
+  try:
+    sendAll(socket, request)
+    result = readUntilEof(socket)
+  finally:
+    socket.close()
 
 proc decodeChunked(rawBody: string): string =
   var pos = 0
@@ -41,10 +54,10 @@ proc splitHeadBody(raw: string): tuple[head, body: string] =
 proc waitActiveZero(s: Server, ms = 3000): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
   while getMonoTime().ticks < deadline:
-    if s.activeConnections() == 0:
+    if s.metrics().activeConnections == 0:
       return true
     sleep(5)
-  s.activeConnections() == 0
+  s.metrics().activeConnections == 0
 
 proc handler(request: Request) {.gcsafe.} =
   case request.path
@@ -53,7 +66,7 @@ proc handler(request: Request) {.gcsafe.} =
     h["Content-Type"] = "text/plain"
     h["Content-Length"] = "999" # Must be stripped by startStream
     var s = request.startStream(200, h)
-    doAssert request.responded
+    doAssert request.isResponded
     s.writeChunk("") # No-op
     s.writeChunk("hello ")
     s.writeChunk("stream-")
@@ -93,7 +106,7 @@ proc serveProc() {.thread.} =
   try:
     activeServer.serve(port)
   except Exception as e:
-    stderr.writeLine("serveProc failed: ", e.msg)
+    raise e
 
 proc mrClientProc(id: int) {.thread.} =
   try:
@@ -124,12 +137,12 @@ proc mrClientProc(id: int) {.thread.} =
 
 # Part 1: single-reactor streaming tests.
 block:
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.shutdownDrainTimeout = 1.5
   activeServer = newServer(
     handler,
-    config = serverConfig(
-      workerThreads = 2,
-      shutdownDrainTimeout = 1.5
-    )
+    config = cfg
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
@@ -191,18 +204,20 @@ block:
 
   # 4. Forgotten finish() auto-closes and releases requestCounter cleanly.
   block:
-    let raw1 = exchange(
+    let (raw1, closed1) = exchangeAndClose(
       port,
       "GET /forgot-finish HTTP/1.1\r\nHost: localhost\r\n\r\n"
     )
+    doAssert closed1, "the fallback must close after a forgotten finish()"
     let (head1, body1) = splitHeadBody(raw1)
     doAssert head1.startsWith("HTTP/1.1 200"), repr(head1)
     doAssert decodeChunked(body1) == "auto-closed-payload"
 
-    let raw2 = exchange(
+    let (raw2, closed2) = exchangeAndClose(
       port,
       "GET /raise-mid-stream HTTP/1.1\r\nHost: localhost\r\n\r\n"
     )
+    doAssert closed2, "the server must close after a mid-stream exception"
     let (head2, body2) = splitHeadBody(raw2)
     doAssert head2.startsWith("HTTP/1.1 200"), repr(head2)
     doAssert decodeChunked(body2) == "partial-before-raise"
@@ -220,13 +235,13 @@ block:
 # Part 2: multi-reactor (ioThreads = 2) concurrent SSE + keep-alive follow-up.
 block:
   mrFailed.store(false, moRelease)
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.ioThreads = 2
+  cfg.shutdownDrainTimeout = 1.5
   activeServer = newServer(
     handler,
-    config = serverConfig(
-      workerThreads = 2,
-      ioThreads = 2,
-      shutdownDrainTimeout = 1.5
-    )
+    config = cfg
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()

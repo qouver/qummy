@@ -1,10 +1,10 @@
-## Item 12e: socket-free unit tests exercising `respond`, response helpers,
+## Socket-free unit tests exercising `respond`, response helpers,
 ## duplicate-respond suppression, compression, routers, and built-in middlewares
 ## through the internal `RequestInternalObj.deliverResponse` delivery port.
 ## Zero sockets, zero listening ports, zero worker or reactor threads.
 
-import qummy/common, qummy/helpers, qummy/middlewares, qummy/response_io,
-  qummy/routers, qummy/server_types, qummy/trusted_proxy, std/strutils,
+import qummy/private/common, qummy/helpers, qummy/middlewares, qummy/private/response_io,
+  qummy/routers, qummy/private/server_types, qummy/trusted_proxy, std/strutils,
   webby/httpheaders, zippy
 
 type

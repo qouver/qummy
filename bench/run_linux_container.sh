@@ -6,7 +6,8 @@
 #   ./bench/run_linux_container.sh
 #   BENCH_SUITE=api ./bench/run_linux_container.sh
 #
-# Requires docker. The checkout is mounted read-only and copied into the
+# Requires docker, or a docker-compatible CLI named by CONTAINER_CLI (e.g.
+# CONTAINER_CLI=kiri). The checkout is mounted read-only and copied into the
 # container, so npm and cargo artifacts never land in the working tree; only
 # the result file comes back, into bench/results/ as usual. The container
 # installs the pinned Nim dependencies plus go, node with fastify, and a
@@ -19,15 +20,17 @@
 set -eu
 
 # nimlang/nim publishes no arm64 image for 2.4.x (2.4.0/2.4 are amd64-only),
-# so the default is the newest 2.2.x, which qummy.nimble's `nim >= 2.2.6`
-# floor allows; the exact compiler version lands in the result file header.
+# so the default is the newest 2.2.x, below qummy.nimble's `nim >= 2.4.2`
+# floor; set BENCH_IMAGE to a 2.4.2 image for a supported toolchain. The
+# exact compiler version lands in the result file header.
 IMAGE=${BENCH_IMAGE:-nimlang/nim:2.2.14}
 SUITE=${BENCH_SUITE:-hello}
+CLI=${CONTAINER_CLI:-docker}
 # shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-command -v docker >/dev/null 2>&1 || {
-  echo "bench: docker not found; install Docker or run ./bench/run.sh directly" >&2
+command -v "$CLI" >/dev/null 2>&1 || {
+  echo "bench: $CLI not found; install Docker, set CONTAINER_CLI, or run ./bench/run.sh directly" >&2
   exit 1
 }
 
@@ -40,11 +43,11 @@ esac
 # numbers cannot be mistaken for bare-metal Linux. Overridable for other
 # setups; empty on non-Darwin hosts unless provided.
 if [ -z "${BENCH_VIRT_NOTE:-}" ] && [ "$(uname -s)" = Darwin ]; then
-  vcpus=$(docker info --format '{{.NCPU}}' 2>/dev/null || echo '?')
-  mem_gb=$(docker info --format '{{.MemTotal}}' 2>/dev/null |
+  vcpus=$("$CLI" info --format '{{.NCPU}}' 2>/dev/null || echo '?')
+  mem_gb=$("$CLI" info --format '{{.MemTotal}}' 2>/dev/null |
     awk '{ printf "%.0f", $1 / 1073741824 }')
   host_cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo 'unknown host')
-  BENCH_VIRT_NOTE="docker VM (linux/$(docker info --format '{{.Architecture}}' 2>/dev/null || echo '?'), ${vcpus} vCPU / ${mem_gb} GB) on $host_cpu"
+  BENCH_VIRT_NOTE="$CLI VM (linux/$("$CLI" info --format '{{.Architecture}}' 2>/dev/null || echo '?'), ${vcpus} vCPU / ${mem_gb} GB) on $host_cpu"
 fi
 export BENCH_VIRT_NOTE
 
@@ -59,7 +62,7 @@ GIT_COMMON=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)
 # A named volume keeps /root/.nimble between runs so the pinned packages
 # compile once. WRK_ARGS/PORT empty means the suite applies its own defaults;
 # srv_qummy treats an empty QUMMY_WORKERS the same way.
-docker run --rm \
+"$CLI" run --rm \
   -v "$ROOT:/src:ro" -v "$ROOT/bench/results:/results" \
   -v "$GIT_COMMON:$GIT_COMMON:ro" \
   -v qummy-bench-nimble:/root/.nimble \
@@ -67,6 +70,7 @@ docker run --rm \
   -e PORT="${PORT:-}" -e QUMMY_WORKERS="${QUMMY_WORKERS:-}" \
   -e BENCH_QUMMY_MODE="${BENCH_QUMMY_MODE:-}" -e BENCH_QUMMY_IO="${BENCH_QUMMY_IO:-}" \
   -e BENCH_SUITE="$SUITE" -e BENCH_VIRT_NOTE="${BENCH_VIRT_NOTE:-}" \
+  -e BENCH_LOADAVG_FORCE="${BENCH_LOADAVG_FORCE:-}" \
   "$IMAGE" sh -c '
     set -eu
     # deb.debian.org over plain http serves stale/403 pool files through some
@@ -78,8 +82,29 @@ docker run --rm \
     apt-get install -y -qq --no-install-recommends \
       git wrk nodejs npm golang-go curl ca-certificates xz-utils procps >/dev/null
     git config --global --add safe.directory /work
-    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
-      --default-toolchain stable >/dev/null
+    # rustup-init is the 1.29.3 archive build, checked against the pinned sha256
+    # below (the unversioned path moves with each release). The toolchain is
+    # pinned, not "stable".
+    case $(uname -m) in
+      aarch64)
+        rustarch=aarch64
+        rusthash=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+        ;;
+      x86_64)
+        rustarch=x86_64
+        rusthash=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+        ;;
+      *)
+        echo "bench: no pinned rustup-init for $(uname -m)" >&2
+        exit 1
+        ;;
+    esac
+    curl -sSfL "https://static.rust-lang.org/rustup/archive/1.29.3/$rustarch-unknown-linux-gnu/rustup-init" \
+      -o /tmp/rustup-init
+    echo "$rusthash  /tmp/rustup-init" | sha256sum -c - >/dev/null
+    chmod +x /tmp/rustup-init
+    /tmp/rustup-init -y --profile minimal --default-toolchain 1.100.1 >/dev/null
+    rm /tmp/rustup-init
     PATH=$HOME/.cargo/bin:$PATH
     export PATH
     if [ "$BENCH_SUITE" = api ]; then
@@ -111,13 +136,17 @@ docker run --rm \
     fi
     # nimble install must run outside /work: inside the checkout it loads
     # qummy.nimble and the solver fails on the local package instead of
-    # installing the three pins.
-    nimble install -y "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11" >/dev/null
+    # installing the runtime pins (read from the one list CI installs, by
+    # vetted commit: <name>@#<sha>).
+    nimble install -y $(sed -n "s/^runtime \([a-z]*\)@[0-9.]* /\1@#/p" /src/.github/actions/setup-nim-deps/pins.txt) >/dev/null
     cp -a /src /work
     cd /work
     # The distro node is 18, so fastify stays on 4.x (5.x wants node 20+).
     npm --prefix bench/servers install --no-audit --no-fund \
-      --loglevel=error fastify@4 >/dev/null
+      --loglevel=error fastify@4.29.1 >/dev/null
+    # /work is a copy, so clearing its results cannot touch the host; only the
+    # artifact of this run is copied back out.
+    rm -rf bench/results && mkdir -p bench/results
     if [ "$BENCH_SUITE" = api ]; then
       ./bench/run_api.sh
     else

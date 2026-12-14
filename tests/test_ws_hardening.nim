@@ -1,6 +1,6 @@
 ## Regression tests for P0-03, P1-10, P2-07:
 ## - 0-byte WebSocket frames charge `sizeof(WebSocketUpdate)` against `maxQueuedEventBytes`
-## - Post-Close and post-invalid-UTF-8 frames are never dispatched to handlers
+## - Post-Close frames are never dispatched to handlers
 ## - Non-minimal 16-bit and 64-bit WebSocket payload length encodings are rejected
 
 import qummy, ./raw_ws
@@ -41,32 +41,15 @@ proc wsHandler(
   else:
     discard
 
+var cfg = defaultServerConfig()
+cfg.workerThreads = 1
+cfg.maxQueuedTasks = 1
+cfg.maxQueuedEventBytes = maxQueuedEventBytes
 let server = newServer(
   handler,
   wsHandler,
-  config = serverConfig(
-    workerThreads = 1,
-    maxQueuedTasks = 1,
-    maxQueuedEventBytes = maxQueuedEventBytes
-  )
+  config = cfg
 )
-
-proc waitFor(counter: var Atomic[int], want: int, ms = 3000): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  while getMonoTime().ticks < deadline:
-    if counter.load(moAcquire) >= want:
-      return true
-    sleep(10)
-
-proc closedWithin(sock: SocketHandle, ms = 2000): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  var buf = newString(64)
-  while getMonoTime().ticks < deadline:
-    var r = @[sock]
-    if selectRead(r, 50) > 0:
-      let n = sock.recv(buf[0].addr, buf.len.cint, 0)
-      if n <= 0:
-        return true
 
 proc nonMinimal16Frame(opcode: uint8, payload: string): string =
   ## Encodes a masked client frame using the 126 (16-bit) length form even when
@@ -100,9 +83,8 @@ try:
       ("64-bit len=5", clientFrameDeclaring(0x1, 5'u64, "hello")),
       ("64-bit len=65535", clientFrameDeclaring(0x2, 65535'u64, repeat('b', 65535))),
     ]:
-      let sock = openTcpSocket(port)
+      let sock = openWebSocket(port)
       try:
-        doAssert sock.handshake().startsWith("HTTP/1.1 101")
         sock.sendAll(frame)
         doAssert sock.closedWithin(2000), label & " was not closed"
       finally:
@@ -112,13 +94,13 @@ try:
       "non-minimal length frame reached handler"
     echo "  non-minimal 16-bit and 64-bit lengths rejected: ok"
 
-  # 2. P1-10: post-Close and post-invalid-UTF-8 frames never dispatched.
+  # 2. P1-10: post-Close frames never dispatched. The post-invalid-UTF-8 case
+  # lives in test_rfc6455_5_6_utf8.nim, which also asserts the socket closes.
   block:
     let before = msgCount.load(moAcquire)
-    # (a) Close followed immediately by Text frames (coalesced + second segment).
-    let s1 = openTcpSocket(port)
+    # Close followed immediately by Text frames (coalesced + second segment).
+    let s1 = openWebSocket(port)
     try:
-      doAssert s1.handshake().startsWith("HTTP/1.1 101")
       let closePayload = "\x03\xe8" # 1000
       s1.sendAll(clientFrame(0x8, closePayload) & clientFrame(0x1, "after-close-1"))
       sleep(15)
@@ -126,30 +108,25 @@ try:
         s1.sendAll(clientFrame(0x1, "after-close-2"))
       except CatchableError:
         discard
-      let raw = s1.readFor(500)
+      let raw = s1.recvFor(500)
       let parsed = frames(raw)
       doAssert parsed.len >= 1 and parsed[0].opcode == 0x8, repr(parsed)
     finally:
       s1.close()
 
-    # (b) Invalid UTF-8 Text frame followed immediately by valid Text frame.
-    let s2 = openTcpSocket(port)
-    try:
-      doAssert s2.handshake().startsWith("HTTP/1.1 101")
-      s2.sendAll(clientFrame(0x1, "\xFF\xFE") & clientFrame(0x1, "after-bad-utf8"))
-      let raw = s2.readFor(500)
-      let parsed = frames(raw)
-      doAssert parsed.len >= 1 and parsed[0].opcode == 0x8 and
-        parsed[0].payload.len == 2 and
-        ((parsed[0].payload[0].uint8.int shl 8) or parsed[0].payload[1].uint8.int) == 1007,
-        "expected Close 1007, got " & repr(parsed)
-    finally:
-      s2.close()
-
     sleep(80)
     doAssert msgCount.load(moAcquire) == before,
       "post-close frame reached websocketHandler: " & $(msgCount.load(moAcquire) - before)
-    echo "  post-Close and post-invalid-UTF-8 reads halted: ok"
+    echo "  post-Close reads halted: ok"
+
+  # Block 2 leaves its close task on the single worker's queue. Wait for the
+  # server to go idle, or the next handshake can be answered 503 by the full
+  # queue (maxQueuedTasks is 1) before it is ever upgraded.
+  var idleChecks = 0
+  while server.metrics().queuedTasks > 0 or server.metrics().busyWorkers > 0:
+    inc idleChecks
+    doAssert idleChecks <= 600, "server did not go idle after the close block"
+    sleep(5)
 
   # 3. P0-03: 0-byte frames count against maxQueuedEventBytes and trigger 1013 close.
   block:
@@ -175,14 +152,14 @@ try:
       wsSock.sendAll(batch)
 
       let deadline = getMonoTime().ticks + 3_000_000_000'i64
-      while getMonoTime().ticks < deadline and server.slowConsumersClosed() == 0:
+      while getMonoTime().ticks < deadline and server.metrics().slowConsumersClosedTotal == 0:
         sleep(20)
-      doAssert server.slowConsumersClosed() >= 1,
+      doAssert server.metrics().slowConsumersClosedTotal >= 1,
         "0-byte frames bypassed maxQueuedEventBytes (retained=" &
-        $server.retainedEventBytes() & ")"
-      doAssert server.eventBytesDropped() > 0, "expected dropped event bytes"
-      echo "  0-byte frame queue bounded (dropped=", server.eventBytesDropped(),
-        ", closed=", server.slowConsumersClosed(), "): ok"
+        $server.metrics().retainedEventBytes & ")"
+      doAssert server.metrics().eventBytesDroppedTotal > 0, "expected dropped event bytes"
+      echo "  0-byte frame queue bounded (dropped=", server.metrics().eventBytesDroppedTotal,
+        ", closed=", server.metrics().slowConsumersClosedTotal, "): ok"
     finally:
       wsSock.close()
       busy.close()
@@ -190,10 +167,10 @@ try:
       discard releaseWorker.fetchAdd(1, moRelease)
 
   let drainDeadline = getMonoTime().ticks + 3_000_000_000'i64
-  while getMonoTime().ticks < drainDeadline and server.retainedEventBytes() > 0:
+  while getMonoTime().ticks < drainDeadline and server.metrics().retainedEventBytes > 0:
     sleep(20)
-  doAssert server.retainedEventBytes() == 0,
-    "retainedEventBytes leaked: " & $server.retainedEventBytes()
+  doAssert server.metrics().retainedEventBytes == 0,
+    "retainedEventBytes leaked: " & $server.metrics().retainedEventBytes
 finally:
   discard releaseWorker.fetchAdd(1, moRelease)
   server.close()

@@ -1,15 +1,21 @@
-## SEC-6: a deterministic PRNG smoke pass over every parser that takes
+## A deterministic PRNG smoke pass over every parser that takes
 ## client-controlled bytes. No verdict per input: the value is that nothing
 ## crashes, hangs, or returns a value outside its own contract, over 50,000
 ## pseudo-random inputs. Run it the way `nimble test` would run any test.
 
-import qummy, qummy/cookies, qummy/internal, qummy/multipart,
-  qummy/trusted_proxy, std/[random, strutils]
+import qummy, qummy/cookies, qummy/private/internal, qummy/multipart,
+  qummy/trusted_proxy, std/random, ./raw_tcp
 
-proc validateOr(origin: string): bool =
-  ## `validateOrigin` needs a `Request`, so this exercises the same comparison
-  ## the helper performs: exact, case-insensitive match only.
-  cmpIgnoreCase(origin, "https://a.test") == 0
+proc originAllowed(origin: string): bool =
+  let request = newTestRequest(path = "/ws")
+  defer: freeTestRequest(request)
+  request.headers["Origin"] = origin
+  validateOrigin(request, ["https://a.test"])
+
+doAssert originAllowed("https://a.test")
+doAssert originAllowed("HTTPS://A.TEST")
+doAssert not originAllowed("https://a.test.evil")
+doAssert not originAllowed("")
 
 var rng = initRand(0x5EED_2026)
 
@@ -21,7 +27,7 @@ proc randomBytes(maxLen: int): string =
 
 proc randomToken(): string =
   ## Printable bytes plus the delimiters each parser cares about, so the
-  ## interesting cases are actually reached.
+  ## parsers reach the interesting cases.
   const alphabet = "abcdef0123456789:/.-_%\\\r\n\t ;,=\"'@[]{}|<>?&*!#$()+~`^"
   let n = rng.rand(40)
   result = newStringOfCap(n)
@@ -68,14 +74,16 @@ for _ in 0 ..< 5_000:
   headers["X-Forwarded-For"] = randomToken()
   discard resolveClientIp("10.0.0.1", headers, [parseCidr("10.0.0.0/8")])
   discard resolveClientIp("203.0.113.1", headers, [parseCidr("10.0.0.0/8")])
-  discard validateOr(randomToken())
+  discard originAllowed(randomToken())
 
 # Multipart: feed the stream parser random bytes in random chunk sizes, and
 # require it to either reject or complete, never to raise an unexpected error.
-var partBytes {.global.}: int
+var
+  partBytes {.global.}, fedBytes {.global.}, partsSeen {.global.}: int
 
 proc onPartStart(meta: MultipartPartMeta) =
-  doAssert meta.name.len >= 0
+  inc partsSeen
+  doAssert partsSeen <= 4, "maxParts is 4; the parser must reject a fifth part"
 
 proc onPartData(data: openArray[char]) =
   partBytes += data.len
@@ -87,13 +95,15 @@ for _ in 0 ..< 2_000:
   var parser = initMultipartParser(
     "multipart/form-data; boundary=boundary-xyz", maxParts = 4
   )
+  partsSeen = 0
   try:
     var budget = rng.rand(300)
     while budget > 0:
       let chunk = min(budget, rng.rand(64) + 1)
       var data = randomBytes(chunk)
+      fedBytes += data.len
       parser.feed(data, onPartStart, onPartData, onPartEnd)
-      doAssert partBytes >= 0
+      doAssert partBytes <= fedBytes, "part data cannot exceed bytes fed"
       budget -= max(chunk, 1)
     parser.finish()
   except QummyError:

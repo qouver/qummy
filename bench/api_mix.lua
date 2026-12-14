@@ -1,8 +1,5 @@
--- Five API-mix scenarios for bench/run_api.sh. The scenario is arg[1] when
--- the wrk build provides script arguments, else the SCENARIO env var.
--- wg/wrk 4.x never sets a global `arg` (it hands script args to an
--- `init(args)` callback instead), so run_api.sh exports SCENARIO and the
--- env var is the path that works everywhere:
+-- Five API-mix scenarios for bench/run_api.sh. The scenario comes from the
+-- SCENARIO env var, which run_api.sh exports: wrk 4.x never sets a global `arg`.
 --
 --   hello  GET /            26-byte body, the syscall floor
 --   json   GET /json        ~1 KiB fixed JSON body, a typical API read
@@ -14,7 +11,7 @@
 -- The echo body is generated once here, deterministically, so every run posts
 -- the same 4096 bytes.
 
-local scenario = (arg and arg[1]) or os.getenv("SCENARIO") or "hello"
+local scenario = os.getenv("SCENARIO") or "hello"
 
 local echo_body = (function()
   local prefix = '{"data":"'
@@ -38,38 +35,43 @@ if not valid[scenario] then
         "' (expected hello, json, echo, mix or churn)")
 end
 
+-- Request strings are built once per wrk thread in init(), not per request:
+-- wrk.format rebuilds the whole buffer, including the 4 KiB echo body.
+local formatted = {}
+
+function init(args)
+  formatted.root = wrk.format("GET", "/")
+  formatted.json = wrk.format("GET", "/json")
+  formatted.echo = wrk.format("POST", "/echo", echo_headers, echo_body)
+  formatted.churn = wrk.format("GET", "/", churn_headers)
+end
+
 function request()
   if scenario == "hello" then
-    return wrk.format("GET", "/")
+    return formatted.root
   elseif scenario == "json" then
-    return wrk.format("GET", "/json")
+    return formatted.json
   elseif scenario == "echo" then
-    return wrk.format("POST", "/echo", echo_headers, echo_body)
+    return formatted.echo
   elseif scenario == "churn" then
-    return wrk.format("GET", "/", churn_headers)
+    return formatted.churn
   end
   -- mix
   counter = counter + 1
   local slot = counter % 10
   if slot < 7 then
-    return wrk.format("GET", "/")
+    return formatted.root
   elseif slot < 9 then
-    return wrk.format("GET", "/json")
+    return formatted.json
   end
-  return wrk.format("POST", "/echo", echo_headers, echo_body)
+  return formatted.echo
 end
 
-local non2xx = 0
-
-function response(status, headers, body)
-  if status < 200 or status >= 300 then
-    non2xx = non2xx + 1
-  end
-end
-
+-- wrk counts non-2xx and 3xx responses per thread; `response()` would marshal
+-- every body into Lua on the hot path, so the summary is the source of truth.
 function done(summary, latency, requests)
-  if non2xx > 0 then
-    io.stderr:write("api_mix.lua: " .. non2xx ..
-                    " non-2xx responses in scenario " .. scenario .. "\n")
+  if summary.errors.status > 0 then
+    io.stderr:write("api_mix.lua: " .. summary.errors.status ..
+                    " non-2xx or 3xx responses in scenario " .. scenario .. "\n")
   end
 end

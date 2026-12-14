@@ -3,7 +3,7 @@
 ## decoder, at every alignment and every length, or WebSocket text frames would
 ## change meaning depending on where in the buffer they start.
 
-import qummy/internal
+import qummy/private/internal
 import std/strutils
 
 proc referenceValidUtf8(s: string): bool =
@@ -131,8 +131,8 @@ block longAsciiPayload:
   mixed[32 * 1024] = '\xC3'
   mixed[32 * 1024 + 1] = '\xA9' # é
   doAssert validUtf8(mixed)
-  mixed[^2] = '\xC3' # A truncated sequence at the very end
+  mixed[^2] = '\xC3' # A valid two-byte sequence at the very end
   mixed[^1] = '\xA9'
   doAssert validUtf8(mixed)
-  mixed[^1] = '\x41'
+  mixed[^1] = '\x41' # The lead byte now has an ASCII continuation
   doAssert not validUtf8(mixed)

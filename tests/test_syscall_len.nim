@@ -1,10 +1,7 @@
-## `syscallLen` bounds every send/recv syscall length so the `.cint`
-## conversion cannot wrap negative for buffers past 2 GiB (maxBodyLen and
-## handler response bodies are not capped below that). The wrapped conversion
-## failed the syscall and closed the connection, looking like a network
-## fault; the clamp makes a >2 GiB buffer go out in `cint.high` steps.
+## `syscallLen` clamps every send/recv length so the `.cint` conversion cannot wrap negative;
+## a buffer over 2 GiB goes out in `cint.high` steps.
 
-import qummy/response_io
+import qummy/private/response_io
 
 doAssert syscallLen(0) == 0
 doAssert syscallLen(1) == 1

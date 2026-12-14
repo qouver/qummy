@@ -1,10 +1,9 @@
-## Response and Server-Sent Events helpers. Each one is a thin wrapper over
-## `respond`/`startStream`: no state, no new deps, and the SSE framing follows
-## the EventSource algorithm in the HTML standard (one `data:` line per line of
-## the payload).
+## Response, Server-Sent Events, request-parameter, bearer-token, and
+## RFC 9457 problem-detail helpers. SSE framing follows the HTML EventSource
+## algorithm (one `data:` line per payload line).
 
-import ./common, ./server_types, ./stream_registry, ./response_io,
-  std/strutils, webby/[httpheaders, queryparams]
+import ./private/[common, http_parse, log_escape, server_types, stream_registry,
+  response_io], webby/[httpheaders, queryparams]
 
 proc respondText*(
   request: Request,
@@ -32,9 +31,7 @@ proc respondJson*(
   jsonBody: sink string,
   headers: sink HttpHeaders = emptyHttpHeaders()
 ) {.raises: [], gcsafe.} =
-  ## Responds with `application/json; charset=utf-8`. The body is sent as
-  ## given: encoding is the caller's job, and this module adds no dependency
-  ## for it.
+  ## Responds with `application/json; charset=utf-8` using `jsonBody` as given.
   headers["Content-Type"] = "application/json; charset=utf-8"
   request.respond(statusCode, headers, jsonBody)
 
@@ -57,11 +54,10 @@ proc redirect*(
   ## to build an absolute `location` itself; this does not rewrite the scheme
   ## or host from `X-Forwarded-Proto`/`X-Forwarded-Host`.
   if not validLocation(location):
-    if request.impl.server != nil:
-      request.impl.server.log(
-        ErrorLevel,
-        "Refusing redirect with invalid Location header value"
-      )
+    request.impl.server.log(
+      ErrorLevel,
+      "Refusing redirect with invalid Location header value"
+    )
     request.respond(500)
     return
   headers["Location"] = location
@@ -90,7 +86,8 @@ proc addPrefixedLines(
     let atEnd = i == text.len
     if atEnd or text[i] == '\n' or text[i] == '\r':
       frame.add prefix
-      frame.add text[lineStart ..< i]
+      for j in lineStart ..< i:
+        frame.add text[j]
       frame.add '\n'
       if not atEnd and text[i] == '\r' and i + 1 < text.len and
         text[i + 1] == '\n':
@@ -117,17 +114,13 @@ proc sendEvent*(
   ## peer has disconnected, so a broadcaster can stop without a second write.
   if not stream.isOpen():
     return false
-  if event.len > 0 and (event.contains('\n') or event.contains('\r')):
-    # The standard replaces a malformed event name with "message"; doing it
-    # here keeps the frame parseable instead of injecting a second field.
-    return stream.sendEvent(data, "", id, retryMs)
   var frame = newStringOfCap(data.len + 32)
-  if id.len > 0 and not id.contains('\n') and not id.contains('\r') and
-      not id.contains('\0'):
+  if id.len > 0 and '\n' notin id and '\r' notin id and '\0' notin id:
     frame.add "id: "
     frame.add id
     frame.add '\n'
-  if event.len > 0:
+  if event.len > 0 and '\n' notin event and '\r' notin event:
+    # Omit malformed event names so EventSource defaults to "message".
     frame.add "event: "
     frame.add event
     frame.add '\n'
@@ -215,8 +208,7 @@ proc tryParamInt*(
   ## Parses the named path parameter as a strict base-10 int64. Returns false
   ## (leaving `value` untouched) when the parameter is missing, empty, has
   ## trailing garbage, or overflows.
-  let raw = request.pathParams.getOrDefault(name, "")
-  raw.len > 0 and tryParseInt64Strict(raw, value)
+  tryParseInt64Strict(request.pathParams.getOrDefault(name, ""), value)
 
 proc paramInt*(
   request: Request,
@@ -236,8 +228,7 @@ proc tryQueryInt*(
   ## Parses the query parameter as a strict base-10 int64. Returns false
   ## (leaving `value` untouched) when the parameter is missing, empty, has
   ## trailing garbage, or overflows.
-  let raw = request.queryParams.getOrDefault(name, "")
-  raw.len > 0 and tryParseInt64Strict(raw, value)
+  tryParseInt64Strict(request.queryParams.getOrDefault(name, ""), value)
 
 proc queryInt*(
   request: Request,
@@ -261,7 +252,7 @@ proc bearerToken*(request: Request): string {.raises: [], gcsafe.} =
     inc i
   if header.len - i <= scheme.len:
     return ""
-  if cmpIgnoreCase(header[i ..< i + scheme.len], scheme) != 0:
+  if not eqIgnoreCaseSlice(header, i, scheme.len, scheme):
     return ""
   i += scheme.len
   if header[i] notin {' ', '\t'}:
@@ -271,80 +262,21 @@ proc bearerToken*(request: Request): string {.raises: [], gcsafe.} =
   var j = header.len
   while j > i and header[j - 1] in {' ', '\t'}:
     dec j
-  let token = header[i ..< j]
-  if token.len == 0:
+  if j == i:
     return ""
-  for c in token:
-    if c notin {
+  for k in i ..< j:
+    if header[k] notin {
       'a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~', '+', '/', '='
     }:
       return ""
-  token
+  header[i ..< j]
 
 proc respondNoContent*(
   request: Request,
   headers: sink HttpHeaders = emptyHttpHeaders()
 ) {.raises: [], gcsafe.} =
-  ## Responds `204 No Content`: success with deliberately no body.
+  ## Responds with `204 No Content` and no body.
   request.respond(204, headers)
-
-proc appendJsonEscaped(
-  result: var string,
-  text: string
-) {.raises: [], gcsafe.} =
-  ## RFC 8259 string escaping. A byte sequence that is not valid UTF-8
-  ## becomes U+FFFD, so a problem document built from client input is always
-  ## well-formed JSON.
-  const hex = "0123456789abcdef"
-  var i = 0
-  while i < text.len:
-    let b = text[i].uint8
-    if b == uint8('"'):
-      result.add "\\\""
-    elif b == uint8('\\'):
-      result.add "\\\\"
-    elif b == 0x08:
-      result.add "\\b"
-    elif b == 0x09:
-      result.add "\\t"
-    elif b == 0x0A:
-      result.add "\\n"
-    elif b == 0x0C:
-      result.add "\\f"
-    elif b == 0x0D:
-      result.add "\\r"
-    elif b < 0x20:
-      result.add "\\u00"
-      result.add hex[b shr 4]
-      result.add hex[b and 0x0F]
-    elif b < 0x80:
-      result.add text[i]
-    else:
-      let need =
-        if b >= 0xC2'u8 and b <= 0xDF'u8: 1
-        elif b >= 0xE0'u8 and b <= 0xEF'u8: 2
-        elif b >= 0xF0'u8 and b <= 0xF4'u8: 3
-        else: 0
-      var valid = need > 0 and i + need < text.len
-      if valid:
-        for k in 1 .. need:
-          if (text[i + k].uint8 and 0xC0'u8) != 0x80'u8:
-            valid = false
-            break
-      if valid:
-        # RFC 3629: reject overlong forms, surrogates, and > U+10FFFF.
-        let b1 = text[i + 1].uint8
-        if (b == 0xE0'u8 and b1 < 0xA0'u8) or
-          (b == 0xED'u8 and b1 > 0x9F'u8) or
-          (b == 0xF0'u8 and b1 < 0x90'u8) or
-          (b == 0xF4'u8 and b1 > 0x8F'u8):
-          valid = false
-      if valid:
-        result.add text[i .. i + need]
-        i += need
-      else:
-        result.add "\xEF\xBF\xBD"
-    inc i
 
 proc respondProblem*(
   request: Request,

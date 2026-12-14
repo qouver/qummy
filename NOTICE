@@ -26,6 +26,3 @@ Changes after the fork point are recorded in the git history. The first ones:
   MummyError -> QummyError name.
 
 0.6.0 onward: see CHANGELOG.md for the full record of post-fork changes.
-
-docs/qummy.jpg is Mummy's documentation image from the fork point, used under
-the same MIT license.

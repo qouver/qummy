@@ -15,4 +15,4 @@ http.createServer(function (req, res) {
     res.writeHead(200)
     res.end(body)
   }
-}).listen(process.env.PORT || 8080)
+}).listen(process.env.PORT || 8080, '127.0.0.1')

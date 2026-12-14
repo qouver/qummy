@@ -1,7 +1,7 @@
-## Stability row 2: a connection past `maxConnections` is answered 503 and
-## closed instead of being read and served, it is counted, and the slot frees
-## again once a connection closes. The connection is never handed to the
-## handler, so the count of handler calls is the proof that it was refused.
+## A connection past `maxConnections` is answered 503 and closed instead of
+## being read and served, it is counted, and the slot frees again once a
+## connection closes. The handler call count proves the refused connection
+## never reached it.
 
 import qummy, ./raw_tcp, std/atomics, std/nativesockets, std/os, std/strutils
 
@@ -15,7 +15,9 @@ proc handler(request: Request) {.gcsafe.} =
   discard handled.fetchAdd(1, moRelaxed)
   request.respond(200, body = "ok")
 
-let server = newServer(handler, config = serverConfig(maxConnections = maxConnections))
+var cfg = defaultServerConfig()
+cfg.maxConnections = maxConnections
+let server = newServer(handler, config = cfg)
 
 var requesterThread: Thread[void]
 
@@ -27,9 +29,14 @@ proc requesterProc() {.thread.} =
     # Fill every slot with a connection that stays open and sends nothing.
     for i in 0 ..< maxConnections:
       held.add openTcpSocket(port)
-    # The cap is checked when a connection is accepted, so give the select loop
-    # a moment to accept all of them before testing the one past the cap.
-    sleep(150)
+    # The cap is checked when a connection is accepted, so wait until the
+    # select loop has accepted all of them before testing the one past the cap.
+    var waitedMs = 0
+    while server.metrics().activeConnections < maxConnections and waitedMs < 5000:
+      sleep(10)
+      inc waitedMs, 10
+    doAssert server.metrics().activeConnections == maxConnections,
+      "the held connections were not all accepted"
 
     block:
       # One past the cap. It is answered before it ever sends a request.
@@ -46,8 +53,8 @@ proc requesterProc() {.thread.} =
 
     doAssert handled.load(moRelaxed) == 0,
       "handler ran for a refused connection"
-    doAssert server.connectionsRejected() == 1,
-      "rejected connection not counted: " & $server.connectionsRejected()
+    doAssert server.metrics().connectionsRejectedTotal == 1,
+      "rejected connection not counted: " & $server.metrics().connectionsRejectedTotal
 
     # Free one slot: the next connection is served normally, which proves the
     # cap is a live count and not a one-way latch.

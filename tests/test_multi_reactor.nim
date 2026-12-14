@@ -1,7 +1,7 @@
 ## AUD-PERF-11 (QUM-024): multi-reactor engine (`ioThreads = 4`) scales across
 ## independent event loops while enforcing global `maxConnections`, WebSocket
-## echo & `maxQueuedBytes` slow-consumer protection, graceful `close()` drain,
-## and `ioThreads = 4, inlineHandler = true` — all TSan-clean with zero leaks.
+## echo and `maxQueuedBytes` slow-consumer protection, graceful `close()` drain,
+## and `ioThreads = 4, inlineHandler = true`, all TSan-clean with zero leaks.
 
 import qummy, ./raw_ws
 import std/[atomics, monotimes, nativesockets, os, strutils]
@@ -11,12 +11,28 @@ const port = Port(8149)
 var
   activeServer: Server
   serveThread: Thread[void]
-  slowClients: array[8, Thread[int]]
+  httpClients: array[8, Thread[int]]
   clientFailures: Atomic[int]
   wsOpens: Atomic[int]
   wsCloses: Atomic[int]
   handledCount: Atomic[int]
   floodWs: Atomic[bool]
+
+proc testConfig(
+  workerThreads: int,
+  maxQueuedBytes = defaultServerConfig().maxQueuedBytes,
+  maxConnections = defaultServerConfig().maxConnections,
+  shutdownDrainTimeout: float,
+  inlineHandler = false
+): ServerConfig =
+  ## Four-reactor config; every test here overrides only a few fields.
+  result = defaultServerConfig()
+  result.ioThreads = 4
+  result.workerThreads = workerThreads
+  result.maxQueuedBytes = maxQueuedBytes
+  result.maxConnections = maxConnections
+  result.shutdownDrainTimeout = shutdownDrainTimeout
+  result.inlineHandler = inlineHandler
 
 proc httpHandler(request: Request) {.gcsafe.} =
   discard handledCount.fetchAdd(1, moRelaxed)
@@ -52,7 +68,7 @@ proc serveProc() {.thread.} =
   try:
     activeServer.serve(port)
   except Exception as e:
-    stderr.writeLine("serveProc failed: ", e.msg)
+    raise e
 
 proc httpClientWorker(id: int) {.thread.} =
   try:
@@ -95,20 +111,19 @@ block:
   activeServer = newServer(
     httpHandler,
     websocketHandler = wsHandler,
-    config = serverConfig(
+    config = testConfig(
       workerThreads = 4,
       maxQueuedBytes = 16 * 1024,
-      shutdownDrainTimeout = 3.0,
-      ioThreads = 4
+      shutdownDrainTimeout = 3.0
     )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
 
   # Concurrent HTTP keep-alive + pipelining across 8 connections (spread over 4 reactors).
-  for i in 0 ..< slowClients.len:
-    createThread(slowClients[i], httpClientWorker, i)
-  joinThreads(slowClients)
+  for i in 0 ..< httpClients.len:
+    createThread(httpClients[i], httpClientWorker, i)
+  joinThreads(httpClients)
   doAssert clientFailures.load(moAcquire) == 0, "concurrent HTTP client failed"
   echo "  ioThreads=4 concurrent HTTP keep-alive & pipelining (8x13): ok"
 
@@ -137,13 +152,13 @@ block:
         s.close()
 
     let deadline = getMonoTime().ticks + 3_000_000_000'i64
-    while (wsCloses.load(moAcquire) < 6 or activeServer.activeWebSocketCount() > 0) and
+    while (wsCloses.load(moAcquire) < 6 or activeServer.metrics().activeWebSockets > 0) and
       getMonoTime().ticks < deadline:
       sleep(15)
     doAssert wsCloses.load(moAcquire) == 6,
       "expected 6 WS CloseEvents, got " & $wsCloses.load(moAcquire)
-    doAssert activeServer.activeWebSocketCount() == 0,
-      "leaked activeWebSocketCount: " & $activeServer.activeWebSocketCount()
+    doAssert activeServer.metrics().activeWebSockets == 0,
+      "leaked activeWebSocketCount: " & $activeServer.metrics().activeWebSockets
 
   # Slow WebSocket consumer past maxQueuedBytes triggers 1013 close.
   block:
@@ -153,10 +168,10 @@ block:
       let head = sock.handshake()
       doAssert head.startsWith("HTTP/1.1 101"), repr(head)
       let deadline = getMonoTime().ticks + 3_000_000_000'i64
-      while activeServer.slowConsumersClosed() == 0 and
+      while activeServer.metrics().slowConsumersClosedTotal == 0 and
         getMonoTime().ticks < deadline:
         sleep(15)
-      doAssert activeServer.slowConsumersClosed() >= 1,
+      doAssert activeServer.metrics().slowConsumersClosedTotal >= 1,
         "slow consumer was not closed past maxQueuedBytes"
       echo "  ioThreads=4 WebSocket slow-consumer maxQueuedBytes: ok"
     finally:
@@ -181,11 +196,10 @@ block:
   handledCount.store(0, moRelease)
   activeServer = newServer(
     httpHandler,
-    config = serverConfig(
+    config = testConfig(
       workerThreads = 2,
       maxConnections = 6,
-      shutdownDrainTimeout = 1.0,
-      ioThreads = 4
+      shutdownDrainTimeout = 1.0
     )
   )
   createThread(serveThread, serveProc)
@@ -206,7 +220,7 @@ block:
       over.close()
 
     doAssert handledCount.load(moAcquire) == 0
-    doAssert activeServer.connectionsRejected() == 1
+    doAssert activeServer.metrics().connectionsRejectedTotal == 1
 
     # Closing one held connection frees a global slot regardless of reactor.
     held[0].close()
@@ -231,19 +245,18 @@ block:
   clientFailures.store(0, moRelease)
   activeServer = newServer(
     httpHandler,
-    config = serverConfig(
+    config = testConfig(
       workerThreads = 0,
       shutdownDrainTimeout = 1.0,
-      inlineHandler = true,
-      ioThreads = 4
+      inlineHandler = true
     )
   )
   createThread(serveThread, serveProc)
   activeServer.waitUntilReady()
 
-  for i in 0 ..< slowClients.len:
-    createThread(slowClients[i], httpClientWorker, i)
-  joinThreads(slowClients)
+  for i in 0 ..< httpClients.len:
+    createThread(httpClients[i], httpClientWorker, i)
+  joinThreads(httpClients)
   doAssert clientFailures.load(moAcquire) == 0,
     "ioThreads=4 inlineHandler=true client failed"
 

@@ -1,6 +1,6 @@
-// API-mix workload server: the same three endpoints as srv_api_qummy.nim,
-// srv_api_go.go and srv_api_node.js, byte for byte. The JSON body is a fixed
-// literal so every server answers GET /json with identical bytes.
+// API-mix benchmark server (GET /, GET /json, POST /echo).
+// The JSON body is a fixed literal so every server answers GET /json
+// with identical bytes.
 use axum::{
     body::Bytes,
     http::header,
@@ -34,7 +34,7 @@ async fn main() {
         .route("/json", get(json))
         .route("/echo", post(echo));
 
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
         .await
         .expect("bind");
     axum::serve(listener, app).await.expect("serve");

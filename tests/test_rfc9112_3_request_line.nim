@@ -3,7 +3,7 @@
 ## must contain no control characters (< 0x20 or 0x7F).
 
 import qummy, ./raw_tcp
-import std/atomics, std/os
+import std/atomics
 
 const port = Port(8144)
 
@@ -39,7 +39,6 @@ proc requesterProc() =
     let response = exchange(port, wire)
     doAssert response.startsWith("HTTP/1.1 400"), label & ": " & repr(response)
     doAssert "Connection: close" in response, label & ": " & repr(response)
-    sleep(20)
     doAssert handlerCalls.load(moRelaxed) == before,
       label & ": malformed request-line reached handler"
     echo "  ", label, ": 400, handler not called"

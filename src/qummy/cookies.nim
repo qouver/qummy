@@ -1,9 +1,12 @@
-## RFC 6265 cookies: parsing the `Cookie` request header and formatting
-## `Set-Cookie` response values. The validation is the point: a cookie value is
-## attacker-controlled text that ends up in a response header, so anything that
-## could break the header out of its line is rejected with `ValueError`.
+## RFC 6265 and RFC 6265bis cookie parsing and `Set-Cookie` formatting.
+## `formatSetCookie` validates names, values, attributes, and prefix rules,
+## raising `ValueError` on any input that would break or inject header lines.
 
-import ./server_types, ./response_io, std/strutils, webby/httpheaders
+import ./private/[http_parse, server_types], std/strutils, webby/httpheaders
+
+const
+  hostPrefix = "__host-"
+  securePrefix = "__secure-"
 
 type
   SameSite* = enum
@@ -16,27 +19,21 @@ type
     domain*: string
     maxAge*: int = -1
     httpOnly*: bool
-    secure*: bool
+    secure*: bool = true
+      ## Defaults to true since 0.14.0; set false only for plain-HTTP use.
     sameSite*: SameSite
 
 proc isCookieOctet(c: char): bool {.inline, raises: [].} =
-  ## RFC 6265 4.1.1 cookie-octet, minus `"` and `,`: those are legal in an
-  ## RFC 6265 value but quoted/comma-joined values are exactly what this module
-  ## exists to keep off the wire.
+  ## RFC 6265 4.1.1 `cookie-octet` (`%x21 / %x23-2B / %x2D-3A / %x3C-5B / %x5D-7E`).
   let o = ord(c)
   c == '!' or (o >= 0x23 and o <= 0x2B) or (o >= 0x2D and o <= 0x3A) or
     (o >= 0x3C and o <= 0x5B) or (o >= 0x5D and o <= 0x7E)
-
-proc isToken(c: char): bool {.inline, raises: [].} =
-  ## RFC 9110 5.6.2 tchar, which is what a cookie name has to be.
-  c in {'!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|',
-    '~'} or c in {'0'..'9'} or c in {'a'..'z'} or c in {'A'..'Z'}
 
 proc validCookieName(name: string): bool {.raises: [].} =
   if name.len == 0:
     return false
   for c in name:
-    if not isToken(c):
+    if c notin tchar:
       return false
   true
 
@@ -52,14 +49,6 @@ proc validCookieAttrValue(value: string): bool {.raises: [].} =
   for c in value:
     let o = ord(c)
     if o < 0x20 or o >= 0x7F or c == ';':
-      return false
-  true
-
-proc startsWithIgnoreAsciiCase(s, prefix: string): bool {.inline, raises: [].} =
-  if s.len < prefix.len:
-    return false
-  for i in 0 ..< prefix.len:
-    if toLowerAscii(s[i]) != toLowerAscii(prefix[i]):
       return false
   true
 
@@ -86,11 +75,9 @@ proc parseCookiesInto(
       dst.add((name, value))
 
 proc parseCookies*(cookieHeader: string): seq[(string, string)] {.raises: [], gcsafe.} =
-  ## Parses a `Cookie` header into name-value pairs. RFC 6265 5.2 is written to
-  ## find the cookies a user agent should send, not to judge the sender, so a
-  ## pair with no `=`, an empty name, or a bad octet is skipped rather than
-  ## failing the whole header. The first occurrence of a name wins, as the RFC
-  ## prescribes.
+  ## Parses an RFC 6265 4.2 `Cookie` request header into name-value pairs.
+  ## Skips pairs with no `=`, an invalid name, or a byte outside `cookie-octet`.
+  ## Keeps the first occurrence of each cookie name.
   parseCookiesInto(cookieHeader, result)
 
 proc cookies*(request: Request): seq[(string, string)] {.raises: [], gcsafe.} =
@@ -136,23 +123,34 @@ proc formatSetCookie*(cookie: Cookie): string {.raises: [ValueError], gcsafe.} =
   if cookie.sameSite == ssNone and not cookie.secure:
     # RFC 6265bis 4.1.2.7: browsers reject SameSite=None without Secure.
     raise newException(ValueError, "SameSite=None requires Secure")
-  if startsWithIgnoreAsciiCase(cookie.name, "__Host-"):
+  if cookie.name.len >= hostPrefix.len and
+      eqIgnoreCaseSlice(cookie.name, 0, hostPrefix.len, hostPrefix):
     if not cookie.secure or cookie.path != "/" or cookie.domain.len != 0:
       raise newException(
         ValueError,
         "__Host- cookies require Secure, Path=/ and no Domain"
       )
-  elif startsWithIgnoreAsciiCase(cookie.name, "__Secure-"):
+  elif cookie.name.len >= securePrefix.len and
+      eqIgnoreCaseSlice(cookie.name, 0, securePrefix.len, securePrefix):
     if not cookie.secure:
       raise newException(ValueError, "__Secure- cookies require Secure")
 
-  result = cookie.name & "=" & cookie.value
+  result = newStringOfCap(
+    cookie.name.len + 1 + cookie.value.len +
+    cookie.domain.len + cookie.path.len + 64
+  )
+  result.add cookie.name
+  result.add '='
+  result.add cookie.value
   if cookie.domain.len > 0:
-    result.add "; Domain=" & cookie.domain
+    result.add "; Domain="
+    result.add cookie.domain
   if cookie.path.len > 0:
-    result.add "; Path=" & cookie.path
+    result.add "; Path="
+    result.add cookie.path
   if cookie.maxAge >= 0:
-    result.add "; Max-Age=" & $cookie.maxAge
+    result.add "; Max-Age="
+    result.addInt cookie.maxAge
     if cookie.maxAge == 0:
       # RFC 6265 5.3 also wants Expires for agents that predate Max-Age.
       result.add "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
@@ -173,22 +171,21 @@ proc setCookie*(headers: var HttpHeaders, cookie: Cookie) {.raises: [ValueError]
 
 proc setCookie*(request: Request, cookie: Cookie) {.raises: [ValueError], gcsafe.} =
   ## Queues a `Set-Cookie` header on the request's deferred response headers.
-  var headers: HttpHeaders
-  headers.setCookie(cookie)
-  mergeResponseHeaders(request.responseHeaders, headers)
+  request.responseHeaders.setCookie(cookie)
 
 proc newCookie*(
   name: string,
   value: string,
   path = "/",
   httpOnly = true,
-  secure = false,
+  secure = true,
   sameSite = ssLax,
   maxAge = -1,
   domain = ""
 ): Cookie {.raises: [], gcsafe.} =
-  ## Convenience constructor: `formatSetCookie` rejects an invalid combination
-  ## at the point the header is written, not here.
+  ## Convenience constructor; `secure` defaults to true since 0.14.0.
+  ## `formatSetCookie` rejects an invalid combination at the point the header
+  ## is written, not here.
   Cookie(
     name: name,
     value: value,
@@ -205,22 +202,22 @@ proc deleteCookie*(
   name: string,
   path = "/",
   domain = "",
-  secure = false
+  secure = true
 ) {.raises: [ValueError], gcsafe.} =
   ## Expires a cookie immediately: `Max-Age=0` plus the epoch `Expires` from
-  ## RFC 6265 5.3. Automatically enables `Secure` for `__Host-` and `__Secure-`
-  ## cookie prefixes so deleting them satisfies RFC 6265bis.
+  ## RFC 6265 5.3. `secure` defaults to true since 0.14.0; `__Host-` and
+  ## `__Secure-` cookies get `Secure` even when it is false (RFC 6265bis).
   let needsSecure =
     secure or
-    startsWithIgnoreAsciiCase(name, "__Host-") or
-    startsWithIgnoreAsciiCase(name, "__Secure-")
-  headers.setCookie(Cookie(
-    name: name,
-    value: "",
-    path: path,
-    domain: domain,
-    maxAge: 0,
-    httpOnly: true,
-    secure: needsSecure,
-    sameSite: ssLax
+    (name.len >= hostPrefix.len and
+      eqIgnoreCaseSlice(name, 0, hostPrefix.len, hostPrefix)) or
+    (name.len >= securePrefix.len and
+      eqIgnoreCaseSlice(name, 0, securePrefix.len, securePrefix))
+  headers.setCookie(newCookie(
+    name,
+    "",
+    path = path,
+    secure = needsSecure,
+    maxAge = 0,
+    domain = domain
   ))

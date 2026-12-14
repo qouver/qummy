@@ -1,0 +1,8 @@
+[package]
+name = "srv_api_mayminihttp"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+may_minihttp = "=0.1.11"

@@ -1,20 +1,19 @@
 ## RFC 6455 4.2.2: the handshake names version 13 and nothing else. A server
 ## that does not support the offered version answers 426 with
-## `Sec-WebSocket-Version: 13`; a version 8 handshake is the shape every
-## pre-2012 client and some scanners still send.
-##
-## The reject half used to answer 500, because the raise from
-## upgradeToWebSocket reached the generic handler-exception path. It is now a
-## 426 with the version the server speaks, and the accept half is the guard that
-## the upgrade itself keeps working.
+## `Sec-WebSocket-Version: 13`, never 500. Version 13 still upgrades, and
+## malformed handshakes answer 400.
 
-import qummy, ./raw_ws, ./corpus
+import qummy, ./raw_ws
 import std/base64, std/nativesockets
 
 const port = Port(8106)
 
 proc handler(request: Request) =
   if request.path == "/ws":
+    # The test names the subprotocol the handler selects in X-Select.
+    let selected = request.headers["X-Select"]
+    if selected.len > 0:
+      request.responseHeaders["Sec-WebSocket-Protocol"] = selected
     discard request.upgradeToWebSocket()
     return
   request.respond(200)
@@ -45,6 +44,47 @@ proc requesterProc() =
     finally:
       socket.close()
 
+  # RFC 6455 4.2.2 step 4: the handler selects a subprotocol through
+  # request.responseHeaders; it must be one the client offered.
+  var plainHead: string
+  block:
+    # Guard: no selection leaves the 101 byte-identical, offered or not.
+    let socket = openTcpSocket(port)
+    try:
+      plainHead = socket.handshake()
+      doAssert "Sec-WebSocket-Protocol" notin plainHead, repr(plainHead)
+    finally:
+      socket.close()
+    let offered = openTcpSocket(port)
+    try:
+      let head = offered.handshake(
+        extraHeaders = "Sec-WebSocket-Protocol: chat, superchat\r\n")
+      doAssert head == plainHead, repr(head) & " != " & repr(plainHead)
+      echo "  no selection: 101 unchanged"
+    finally:
+      offered.close()
+
+  block:
+    let socket = openTcpSocket(port)
+    try:
+      let head = socket.handshake(extraHeaders =
+        "Sec-WebSocket-Protocol: chat, superchat\r\nX-Select: superchat\r\n")
+      doAssert head.startsWith("HTTP/1.1 101"), repr(head)
+      doAssert "Sec-WebSocket-Protocol: superchat\r\n" in head, repr(head)
+      echo "  offered subprotocol: echoed on the 101"
+    finally:
+      socket.close()
+
+  block:
+    let socket = openTcpSocket(port)
+    try:
+      let head = socket.handshake(extraHeaders =
+        "Sec-WebSocket-Protocol: chat\r\nX-Select: mqtt\r\n")
+      doAssert head.startsWith("HTTP/1.1 400"), repr(head)
+      echo "  unoffered subprotocol: 400, no upgrade"
+    finally:
+      socket.close()
+
   block:
     let socket = openTcpSocket(port)
     try:
@@ -53,9 +93,7 @@ proc requesterProc() =
       doAssert head.startsWith("HTTP/1.1 426"), repr(head)
       doAssert "Sec-WebSocket-Version: 13" in head, repr(head)
       doAssert "Connection: close" in head, repr(head)
-      doAssert not head.startsWith("HTTP/1.1 101"), repr(head)
-      doAssert not head.startsWith("HTTP/1.1 500"), repr(head)
-      echo "  version 8: 426 with Sec-WebSocket-Version: 13, no 101, no 500"
+      echo "  version 8: 426 with Sec-WebSocket-Version: 13"
     finally:
       socket.close()
 
@@ -109,7 +147,6 @@ proc requesterProc() =
     finally:
       socket.close()
 
-  summarize()
   echo "Done, shut down the server"
   server.close()
 

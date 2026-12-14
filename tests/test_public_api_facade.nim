@@ -29,11 +29,9 @@ proc sampleHttpHandler(request: Request) {.gcsafe.} =
   discard request.remoteAddress
   discard request.responseStatus
   discard request.isResponded
-  {.push warning[Deprecated]: off.}
-  discard request.responded
-  {.pop.}
   discard request.allowedMethods()
   discard $request
+  request.log(DebugLevel, "facade ", request.path)
 
   var h: HttpHeaders
   h["Content-Type"] = "text/plain"
@@ -85,8 +83,8 @@ block: # Public types, constructors, config validation, and server metrics
   doAssert uint16(p) == 0'u16
 
   var cfg: ServerConfig = defaultServerConfig()
-  cfg.validate()
-  cfg = serverConfig(workerThreads = 1, ioThreads = 1)
+  cfg.workerThreads = 1
+  cfg.ioThreads = 1
   cfg.validate()
 
   let
@@ -107,27 +105,10 @@ block: # Public types, constructors, config validation, and server metrics
 
   doAssert server.config.workerThreads == 1
   doAssert server.config.ioThreads == 1
-  # Item 12: every metric getter declares {.raises: [], gcsafe.}.
-  type MetricGetter = proc(s: Server): int {.raises: [], gcsafe.}
-  for getter in [
-    MetricGetter(connectionsRejected),
-    MetricGetter(activeWebSocketCount),
-    MetricGetter(perPeerConnectionsRejected),
-    MetricGetter(tasksRejected),
-    MetricGetter(acceptFailureCount),
-    MetricGetter(slowConsumersClosed),
-    MetricGetter(websocketsDropped),
-    MetricGetter(retainedEventBytes),
-    MetricGetter(eventBytesDropped),
-    MetricGetter(activeConnections),
-    MetricGetter(queuedTaskCount),
-    MetricGetter(busyWorkerCount),
-    MetricGetter(requestsTotal),
-    MetricGetter(bytesRead),
-    MetricGetter(bytesWritten)
-  ]:
-    doAssert getter(server) == 0
-  # Item 12: RequestLocals and PathParams support items/len/clear without toBase.
+  # metrics() is the one counter API and declares {.raises: [], gcsafe.}.
+  type MetricsGetter = proc(s: Server): ServerMetrics {.raises: [], gcsafe.}
+  doAssert MetricsGetter(metrics)(server) == ServerMetrics()
+  # RequestLocals and PathParams support items/len/clear without toBase.
   block:
     var loc: RequestLocals
     loc["a"] = "1"

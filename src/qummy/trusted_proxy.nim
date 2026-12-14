@@ -5,17 +5,22 @@
 ## proxies, and it walks the header right to left so a client cannot prepend a
 ## value to spoof its address.
 
-import ./server_types, std/strutils, webby/httpheaders
+import ./private/server_types, std/strutils, webby/httpheaders
 
 export server_types.CidrBlock
 
-proc parseV4(text: string, value: var uint32): bool {.raises: [].} =
+proc parseV4Slice(
+  text: string,
+  start, stop: int,
+  value: var uint32
+): bool {.raises: [].} =
   ## Parses a dotted quad into host-order bits, rejecting leading zeros.
   var octets: array[4, int]
   var index = 0
   var current = -1
   var digits = 0
-  for c in text:
+  for i in start ..< stop:
+    let c = text[i]
     if c == '.':
       if current < 0 or index >= 3:
         return false
@@ -40,75 +45,91 @@ proc parseV4(text: string, value: var uint32): bool {.raises: [].} =
     value = (value shl 8) or octets[i].uint32
   true
 
+proc parseV4(text: string, value: var uint32): bool {.inline, raises: [].} =
+  parseV4Slice(text, 0, text.len, value)
+
+proc parseV6Groups(
+  text: string,
+  start, stop: int,
+  groups: var array[8, uint16],
+  count: var int,
+  allowV4: bool
+): bool {.raises: [].} =
+  var pos = start
+  while true:
+    let
+      colon = text.find(':', start = pos, last = stop - 1)
+      partEnd = if colon >= 0: colon else: stop
+      partLen = partEnd - pos
+    if partLen == 0:
+      return false
+    if text.find('.', start = pos, last = partEnd - 1) >= 0:
+      # A dotted quad is valid only as the final group of the full address.
+      if not allowV4 or colon >= 0 or count + 2 > 8:
+        return false
+      var v4: uint32
+      if not parseV4Slice(text, pos, partEnd, v4):
+        return false
+      groups[count] = uint16(v4 shr 16)
+      groups[count + 1] = uint16(v4 and 0xFFFF)
+      count += 2
+    else:
+      if partLen > 4 or count >= 8:
+        return false
+      var word = 0'u16
+      for idx in pos ..< partEnd:
+        let c = text[idx]
+        word = word shl 4
+        case c
+        of '0'..'9': word = word or (ord(c) - ord('0')).uint16
+        of 'a'..'f': word = word or (ord(c) - ord('a') + 10).uint16
+        of 'A'..'F': word = word or (ord(c) - ord('A') + 10).uint16
+        else: return false
+      groups[count] = word
+      inc count
+    if colon < 0:
+      break
+    pos = colon + 1
+    if pos == stop:
+      return false
+  true
+
 proc parseV6(text: string, value: var array[16, uint8]): bool {.raises: [].} =
   ## Parses an IPv6 literal, including `::` compression and a trailing
-  ## `a.b.c.d` group. No zone index: `fe80::1%eth0` is not a forwarding header
-  ## value anyone should trust.
+  ## `a.b.c.d` group. Rejects zone indices such as `fe80::1%eth0`.
   if text.len == 0 or '%' in text:
     return false
 
-  proc parseGroups(
-    parts: openArray[string],
-    groups: var seq[uint16],
-    allowV4: bool
-  ): bool =
-    for index, part in parts:
-      if part.len == 0:
-        return false
-      if '.' in part:
-        # A dotted quad is only legal as the final group of the full address.
-        if not allowV4 or index != parts.len - 1:
-          return false
-        var v4: uint32
-        if not parseV4(part, v4):
-          return false
-        groups.add uint16(v4 shr 16)
-        groups.add uint16(v4 and 0xFFFF)
-      else:
-        if part.len > 4:
-          return false
-        var word = 0'u16
-        for c in part:
-          word = word shl 4
-          case c
-          of '0'..'9': word = word or (ord(c) - ord('0')).uint16
-          of 'a'..'f': word = word or (ord(c) - ord('a') + 10).uint16
-          of 'A'..'F': word = word or (ord(c) - ord('A') + 10).uint16
-          else: return false
-        groups.add word
-    true
-
-  var all: seq[uint16]
+  var all: array[8, uint16]
   let compressAt = text.find("::")
   if compressAt >= 0:
     if text.find("::", compressAt + 2) >= 0:
       return false
-    let
-      leftText = text[0 ..< compressAt]
-      rightText = text[compressAt + 2 .. ^1]
     var
-      left, right: seq[uint16]
-    if leftText.len > 0:
-      if not parseGroups(leftText.split(':'), left, allowV4 = false):
+      leftCount = 0
+      right: array[8, uint16]
+      rightCount = 0
+    if compressAt > 0:
+      if not parseV6Groups(text, 0, compressAt, all, leftCount, allowV4 = false):
         return false
-    if rightText.len > 0:
-      if not parseGroups(rightText.split(':'), right, allowV4 = true):
+    if compressAt + 2 < text.len:
+      if not parseV6Groups(
+        text, compressAt + 2, text.len, right, rightCount, allowV4 = true
+      ):
         return false
-    if left.len + right.len > 7:
+    if leftCount + rightCount > 7:
       # `::` stands for at least one zero group.
       return false
-    all = left
-    for _ in left.len + right.len ..< 8:
-      all.add 0'u16
-    all.add right
+    let rightBase = 8 - rightCount
+    for k in 0 ..< rightCount:
+      all[rightBase + k] = right[k]
   else:
-    if not parseGroups(text.split(':'), all, allowV4 = true):
+    var count = 0
+    if not parseV6Groups(text, 0, text.len, all, count, allowV4 = true):
       return false
-    if all.len != 8:
+    if count != 8:
       return false
 
-  if all.len != 8:
-    return false
   for k in 0 ..< 8:
     value[2 * k] = uint8(all[k] shr 8)
     value[2 * k + 1] = uint8(all[k] and 0xFF)
@@ -178,40 +199,35 @@ proc parseCidr*(cidr: string): CidrBlock {.raises: [ValueError], gcsafe.} =
   let literalIsV6 = ':' in address
   if isV6:
     let bits = if hasSlash: prefix else: 128
-    if bits < 0 or bits > 128:
+    if bits > 128:
       raise newException(ValueError, "Invalid IPv6 prefix length: " & cidr)
     result.isIpv6 = true
     result.v6Mask = maskBits(bits)
     for k in 0 ..< 16:
       result.v6Net[k] = v6[k] and result.v6Mask[k]
-  elif literalIsV6:
-    # An IPv4-mapped literal (`::ffff:a.b.c.d`): every peer normalizes to
-    # IPv4 before matching, so the block must be IPv4 or it can never match
-    # the peers it was written for. `/0`..`/32` is the IPv4 prefix directly
-    # (`::ffff:10.0.0.0/8` means `10.0.0.0/8`); `/96`..`/128` counts the 96
-    # mapped bits first. Anything in between is meaningless and rejected.
-    let bits =
-      if not hasSlash: 32
-      elif prefix in 96..128: prefix - 96
-      elif prefix in 0..32: prefix
-      else: raise newException(ValueError, "Invalid IPv4-mapped prefix length: " & cidr)
-    result.v4Mask = if bits == 0: 0'u32 else: high(uint32) shl (32 - bits)
-    result.v4Net = v4 and result.v4Mask
   else:
-    let bits = if hasSlash: prefix else: 32
-    if bits < 0 or bits > 32:
-      raise newException(ValueError, "Invalid IPv4 prefix length: " & cidr)
+    let bits =
+      if literalIsV6:
+        # IPv4-mapped literals (`::ffff:a.b.c.d`) normalize to IPv4 so they
+        # match normalized peers. `/0`..`/32` is the IPv4 prefix directly;
+        # `/96`..`/128` counts the 96 mapped bits first. Values 33..95 fail.
+        if not hasSlash: 32
+        elif prefix in 96..128: prefix - 96
+        elif prefix in 0..32: prefix
+        else: raise newException(ValueError, "Invalid IPv4-mapped prefix length: " & cidr)
+      else:
+        if not hasSlash: 32
+        elif prefix <= 32: prefix
+        else: raise newException(ValueError, "Invalid IPv4 prefix length: " & cidr)
     result.v4Mask = if bits == 0: 0'u32 else: high(uint32) shl (32 - bits)
     result.v4Net = v4 and result.v4Mask
 
-proc matchesCidr*(ip: string, cidrs: openArray[CidrBlock]): bool {.raises: [], gcsafe.} =
-  ## True when `ip` matches any block. Unparseable input matches nothing.
-  var
-    isV6: bool
-    v4: uint32
-    v6: array[16, uint8]
-  if not parseIp(ip, isV6, v4, v6):
-    return false
+proc matchesParsedCidr(
+  isV6: bool,
+  v4: uint32,
+  v6: array[16, uint8],
+  cidrs: openArray[CidrBlock]
+): bool {.raises: [], gcsafe.} =
   for cidr in cidrs:
     if cidr.isIpv6 != isV6:
       continue
@@ -225,6 +241,16 @@ proc matchesCidr*(ip: string, cidrs: openArray[CidrBlock]): bool {.raises: [], g
         return true
     elif (v4 and cidr.v4Mask) == cidr.v4Net:
       return true
+
+proc matchesCidr*(ip: string, cidrs: openArray[CidrBlock]): bool {.raises: [], gcsafe.} =
+  ## True when `ip` matches any block. Unparseable input matches nothing.
+  var
+    isV6: bool
+    v4: uint32
+    v6: array[16, uint8]
+  if not parseIp(ip, isV6, v4, v6):
+    return false
+  matchesParsedCidr(isV6, v4, v6, cidrs)
 
 proc resolveClientIp*(
   remoteAddress: string,
@@ -249,15 +275,12 @@ proc resolveClientIp*(
     else: matchesCidr(remoteAddress, trustedCidrs)
   if not trusted:
     return remoteAddress
-  var
-    found = false
-    entries: seq[string]
+  var entries: seq[string]
   for (k, v) in headers:
     if cmpIgnoreCase(k, "X-Forwarded-For") == 0:
-      found = true
       for part in v.split(','):
         entries.add part.strip()
-  if not found:
+  if entries.len == 0:
     return remoteAddress
   var lastValid = remoteAddress
   for k in countdown(entries.len - 1, 0):
@@ -271,7 +294,7 @@ proc resolveClientIp*(
     if not parseIp(entry, isV6, v4, v6):
       return remoteAddress
     lastValid = entry
-    if not matchesCidr(entry, trustedCidrs):
+    if not matchesParsedCidr(isV6, v4, v6, trustedCidrs):
       return entry
   lastValid
 

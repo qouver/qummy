@@ -1,10 +1,7 @@
-## RFC 9112 5.5: a field value carries no control character; a bare CR or LF
-## inside one is a line break to whoever reads or writes it out next, which is
-## header injection (CWE-113) and the reason the parser rejects the line and the
-## encoder drops the field. The tab is the one control character a value may
-## carry as field content.
+## RFC 9112 5.5: a bare CR or LF in a field value is rejected by the parser and dropped by the
+## encoder (CWE-113); the tab is the one control character a value may carry.
 
-import qummy, ./raw_tcp
+import qummy, qummy/private/internal, ./raw_tcp
 
 const port = Port(8103)
 
@@ -79,6 +76,19 @@ proc requesterProc() =
 
   echo "Done, shut down the server"
   server.close()
+
+block:
+  var headers: HttpHeaders
+  headers["X-Good"] = "value"
+  headers["X-Bare-LF"] = "a\nX-Injected: 1"
+  headers["X-Bare-CRLF"] = "a\r\nX-Injected: 1"
+  headers["X-Nul"] = "a" & '\0' & "b"
+  headers["Content-Length"] = "0"
+  let encoded = encodeHeaders(200, headers)
+  doAssert encoded ==
+    "HTTP/1.1 200 \r\nX-Good: value\r\nContent-Length: 0\r\n\r\n",
+    encoded
+  echo "  response encoder drops any field carrying a control character"
 
 createThread(requesterThread, requesterProc)
 

@@ -346,6 +346,31 @@ block: # decodeMultipartToDir: spilling, path-traversal safety, cleanup, and err
       finally:
         freeRequest(req)
 
+    block: # MultipartConfig overload decodes the same as the parameter call
+      let req = makeRequest(ct, body)
+      try:
+        let
+          byParams = decodeMultipartToDir(req, tempDir, memoryThreshold = 64)
+          byConfig = decodeMultipartToDir(
+            req, MultipartConfig(tempDir: tempDir, memoryThreshold: 64))
+        try:
+          doAssert byConfig.len == byParams.len
+          for i in 0 ..< byParams.len:
+            doAssert byConfig[i].name == byParams[i].name
+            doAssert byConfig[i].size == byParams[i].size
+            doAssert byConfig[i].data == byParams[i].data
+            doAssert byConfig[i].tempFilePath.isSome ==
+              byParams[i].tempFilePath.isSome
+          doAssert readFile(byConfig[3].tempFilePath.get) == largeData
+          doAssert MultipartConfig().maxParts == 256
+          doAssert MultipartConfig().memoryThreshold == 64 * 1024
+        finally:
+          cleanup(byParams)
+          cleanup(byConfig)
+        doAssert listDirEntries(tempDir).len == 0
+      finally:
+        freeRequest(req)
+
     block: # Automatic temp-file cleanup on malformed trailing part
       let badTrailingBody =
         "--SPILL\r\n" &

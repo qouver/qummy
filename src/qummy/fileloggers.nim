@@ -1,24 +1,23 @@
-import ./common, ./log_escape, std/[atomics, deques, locks, times]
+import ./private/[common, log_escape], std/[atomics, deques, locks, times]
 
-## Since Qummy is a multithreaded server, we need an easy way to handle incoming
-## logs from many threads.
+## Thread-safe file logger.
 ##
-## FileLogger queues incoming logs from any number of threads, then an internal
-## writer thread appends them to a file.
-##
-## Error logs skip the queue and are flushed directly by the calling thread.
+## `FileLogger` queues log entries from worker threads and appends them to a
+## file on a background writer thread. Error logs skip the queue and flush
+## directly on the calling thread.
 
 type
   LogFormat* = enum
     lfText
       ## The line the caller wrote, with a newline appended.
-    lfJson
-      ## One RFC 8259 object per line: `{"ts":...,"level":...,"msg":...}`.
+    lfJson {.deprecated.}
+      ## Deprecated since 0.14.0, still supported. One RFC 8259 object per
+      ## line: `{"ts":...,"level":...,"msg":...}`.
       ## `msg` is always a JSON *string*, so pairing `lfJson` with
       ## `accessLogMiddleware(format = alfJson)` double-encodes: the access
       ## log's message is already a JSON object, and every downstream parser
       ## must decode it twice. The working pairing is `lfText` here with
-      ## `alfJson` there; use `lfJson` for plain-text log messages.
+      ## `alfJson` there; use `lfText` for plain-text log messages.
 
   FileLoggerObj = object
     format: LogFormat
@@ -37,36 +36,48 @@ type
   FileLogger* = ptr FileLoggerObj
     ## FileLogger is a thread-safe log writer that appends lines to a file.
 
-proc reportWriteErrorMsg(e: ref Exception) {.raises: [], gcsafe.} =
+proc reportStderr(msg: string) {.raises: [], gcsafe.} =
   try:
-    stderr.writeLine(
-      "Qummy: FileLogger write failed (" & $e.name & ": " & e.msg &
-      "); further write errors are not reported"
-    )
-  except Exception:
-    discard # stderr itself is gone; there is nowhere left to report to
+    stderr.writeLine(msg)
+  except CatchableError:
+    discard # stderr is unavailable
 
 proc reportWriteError(
   logger: FileLogger,
   e: ref Exception
 ) {.raises: [], gcsafe.} =
   if not logger.writeErrorReported.exchange(true):
-    reportWriteErrorMsg(e)
+    reportStderr(
+      "Qummy: FileLogger write failed (" & $e.name & ": " & e.msg &
+      "); further write errors are not reported"
+    )
 
-proc formatLine(logger: FileLogger, level: LogLevel, message: string): string =
-  ## The bytes a queued line becomes. Text mode appends a newline; JSON mode
-  ## emits one object with a fixed key order.
-  case logger.format
-  of lfText:
-    result = message & "\n"
-  of lfJson:
-    let levelName =
-      case level
-      of DebugLevel: "debug"
-      of InfoLevel: "info"
-      of ErrorLevel: "error"
-    result = "{\"ts\":\"" & $getTime().toUnix & "\",\"level\":\"" &
-      levelName & "\",\"msg\":\"" & jsonEscape(message) & "\"}\n"
+proc formatLine(
+  logger: FileLogger,
+  level: LogLevel,
+  message: sink string
+): string =
+  {.push warning[Deprecated]: off.}
+  let isJson = logger.format == lfJson
+  {.pop.}
+  if not isJson:
+    result = message
+    result.add('\n')
+    return
+  let levelName =
+    case level
+    of DebugLevel: "debug"
+    of InfoLevel: "info"
+    of ErrorLevel: "error"
+  let ts = $getTime().toUnix
+  result = newStringOfCap(message.len + ts.len + levelName.len + 48)
+  result.add("{\"ts\":\"")
+  result.add(ts)
+  result.add("\",\"level\":\"")
+  result.add(levelName)
+  result.add("\",\"msg\":\"")
+  result.appendJsonEscaped(message)
+  result.add("\"}\n")
 
 proc droppedLines*(logger: FileLogger): int {.raises: [], gcsafe.} =
   ## Number of non-error log lines dropped because the queue reached
@@ -91,22 +102,19 @@ proc log*(
   var message = newStringOfCap(lineLen)
   for arg in args:
     message.add(arg)
-  var line = logger.formatLine(level, message)
+  var line = logger.formatLine(level, move message)
   if level == ErrorLevel:
-    var
-      writeErr: ref Exception = nil
-      reportErr = false
+    var writeErr: ref Exception = nil
     withLock logger.writeLock:
       if logger.file == nil:
         return
       try:
         write(logger.file, line)
         flushFile(logger.file)
-      except Exception as e:
+      except CatchableError as e:
         writeErr = e
-        reportErr = not logger.writeErrorReported.exchange(true)
-    if reportErr and writeErr != nil:
-      reportWriteErrorMsg(writeErr)
+    if writeErr != nil:
+      logger.reportWriteError(writeErr)
   else:
     var
       warnDrop = false
@@ -124,48 +132,42 @@ proc log*(
         if queueWasEmpty:
           signal(logger.cond)
     if warnDrop:
-      try:
-        stderr.writeLine(
-          "Qummy: FileLogger queue reached maxQueuedLines (" &
-          $maxLines &
-          "), dropping log lines; further drops are not reported"
-        )
-      except Exception:
-        discard # stderr itself is gone; there is nowhere left to report to
+      reportStderr(
+        "Qummy: FileLogger queue reached maxQueuedLines (" &
+        $maxLines &
+        "), dropping log lines; further drops are not reported"
+      )
 
 proc debug*(
   logger: FileLogger,
   args: varargs[string, `$`]
 ) {.raises: [], inline, gcsafe.} =
-  ## Adds a debug log entry to the queue. Log entries are taken from the queue
-  ## and written to the file by an internal thread.
+  ## Queues a debug entry. See `log`.
   logger.log(DebugLevel, args)
 
 proc info*(
   logger: FileLogger,
   args: varargs[string, `$`]
 ) {.raises: [], inline, gcsafe.} =
-  ## Adds an info log entry to the queue. Log entries are taken from the queue
-  ## and written to the file by an internal thread.
+  ## Queues an info entry. See `log`.
   logger.log(InfoLevel, args)
 
 proc error*(
   logger: FileLogger,
   args: varargs[string, `$`]
 ) {.raises: [], inline, gcsafe.} =
-  ## Error logs skip the queue and are flushed directly by the calling thread.
+  ## Flushes an error entry directly on the calling thread. See `log`.
   logger.log(ErrorLevel, args)
 
 proc logHandler*(
   logger: FileLogger,
   minLevel: LogLevel = DebugLevel
 ): LogHandler {.raises: [], gcsafe.} =
-  ## Returns a `LogHandler` forwarding entries at or above `minLevel` to
-  ## `logger`, so a `FileLogger` plugs directly into `newServer`.
-  let target = logger
+  ## Returns a `LogHandler` that forwards entries at or above `minLevel` to
+  ## `logger`.
   result = proc(level: LogLevel, args: varargs[string]) {.gcsafe.} =
     if level >= minLevel:
-      target.log(level, args)
+      logger.log(level, args)
 
 proc destroy(logger: FileLogger, closeFile = true) {.raises: [], gcsafe.} =
   if logger == nil:
@@ -183,7 +185,7 @@ proc destroy(logger: FileLogger, closeFile = true) {.raises: [], gcsafe.} =
   deinitLock(logger.writeLock)
   deinitCond(logger.cond)
   {.gcsafe.}:
-    # Nim 2.2.6 cannot prove synthesized `=destroy` on a `ptr` object is gcsafe.
+    # Nim cannot prove a synthesized `=destroy` on a `ptr` object is gcsafe.
     `=destroy`(logger[])
   deallocShared(logger)
 
@@ -216,16 +218,19 @@ proc writerProc(logger: FileLogger) {.raises: [].} =
 
     release(logger.queueLock)
 
-    if logLines.len > 0:
-      try:
-        withLock logger.writeLock:
-          if logger.file != nil:
-            for line in logLines:
-              write(logger.file, line)
-            flushFile(logger.file)
-      except Exception as e:
-        logger.reportWriteError(e)
-      logLines.setLen(0)
+    if logLines.len == 0:
+      if exitLoop:
+        return
+      continue
+    try:
+      withLock logger.writeLock:
+        if logger.file != nil:
+          for line in logLines:
+            write(logger.file, line)
+          flushFile(logger.file)
+    except CatchableError as e:
+      logger.reportWriteError(e)
+    logLines.setLen(0)
 
     if exitLoop:
       return
@@ -235,8 +240,9 @@ proc newFileLogger*(
   maxQueuedLines = 65536,
   format = lfText
 ): FileLogger {.raises: [IOError, ResourceExhaustedError].} =
-  ## Creates a logger writing to an already open `file`. `format = lfJson`
-  ## emits one RFC 8259 object per line instead of the plain text.
+  ## Creates a logger writing to an already open `file`. `format = lfJson` is
+  ## deprecated (see `LogFormat`) and emits one RFC 8259 object per line instead
+  ## of plain text.
   if file == nil:
     raise newException(IOError, "FileLogger requires a non-nil File")
   result = cast[FileLogger](allocShared0(sizeof(FileLoggerObj)))

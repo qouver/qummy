@@ -10,40 +10,24 @@ proc fakeClock(): int64 {.raises: [], gcsafe.} = nowNs
 block validation:
   var bad = defaultRateLimitConfig()
   bad.maxKeys = 31
-  var raised = false
-  try:
+  doAssertRaises QummyError:
     discard newRateLimiter(bad)
-  except QummyError:
-    raised = true
-  doAssert raised, "maxKeys < 32 must be rejected"
 
   var zeroRate = defaultRateLimitConfig()
   zeroRate.requestsPerSecond = 0.0
-  raised = false
-  try:
+  doAssertRaises QummyError:
     discard newRateLimiter(zeroRate)
-  except QummyError:
-    raised = true
-  doAssert raised
 
   var zeroBurst = defaultRateLimitConfig()
   zeroBurst.burst = 0
-  raised = false
-  try:
+  doAssertRaises QummyError:
     discard newRateLimiter(zeroBurst)
-  except QummyError:
-    raised = true
-  doAssert raised
 
   for badBurst in [1_000_000_001, high(int)]:
     var hugeBurst = defaultRateLimitConfig()
     hugeBurst.burst = badBurst
-    raised = false
-    try:
+    doAssertRaises QummyError:
       discard newRateLimiter(hugeBurst)
-    except QummyError:
-      raised = true
-    doAssert raised, "burst " & $badBurst & " must be rejected"
 
   var maxValidBurst = defaultRateLimitConfig()
   maxValidBurst.burst = 1_000_000_000
@@ -51,19 +35,13 @@ block validation:
   maxLimiter.close()
   RateLimiter(nil).close()
 
-  # Deprecated destroy alias still works through 0.13.x.
-  {.push warning[Deprecated]: off.}
-  let compatLimiter = newRateLimiter()
-  compatLimiter.destroy()
-  {.pop.}
-
 block clockRewindNeverMintsTokens:
   var config = defaultRateLimitConfig()
   config.requestsPerSecond = 10.0
   config.burst = 2
   config.clock = fakeClock
   let limiter = newRateLimiter(config)
-  defer: limiter.destroy()
+  defer: limiter.close()
 
   let t1 = 1_000_000_000'i64
   let tBack = 500_000_000'i64
@@ -88,7 +66,7 @@ block clockRewindNeverMintsTokens:
   monoCfg.burst = 1
   monoCfg.requestsPerSecond = 0.001
   let monoLimiter = newRateLimiter(monoCfg)
-  defer: monoLimiter.destroy()
+  defer: monoLimiter.close()
   doAssert monoLimiter.take("mono-key").allowed
   doAssert not monoLimiter.take("mono-key").allowed
 
@@ -96,8 +74,8 @@ block seededShardDistributionVariesAcrossInstances:
   let a = newRateLimiter(defaultRateLimitConfig())
   let b = newRateLimiter(defaultRateLimitConfig())
   defer:
-    a.destroy()
-    b.destroy()
+    a.close()
+    b.close()
   var diffCount = 0
   for i in 0 ..< 64:
     let k = normalizePeerKey("2001:db8:abcd:" & toHex(i, 4) & "::1")
@@ -113,7 +91,7 @@ block burstThenRefill:
   config.clock = fakeClock
   nowNs = 1_000_000_000
   let limiter = newRateLimiter(config)
-  defer: limiter.destroy()
+  defer: limiter.close()
 
   # Three immediate hits consume the burst.
   doAssert limiter.take("k", nowNs).allowed
@@ -127,14 +105,14 @@ block burstThenRefill:
   doAssert limiter.take("k", nowNs + 10_000_000).allowed
   doAssert not limiter.take("k", nowNs + 10_000_000).allowed
 
-block kkVuBoundEvictsInConstantTime:
+block keyBoundEvictsInConstantTime:
   var config = defaultRateLimitConfig()
   config.requestsPerSecond = 1.0
   config.burst = 1
   config.maxKeys = 32
   config.clock = fakeClock
   let limiter = newRateLimiter(config)
-  defer: limiter.destroy()
+  defer: limiter.close()
   # A thousand distinct keys against a 32-key bound: this must stay fast, and
   # the table must never grow past the bound.
   for i in 0 ..< 1000:
@@ -146,25 +124,11 @@ block kkVuBoundEvictsInConstantTime:
     "an evicted key is treated as new"
 
 block maxKeys32StrictlyHonorsBound:
-  # Pick 33 keys that would land in 33 distinct buckets mod 64. With 32 shards
-  # and maxKeys = 32 (maxPerShard = 1), at least one must be evicted.
-  proc hashMod64(s: string): int =
-    var h = 0'u32
-    for c in s:
-      h = h * 31'u32 + uint32(ord(c))
-    int(h mod 64'u32)
-
-  var
-    seen: array[64, bool]
-    keys: seq[string]
-    n = 0
-  while keys.len < 33:
-    let k = "k" & $n
-    inc n
-    let b = hashMod64(k)
-    if not seen[b]:
-      seen[b] = true
-      keys.add k
+  # 33 keys over 32 shards with maxKeys = 32 (maxPerShard = 1): pigeonhole
+  # forces one shard to hold two keys, so at least one must be evicted.
+  var keys: seq[string]
+  for i in 0 ..< 33:
+    keys.add "k" & $i
 
   var config = defaultRateLimitConfig()
   config.requestsPerSecond = 1.0
@@ -172,7 +136,7 @@ block maxKeys32StrictlyHonorsBound:
   config.maxKeys = 32
   config.clock = fakeClock
   let limiter = newRateLimiter(config)
-  defer: limiter.destroy()
+  defer: limiter.close()
 
   for k in keys:
     doAssert limiter.take(k, nowNs).allowed
@@ -195,10 +159,10 @@ block tinyRateClampsRetryAfterWithoutOverflow:
     doAssert not refused.allowed
     doAssert refused.retryAfterMs >= 1
     doAssert refused.retryAfterMs <= 1_000_000_000
-    limiter.destroy()
+    limiter.close()
 
-block destroyFreesMultiNodeShardsAndClosure:
-  proc runDestroyTest(seed: int64) =
+block closeFreesMultiNodeShardsAndClosure:
+  proc runCloseTest(seed: int64) =
     let capturedPrefix = "tenant-" & $seed
     var config = defaultRateLimitConfig()
     config.requestsPerSecond = 10.0
@@ -210,11 +174,11 @@ block destroyFreesMultiNodeShardsAndClosure:
     let limiter = newRateLimiter(config)
     for i in 0 ..< 128:
       discard limiter.take("multi-" & $i, nowNs)
-    # Promote middle nodes to exercise unlink/linkFront before destroy.
+    # Promote middle nodes to exercise unlink/linkFront before close.
     for i in 0 ..< 64:
       discard limiter.take("multi-" & $i, nowNs)
-    limiter.destroy()
-  runDestroyTest(nowNs)
+    limiter.close()
+  runCloseTest(nowNs)
 
 block ipv6AggregatesBySlashSixtyFour:
   var config = defaultRateLimitConfig()
@@ -224,7 +188,7 @@ block ipv6AggregatesBySlashSixtyFour:
   config.keyExtractor = proc(request: Request): string {.gcsafe.} =
     "ignored"
   let limiter = newRateLimiter(config)
-  defer: limiter.destroy()
+  defer: limiter.close()
   # Direct key handling matches the normalized peer key.
   doAssert limiter.take(normalizePeerKey("2001:db8:1:2::1"), nowNs).allowed
   doAssert not limiter.take(
@@ -269,7 +233,7 @@ block concurrentTakesNeverOverGrant:
   for i in 0 ..< threads.len:
     joinThread(threads[i])
   doAssert granted.load() == 50, "granted " & $granted.load()
-  limiter.destroy()
+  limiter.close()
 
 const port = Port(8159)
 
@@ -314,28 +278,28 @@ proc clientProc() {.thread.} =
       "GET " & path & " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
 
   let first = ask("/limited/hit")
-  doAssert first.contains("200"), first
+  doAssert first.contains("HTTP/1.1 200"), first
   doAssert first.contains("X-RateLimit-Limit: 2"), first
   doAssert first.contains("X-RateLimit-Remaining: 1"), first
   let second = ask("/limited/hit")
-  doAssert second.contains("200"), second
+  doAssert second.contains("HTTP/1.1 200"), second
   doAssert second.contains("X-RateLimit-Remaining: 0"), second
   let third = ask("/limited/hit")
-  doAssert third.contains("429"), third
+  doAssert third.contains("HTTP/1.1 429"), third
   doAssert third.contains("Retry-After: 1"), third
   doAssert third.contains("X-RateLimit-Remaining: 0"), third
 
   # Retry-After rounds up via ceil: 1667 ms becomes 2 seconds, never 1.
   let slowFirst = ask("/slow/hit")
-  doAssert slowFirst.contains("200"), slowFirst
+  doAssert slowFirst.contains("HTTP/1.1 200"), slowFirst
   let slowSecond = ask("/slow/hit")
-  doAssert slowSecond.contains("429"), slowSecond
+  doAssert slowSecond.contains("HTTP/1.1 429"), slowSecond
   doAssert slowSecond.contains("Retry-After: 2"), slowSecond
 
   echo "test_rate_limit: PASS"
-  limiter.destroy()
+  limiter.close()
   limiter = nil
-  slowLimiter.destroy()
+  slowLimiter.close()
   slowLimiter = nil
   server.close()
 

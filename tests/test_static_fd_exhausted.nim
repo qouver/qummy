@@ -1,10 +1,5 @@
-## Out of file descriptors is the server's condition, not the client's: a
-## static file whose open() fails EMFILE must answer 503 with Retry-After,
-## never 404 (which claims the file is missing) and never 500. The rlimit is
-## lowered in-process after the keep-alive connection is established - a
-## fresh connect would die in accept() first, a different failure branch -
-## and restored before the same route re-proves the file serves. The test
-## binary is its own process, so nothing outside it ever sees the low limit.
+## A static file whose open() fails with EMFILE answers 503 with Retry-After, never 404 or 500,
+## and the same route serves the file again once the limit is restored.
 
 import qummy, qummy/static_files, ./raw_tcp
 import std/[nativesockets, os]
@@ -13,13 +8,14 @@ when defined(posix):
 
 const
   port = Port(8196)
-  servedFile = "/tmp/qummy_static_fd_exhausted_test.txt"
+
+proc servedFile(): string = "/tmp/qummy_static_fd_exhausted_" & $getCurrentProcessId() & ".txt"
 
 var activeServer: Server
 
 proc handler(request: Request) {.gcsafe.} =
   if request.path == "/file":
-    request.respondFile(servedFile)
+    request.respondFile(servedFile())
   else:
     request.respond(200, body = "ok")
 
@@ -67,12 +63,14 @@ when defined(posix):
     server.close()
 
   block:
-    writeFile(servedFile, "qummy-fd-exhausted-body")
-    activeServer = newServer(handler, config = serverConfig(workerThreads = 2))
+    writeFile(servedFile(), "qummy-fd-exhausted-body")
+    var cfg = defaultServerConfig()
+    cfg.workerThreads = 2
+    activeServer = newServer(handler, config = cfg)
     var requesterThread: Thread[void]
     createThread(requesterThread, requesterProc)
     activeServer.serve(port)
     joinThread(requesterThread)
-    removeFile(servedFile)
+    removeFile(servedFile())
 
 echo "test_static_fd_exhausted: OK"

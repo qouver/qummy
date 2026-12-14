@@ -2,24 +2,48 @@
 
 How to size, supervise, and observe a Qummy deployment. Everything here
 reflects the shipped defaults (`defaultServerConfig()`); override any of it
-through `serverConfig(...)`.
+by starting from `defaultServerConfig()` and setting fields.
 
 ## Sizing a deployment
 
-**Threads.** `ioThreads` defaults to one reactor per core; each reactor
-costs ~3 fds at startup (listener, shutdown pair). `workerThreads` defaults
-to `10 x cores`, sized for handlers that block: throughput is capped at
-`workers / handler-latency`. If no handler blocks, ~32 workers is enough
-(measured: +6% throughput, -6 MB RSS vs the default at 32 cores). Worker
-stacks dominate idle RSS: budget roughly `workerThreads x ~160 KB` plus
-in-flight body buffers. Lanes = `min(ioThreads, workerThreads)`.
+### Threads
 
-**File descriptors.** `ulimit -n >= maxConnections + 3 x ioThreads + 10`.
+`ioThreads` defaults to one reactor per core. `workerThreads` defaults to
+`10 x cores`, sized for handlers that block: throughput is capped at
+`workers / handler-latency`. If no handler blocks, ~32 workers is enough
+(+6% throughput and about 6 MB less RSS than 80 workers on an 8-core host;
+see [Worker count](benchmarks.md#worker-count-throughput-vs-memory); noisy
+host, end loadavg 9.13, recorded before the load guard). In
+those runs each extra worker added about 125 KB of peak RSS; budget for that
+plus in-flight body buffers. Lanes = `min(ioThreads, workerThreads)`.
+
+Handlers run on the blocking-safe worker pool by default;
+`inlineHandler = true` runs them on the reactor threads and suits only
+non-blocking handlers.
+See [Choosing a configuration](../README.md#choosing-a-configuration).
+
+### File descriptors
+
+Each reactor opens a listener, a selector, and three or four wakeup events
+at startup. A wakeup event is one eventfd on Linux and a pipe pair on
+macOS/BSD, so a reactor holds about 6 fds on Linux (from the code) and 10 on
+macOS (measured 2026-12-11: 9, 19, 39, 79 fds for 1, 2, 4, 8 reactors). Size
+`ulimit -n >= maxConnections + 10 x ioThreads + 10` to cover both.
+
 Startup fails fast with "Too many open files" below that; sustained
 exhaustion at runtime shows up as rising `qummy_accept_failures_total`
-plus rate-limited error lines.
+plus rate-limited error lines. After an accept failure the reactor
+backs off 100 ms rather than spinning on the readable listener.
 
-**Memory.** Worst case is approximately:
+Accepted TCP sockets set SO_KEEPALIVE, but the kernel's default probe
+interval (often two hours) still lets a half-open WebSocket hold its fd and
+`maxConnections` slot that long; `websocketIdleTimeout` (default 0, off)
+closes a WebSocket that has been silent for that many seconds, so set it
+when clients can vanish (mobile, NAT) and the app pings or sends often enough.
+
+### Memory
+
+Worst case is approximately:
 
 ```
 maxConnections x maxBodyLen        (in-flight request bodies, RAM)
@@ -30,17 +54,6 @@ maxConnections x maxBodyLen        (in-flight request bodies, RAM)
 At defaults, `4096 x 1 MiB` bodies (~4 GiB) is the number to check first:
 lower `maxBodyLen`, or put a reverse proxy in front of upload routes.
 `request.body` is always buffered in RAM before dispatch.
-
-**The two canonical configurations.**
-
-- Default (dispatched): handlers run on the worker pool and may block
-  (database calls, `sleep`, blocking I/O) without stalling other
-  connections. The shipped default and the safe choice.
-- Inline: `serverConfig(inlineHandler = true)` runs handlers on the reactor
-  threads, removing the dispatch handoff: the highest-throughput setup for
-  strictly non-blocking handlers. Any blocking call inside an inline
-  handler stalls every connection on that reactor until it returns; if a
-  handler can block, keep the default.
 
 ## Running behind a reverse proxy
 
@@ -55,27 +68,28 @@ must configure for:
   value. Nothing else is honored: the RFC 7239 `Forwarded` header and the
   PROXY protocol are not implemented. If `trustedProxies` is not set,
   every client collapses into the proxy's single address, and the default
-  rate-limit key (`normalizePeerKey(clientIp())`) and
-  `maxConnectionsPerPeer` become one global bucket, a self-DoS under any
+  rate-limit key (`normalizePeerKey(clientIp())`) and, if you set it,
+  `maxConnectionsPerPeer` (off by default) become one global bucket, a self-DoS under any
   real load, visible only as rising
   `qummy_per_peer_connections_rejected_total`. Set the proxy's CIDRs:
 
   ```nim
-  let server = newServer(handler, serverConfig(
-    trustedProxies = @["10.0.0.0/8", "fd00::/8"] # the proxy's addresses
-  ))
+  var cfg = defaultServerConfig()
+  cfg.trustedProxies = @["10.0.0.0/8", "fd00::/8"] # the proxy's addresses
+  let server = newServer(handler, config = cfg)
   ```
 
 - **Scheme-dependent behavior.** Qummy never sees TLS, so it cannot infer
   the external scheme: build absolute redirect URLs in handlers
   (`helpers.redirect` deliberately ignores `X-Forwarded-Proto`/`-Host`),
-  set the `Secure` cookie attribute explicitly, and deliver
+  keep the default `Secure` cookie attribute (on since 0.14.0), and deliver
   `Strict-Transport-Security` either from the proxy or via
   `securityHeadersMiddleware`; browsers ignore it over plaintext, so it
   only takes effect once the proxy serves HTTPS.
 
-**Error taxonomy.** What a client sees when something fails before or
-inside the handler:
+### Error taxonomy
+
+What a client sees when something fails before or inside the handler:
 
 | Failure | Client sees |
 | --- | --- |
@@ -93,14 +107,14 @@ at Debug log level, not in status-code metrics.
 
 ## Signals and shutdown
 
-On POSIX, `serve` and `serveUnix` install SIGTERM and SIGHUP handlers: either signal runs
-the full `close()` drain: in-flight handlers finish, readiness flips to
-503 the moment the drain begins, connections still open after
-`shutdownDrainTimeout` are closed, and workers stuck past a further 1 s
-grace are logged by name and abandoned rather than hanging the process.
-The previously installed handlers are restored when `serve` returns.
+On POSIX, `serve` and `serveUnix` install SIGTERM and SIGHUP handlers, and
+either signal runs the full `close()` drain: in-flight handlers finish,
+readiness answers 503 (see [Probes](#probes)), connections still open after
+`shutdownDrainTimeout` are closed, and workers stuck past a further 1 s grace
+are logged (count only) and left allocated rather than hanging the process.
+The previous handlers are restored when `serve` or `serveUnix` returns.
 
-There is no config reload: restart is the reload story. SIGHUP therefore
+There is no config reload: restart is the reload. SIGHUP therefore
 means "shut down gracefully", not "reload". On Windows the library installs
 no console handler (`SetConsoleCtrlHandler` is out of scope); call
 `close()` from application code.
@@ -129,7 +143,8 @@ it on an internal listener only). The first-read signals:
   see the `LogFormat` doc comment).
 - The default `logHandler` (`echoLogger`) writes to stdout synchronously
   on reactor and worker threads; a stalled stdout stalls the server
-  mid-pass. Production deployments should use `newFileLogger` or an async
+  mid-pass. It drops `DebugLevel` lines; pass a custom handler to see
+  them. Production deployments should use `newFileLogger` or an async
   custom handler.
 - Set `QUMMY_CLOSE_REASONS=1` to get a per-reactor close-reason tally on
   stderr at exit.
@@ -162,12 +177,5 @@ shaped to become an issue:
    current task into a per-worker atomic; the 500 ms sweep logs one
    rate-limited error past a threshold (e.g. 60 s). Today a deadlocked
    handler is indistinguishable from honest overload until shutdown.
-8. EMFILE accept backoff: sustained fd exhaustion re-enters a readable
-   listener immediately, spinning every reactor at 100% CPU; back off
-   ~10-100 ms after consecutive accept failures.
-9. Startup fd-exhaustion error context: the bare `Too many open files`
+8. Startup fd-exhaustion error context: the bare `Too many open files`
    should name the address/port, `ioThreads`, and the fd formula above.
-10. Closed in 0.13.0: inline-mode HTTP streams now enforce `maxQueuedBytes`
-    through `src/qummy/stream_registry.nim` (`test_inline_stream_backpressure.nim`),
-    and retained `Request` copies past handler return are rejected by a
-    per-request generation stamp (`test_request_lifetime.nim`).

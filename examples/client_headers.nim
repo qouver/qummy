@@ -1,19 +1,19 @@
-import qummy, qummy/routers
+import qummy, qummy/routers, qummy/helpers, std/strutils
 
 ## This example shows how to access client request headers.
 
 proc indexHandler(request: Request) =
-  # Access specific request headers
-  echo request.headers["Host"]
+  # Access one request header by name
+  let host = request.headers["Host"]
 
-  # Access request headers in an iterator
+  # Access every request header through the iterator
+  var lines = @["Host: " & host]
   for (key, value) in request.headers:
-    echo key, " = ", value
+    lines.add key & " = " & value
 
-  # Send all of the request headers back to the client as text
-  var headers: HttpHeaders
-  headers["Content-Type"] = "text/plain"
-  request.respond(200, headers, $request.headers)
+  # Send the headers back to the client as text. Client input is never echoed
+  # to stdout from a worker thread.
+  request.respondText(200, lines.join("\n"))
 
 var router: Router
 router.get("/", indexHandler)

@@ -1,7 +1,11 @@
 import httpclient, qummy, zippy, std/strutils
 
+proc compressedPayload(): string =
+  ## The body `/compressed` serves before any encoding.
+  for i in 0 ..< 100:
+    result &= "abcdefghijklmnopqrstuvwxyz"
+
 proc handler(request: Request) =
-  echo request
   doAssert request.uri == request.path
   case request.uri:
   of "/":
@@ -28,7 +32,7 @@ proc handler(request: Request) =
       request.respond(405)
   else:
     request.respond(404)
-  doAssert request.responded == true
+  doAssert request.isResponded
 
 let server = newServer(handler)
 
@@ -39,28 +43,33 @@ proc requesterProc() =
 
   block:
     let client = newHttpClient()
+    defer: client.close()
     doAssert client.getContent("http://localhost:8081/") == "Hello, World!"
 
   block:
     let client = newHttpClient()
+    defer: client.close()
     doAssert client.post("http://localhost:8081/", "").status.strip() == "405"
 
   block:
     let client = newHttpClient()
+    defer: client.close()
     client.headers = newHttpHeaders({"Accept-Encoding": "gzip"})
     let response = client.request("http://localhost:8081/compressed")
     doAssert response.headers["Content-Encoding"] == "gzip"
-    discard uncompress(response.body, dfGzip)
+    doAssert uncompress(response.body, dfGzip) == compressedPayload()
 
   block:
     let client = newHttpClient()
+    defer: client.close()
     client.headers = newHttpHeaders({"Accept-Encoding": "deflate"})
     let response = client.request("http://localhost:8081/compressed")
     doAssert response.headers["Content-Encoding"] == "deflate"
-    discard uncompress(response.body, dfZlib)
+    doAssert uncompress(response.body, dfZlib) == compressedPayload()
 
   block:
     let client = newHttpClient()
+    defer: client.close()
     doAssert client.get("http://localhost:8081/raise").status.strip() == "500"
 
   echo "Done, shut down the server"

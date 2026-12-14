@@ -2,7 +2,7 @@
 ## address for IPv4, so one host cannot multiply its allowance by walking its
 ## own IPv6 space.
 
-import qummy, qummy/ip_limits {.all.}, ./raw_tcp
+import qummy, qummy/private/ip_limits {.all.}, ./raw_tcp
 import std/[atomics, nativesockets, os, strutils]
 
 block peerKeyNormalization:
@@ -99,27 +99,24 @@ const port = Port(8157)
 proc handler(request: Request) =
   request.respond(200, body = "ok")
 
-let server = newServer(
-  handler,
-  config = serverConfig(maxConnectionsPerPeer = 2)
-)
+var peerConfig = defaultServerConfig()
+peerConfig.maxConnectionsPerPeer = 2
+let server = newServer(handler, config = peerConfig)
 
 block negativeCapIsRejected:
-  var raised = false
-  try:
-    discard newServer(handler, config = serverConfig(maxConnectionsPerPeer = -1))
-  except QummyError:
-    raised = true
-  doAssert raised
+  var cfg = defaultServerConfig()
+  cfg.maxConnectionsPerPeer = -1
+  doAssertRaises QummyError:
+    discard newServer(handler, config = cfg)
 
 proc assertRejected(r: string, label: string) =
   when defined(windows):
     # Closing a socket with unread request bytes sends RST on Windows, which
     # can discard the queued 503; the perPeerConnectionsRejected counter
     # assertions below remain the strict proof of rejection there.
-    doAssert r.contains("503") or r.len == 0, label & ": " & r
+    doAssert r.contains("HTTP/1.1 503") or r.len == 0, label & ": " & r
   else:
-    doAssert r.contains("503"), label & ": " & r
+    doAssert r.contains("HTTP/1.1 503"), label & ": " & r
 
 proc clientProc() {.thread.} =
   server.waitUntilReady()
@@ -137,7 +134,7 @@ proc clientProc() {.thread.} =
   let refused = recvUntilClose(third)
   third.close()
   assertRejected(refused, "third connection")
-  doAssert server.perPeerConnectionsRejected() >= 1
+  doAssert server.metrics().perPeerConnectionsRejectedTotal >= 1
 
   # Several more per-peer rejections must never leak global activeConnections.
   for _ in 0 ..< 5:
@@ -146,24 +143,27 @@ proc clientProc() {.thread.} =
     let r = recvUntilClose(extra)
     extra.close()
     assertRejected(r, "extra rejected connection")
-  doAssert server.perPeerConnectionsRejected() >= 6
+  doAssert server.metrics().perPeerConnectionsRejectedTotal >= 6
 
   # Releasing one held connection frees the slot for a new one.
   first.close()
-  sleep(200)
+  for _ in 0 ..< 200:
+    if server.metrics().activeConnections <= 1:
+      break
+    sleep(10)
   let fourth = openTcpSocket(port)
   sendAll(fourth, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   let allowed = recvUntilClose(fourth)
   fourth.close()
-  doAssert allowed.contains("200"), "after release: " & allowed
+  doAssert allowed.contains("HTTP/1.1 200"), "after release: " & allowed
   second.close()
 
   for _ in 0 ..< 40:
-    if server.activeConnections() == 0:
+    if server.metrics().activeConnections == 0:
       break
     sleep(25)
-  doAssert server.activeConnections() == 0,
-    "per-peer rejections leaked activeConnections: " & $server.activeConnections()
+  doAssert server.metrics().activeConnections == 0,
+    "per-peer rejections leaked activeConnections: " & $server.metrics().activeConnections
 
   echo "test_per_peer_limit: PASS"
   server.close()
@@ -174,11 +174,14 @@ proc clientProc() {.thread.} =
 # locked out after `maxConnectionsPerPeer` connections ever.
 block slotSurvivesMultiReactorHandoff:
   const handoffPort = Port(8165)
+  var handoffConfig = defaultServerConfig()
+  handoffConfig.ioThreads = 2
+  handoffConfig.maxConnectionsPerPeer = 1
   var handoffServer: Server
   handoffServer = newServer(
     proc(request: Request) =
       request.respond(200, body = "ok"),
-    config = serverConfig(ioThreads = 2, maxConnectionsPerPeer = 1)
+    config = handoffConfig
   )
   var clientThread: Thread[void]
   proc handoffClient() {.thread.} =
@@ -191,7 +194,7 @@ block slotSurvivesMultiReactorHandoff:
       sendAll(sock, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
       let response = recvUntilClose(sock)
       sock.close()
-      doAssert response.contains("200"),
+      doAssert response.contains("HTTP/1.1 200"),
         "connection " & $i & " after handoff: " & response
     handoffServer.close()
   createThread(clientThread, handoffClient)

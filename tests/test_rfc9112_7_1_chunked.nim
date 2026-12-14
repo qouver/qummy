@@ -1,19 +1,8 @@
-## RFC 9112 7.1 and 7.1.1: chunk-size is 1*HEXDIG with leading zeros allowed, a
-## chunk-ext follows the size after ';', and the trailer-section after the
-## last-chunk belongs to the request. Reading any of them as the next request
-## is the desync half of CVE-2019-20372 and CVE-2025-22871.
-##
-## The last two cases are guards: an invalid chunk-size line is refused, and a
-## truncated chunk never becomes a request. The chosen answer for both is a
-## close with no response, which the plan states.
+## RFC 9112 7.1 / 7.1.1: chunk-size, chunk-ext and trailer-section are parsed as part of the request,
+## and an invalid chunk-size line or truncated chunk is refused with no response.
 
-import qummy, ./raw_tcp
+import qummy, qummy/private/server_types, ./raw_tcp
 import std/[nativesockets, os, strutils]
-
-when defined(windows):
-  import winlean
-elif defined(posix):
-  import posix
 
 const port = Port(8105)
 
@@ -63,9 +52,8 @@ proc requesterProc() =
     echo "  chunk-ext on the last-chunk: 200, body intact"
 
   block:
-    # The trailer is a field of this request. At 97a3643 the trailer line is
-    # parsed as the next request line and the response is dropped: a truncated
-    # read, not a slow answer.
+    # The trailer is a field of this request. Parsed as the next request line
+    # instead, it would drop the response: a truncated read, not a slow answer.
     let response = post("5\r\nhello\r\n0\r\nX-T: 1\r\n\r\n")
     doAssert response.startsWith("HTTP/1.1 200"), repr(response)
     doAssert bodyOf(response) == "hello", repr(response)
@@ -164,9 +152,10 @@ proc requesterProc() =
   block:
     # AUD-SEC-14: RFC 9112 7.1.1 permits BWS strictly before `;`, while bare
     # trailing whitespace without `;` remains rejected above.
-    let response = post("5 ;ext=1\r\nhello\r\n0\t;last\r\n\r\n")
-    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-    doAssert bodyOf(response) == "hello", repr(response)
+    for lastChunk in ["0\t;last", "0\t ;last"]:
+      let response = post("5 ;ext=1\r\nhello\r\n" & lastChunk & "\r\n\r\n")
+      doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+      doAssert bodyOf(response) == "hello", repr(response)
     echo "  BWS before ';' in chunk-ext: 200, body intact"
 
   block:
@@ -199,38 +188,39 @@ proc requesterProc() =
     echo "  Content-Length leading zeros accepted; signed/non-digit rejected"
 
   block:
-    # Exact initialRecvBufLen (4087-byte) data chunk leaves bytesRemaining == 0
-    # right at recvBuf.len; shift must not index recvBuf[4087].
+    # A data chunk of exactly initialRecvBufLen bytes leaves bytesRemaining == 0
+    # right at recvBuf.len; shift must not index recvBuf[initialRecvBufLen].
     let socket = openTcpSocket(port)
     try:
       socket.sendAll(
         "POST /x HTTP/1.1\r\nHost: l\r\nTransfer-Encoding: chunked\r\n" &
         "Connection: close\r\n\r\n"
       )
-      sleep(20)
-      let payload = repeat('A', 0xff0)
-      socket.sendAll("ff0\r\n" & payload & "\r\n")
-      sleep(20)
+      sleep(20) # separates the TCP segments, so each lands in its own recv
+      let payload = repeat('A', initialRecvBufLen - 8) # 4 hex digits + 2 CRLF
+      let size = toHex(payload.len, 4).toLowerAscii
+      socket.sendAll(size & "\r\n" & payload & "\r\n")
+      sleep(20) # separates the TCP segments, so each lands in its own recv
       socket.sendAll("0\r\n\r\n")
       let response = socket.recvUntilClose()
       doAssert response.startsWith("HTTP/1.1 200"), repr(response)
       doAssert bodyOf(response) == payload, "len=" & $bodyOf(response).len
-      echo "  exact 4087-byte data chunk: 200, body intact"
+      echo "  exact ", initialRecvBufLen, "-byte data chunk: 200, body intact"
     finally:
       socket.close()
 
   block:
-    # Exact initialRecvBufLen (4087-byte) 0-chunk line leaves bytesRemaining == 0
-    # right at recvBuf.len; shift must not index recvBuf[4087].
+    # A 4087-byte 0-chunk line (the 4 KiB initialRecvBufLen before 0.14.0) that
+    # arrives alone; the 8 KiB maxHeadersLen keeps it below today's buffer.
     let socket = openTcpSocket(port)
     try:
       socket.sendAll(
         "POST /x HTTP/1.1\r\nHost: l\r\nTransfer-Encoding: chunked\r\n" &
         "Connection: close\r\n\r\n"
       )
-      sleep(20)
+      sleep(20) # separates the TCP segments, so each lands in its own recv
       socket.sendAll("0;" & repeat('x', 4083) & "\r\n")
-      sleep(20)
+      sleep(20) # separates the TCP segments, so each lands in its own recv
       socket.sendAll("\r\n")
       let response = socket.recvUntilClose()
       doAssert response.startsWith("HTTP/1.1 200"), repr(response)
@@ -238,6 +228,21 @@ proc requesterProc() =
       echo "  exact 4087-byte 0-chunk: 200, empty body"
     finally:
       socket.close()
+
+  block:
+    # The trailer field must not be served as a request of its own.
+    let response = exchange(port,
+      "POST / HTTP/1.1\r\n" &
+      "Host: localhost\r\n" &
+      "Transfer-Encoding: chunked\r\n" &
+      "Connection: close\r\n" &
+      "\r\n" &
+      "5\r\nhello\r\n0\r\nX-Trailer: 1\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"), response.splitLines()[0]
+    doAssert bodyOf(response) == "hello", bodyOf(response)
+    doAssert responseCount(response) == 1, response
+    echo "  trailer field: 200, one response"
 
   echo "Done, shut down the server"
   server.close()

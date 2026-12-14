@@ -1,18 +1,5 @@
-## Stability row 3 / row 8 follow-up: the incoming WebSocket event queue is
-## bounded per connection, and its bytes go back to 0 when the connection does.
-##
-## The outbound bound (`maxQueuedBytes`) counts what the server sends. Events a
-## peer sends while no worker can take them are queued too, and that queue had
-## no byte bound: with every worker blocked and fifty open WebSockets sending,
-## the server climbed to 160 MB and still held it 120 s after every socket was
-## closed. The bytes were state, not allocator high-water.
-##
-## This test is that shape in miniature. Fifty WebSockets upgrade while the one
-## worker is free, then the worker is held inside a slow request and the task
-## queue filled. Forty of them push past `maxQueuedEventBytes`; those are closed
-## with 1013 and their queued events dropped. Ten send one small frame each and
-## stay below the bound, so their bytes are retained until the select loop
-## notices the connection is gone and releases them.
+## The inbound WebSocket event queue is bounded per connection by `maxQueuedEventBytes`: overflowing
+## peers are closed with 1013, and queued bytes return to 0 when the connections go.
 
 import qummy, ./raw_ws
 import std/atomics, std/monotimes, std/nativesockets, std/os
@@ -58,28 +45,21 @@ proc websocketHandler(
   else:
     discard
 
+var cfg = defaultServerConfig()
+cfg.workerThreads = 1
+cfg.maxQueuedTasks = maxQueuedTasks
+cfg.maxQueuedBytes = maxQueuedBytes
+cfg.maxQueuedEventBytes = maxQueuedEventBytes
 let server = newServer(
   handler,
   websocketHandler,
-  config = serverConfig(
-    workerThreads = 1,
-    maxQueuedTasks = maxQueuedTasks,
-    maxQueuedBytes = maxQueuedBytes,
-    maxQueuedEventBytes = maxQueuedEventBytes
-  )
+  config = cfg
 )
-
-proc waitFor(counter: var Atomic[int], value: int, ms: int): bool =
-  let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
-  while getMonoTime().ticks < deadline:
-    if counter.load(moRelaxed) >= value:
-      return true
-    sleep(10)
 
 proc waitForRetainedBytes(value: int, ms: int): bool =
   let deadline = getMonoTime().ticks + int64(ms) * 1_000_000
   while getMonoTime().ticks < deadline:
-    if server.retainedEventBytes() <= value:
+    if server.metrics().retainedEventBytes <= value:
       return true
     sleep(50)
 
@@ -91,9 +71,7 @@ proc requesterProc() =
   # All fifty upgrade while the worker is still free.
   var sockets: seq[SocketHandle]
   for i in 0 ..< websockets:
-    let socket = openTcpSocket(port)
-    let head = socket.handshake()
-    doAssert head.startsWith("HTTP/1.1 101"), repr(head)
+    let socket = openWebSocket(port)
     doAssert waitFor(openEvents, i + 1, 3000), "onOpen " & $(i + 1) & " did not fire"
     sockets.add socket
 
@@ -105,7 +83,12 @@ proc requesterProc() =
     busy.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     doAssert waitFor(slowStarted, 1, 3000), "the worker never started"
     waiting.sendAll("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-    sleep(100)
+    # Poll until it is queued: the task queue is then exactly full.
+    for _ in 0 ..< 300:
+      if server.metrics().queuedTasks >= maxQueuedTasks: break
+      sleep(10)
+    doAssert server.metrics().queuedTasks >= maxQueuedTasks,
+      "the second request never reached the task queue"
 
     # Forty peers push past the per-connection bound. Each frame is 16 KB and
     # the bound is 64 KB, so the fifth one is over it.
@@ -117,21 +100,25 @@ proc requesterProc() =
     for i in overBoundSockets ..< websockets:
       sockets[i].sendAll(clientFrame(0x1, repeat('b', 1024)))
 
-    # The select loop reads all of that and fills the queues. Give it a moment.
-    sleep(1500)
-    let retained = server.retainedEventBytes()
+    # The select loop reads all of that and fills the queues: wait for the
+    # over-bound closes instead of sleeping a fixed time.
+    for _ in 0 ..< 300:
+      if server.metrics().slowConsumersClosedTotal >= overBoundSockets:
+        break
+      sleep(10)
+    let retained = server.metrics().retainedEventBytes
     doAssert retained <= maxQueuedEventBytes * websockets,
       "retained " & $retained & " bytes, want at most " &
       $(maxQueuedEventBytes * websockets)
-    doAssert server.eventBytesDropped() > 0,
+    doAssert server.metrics().eventBytesDroppedTotal > 0,
       "no event bytes were dropped, so the bound never fired"
-    doAssert server.slowConsumersClosed() >= overBoundSockets,
-      "only " & $server.slowConsumersClosed() &
+    doAssert server.metrics().slowConsumersClosedTotal >= overBoundSockets,
+      "only " & $server.metrics().slowConsumersClosedTotal &
       " connections were closed past the inbound bound, want at least " &
       $overBoundSockets
     echo "  retained ", retained, " bytes under the bound, ",
-      server.eventBytesDropped(), " dropped, ",
-      server.slowConsumersClosed(), " closed"
+      server.metrics().eventBytesDroppedTotal, " dropped, ",
+      server.metrics().slowConsumersClosedTotal, " closed"
   finally:
     busy.close()
     waiting.close()
@@ -143,7 +130,7 @@ proc requesterProc() =
     socket.close()
 
   doAssert waitForRetainedBytes(0, releaseWindowMs),
-    "retained event bytes stuck at " & $server.retainedEventBytes() &
+    "retained event bytes stuck at " & $server.metrics().retainedEventBytes &
     " with every socket closed, want 0"
   echo "  retained event bytes back to 0 with every socket closed and the worker blocked"
 

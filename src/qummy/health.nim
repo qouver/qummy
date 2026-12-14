@@ -6,7 +6,7 @@
 ## ones finish. Both are plain `RequestHandler`s: mount them on a `Router`
 ## like any other route.
 
-import ./server_types, ./response_io, std/atomics, webby/httpheaders
+import ./private/[server_types, response_io], webby/httpheaders
 
 type
   ReadinessCheck* = proc(): bool {.gcsafe.}
@@ -51,17 +51,17 @@ proc readinessHandler*(
     var headers: HttpHeaders
     headers["Content-Type"] = "application/json; charset=utf-8"
     headers["Cache-Control"] = "no-store"
-    if server == nil or server.impl.drainingFlag.load(moAcquire):
+    if server.serverDraining():
       headers["Retry-After"] = "1"
       request.respond(503, headers, "{\"status\":\"draining\"}")
       return
     for check in checkSeq:
-      var ok = false
-      if check != nil:
-        try:
-          ok = check()
-        except CatchableError:
-          ok = false
+      let ok =
+        if check == nil:
+          false
+        else:
+          try: check()
+          except CatchableError: false
       if not ok:
         request.respond(503, headers, "{\"status\":\"not_ready\"}")
         return

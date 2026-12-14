@@ -1,9 +1,8 @@
-## Regression tests for P0-06, P0-07, P0-08, P0-09:
+## Regression tests for reactor safety:
 ## - `afterSend` empty-queue guard & `{Read, Write}` co-occurrence under `inlineHandler = true`
 ## - `reactorFailed` aborts secondary reactor drain immediately instead of waiting for `shutdownDrainTimeout`
-## - `encodedResponses` skips `needClosing` sockets without leaking queued responses
 
-import qummy {.all.}, qummy/[reactor, server_types], ./raw_tcp
+import qummy {.all.}, qummy/private/[listener, reactor, server_types], ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, strutils]
 
 const
@@ -14,7 +13,9 @@ const
 block:
   proc noop(request: Request) {.gcsafe.} =
     request.respond(200)
-  let s = newServer(noop, config = serverConfig(workerThreads = 1))
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 1
+  let s = newServer(noop, config = cfg)
   let entry = DataEntry(kind: ClientSocketEntry)
   doAssert not s.impl.reactors[0].afterSend(SocketHandle(1), entry)
   s.close()
@@ -41,14 +42,11 @@ block:
     {.gcsafe.}:
       srv.serve(inlinePort)
 
-  srv = newServer(
-    inlineH,
-    config = serverConfig(
-      workerThreads = 0,
-      inlineHandler = true,
-      shutdownDrainTimeout = 1.5
-    )
-  )
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 0
+  cfg.inlineHandler = true
+  cfg.shutdownDrainTimeout = 1.5
+  srv = newServer(inlineH, config = cfg)
   createThread(th, runSrv)
   srv.waitUntilReady()
 
@@ -58,7 +56,7 @@ block:
       defer: sock.close()
       # Trigger srWouldBlock on a large response so Write is armed alongside Read.
       sock.sendAll("GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n")
-      sleep(10)
+      sleep(10) # puts Request 2 in a later TCP segment than Request 1
       # Send Request 2 while Response 1 is still pending in kernel/outgoingBuffers,
       # then drain both responses so Write and Read fire together on the reactor.
       sock.sendAll("GET /small HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -79,7 +77,7 @@ block:
   var failedMsg = ""
 
   proc slowH(request: Request) {.gcsafe.} =
-    sleep(300)
+    sleep(300) # keeps both requests in flight when the reactor fails
     request.respond(200, body = "ok")
 
   proc runSrv() {.thread.} =
@@ -90,14 +88,11 @@ block:
       {.gcsafe.}:
         failedMsg = e.msg
 
-  srv = newServer(
-    slowH,
-    config = serverConfig(
-      workerThreads = 2,
-      ioThreads = 2,
-      shutdownDrainTimeout = 10.0
-    )
-  )
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.ioThreads = 2
+  cfg.shutdownDrainTimeout = 10.0
+  srv = newServer(slowH, config = cfg)
   createThread(th, runSrv)
   srv.waitUntilReady()
 
@@ -106,7 +101,11 @@ block:
   try:
     sock1.sendAll("GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n")
     sock2.sendAll("GET /b HTTP/1.1\r\nHost: localhost\r\n\r\n")
-    sleep(30)
+    # Both requests are inside the handler, so the clients hold open sockets.
+    for _ in 0 ..< 300:
+      if srv.metrics().busyWorkers >= 2: break
+      sleep(10)
+    doAssert srv.metrics().busyWorkers >= 2, "the requests never reached a worker"
     let t0 = getMonoTime().ticks
     # Simulate another reactor failing: secondary reactors must exit immediately
     # instead of entering a 10s shutdown drain.
@@ -119,6 +118,14 @@ block:
     doAssert elapsedMs < 2000, "reactorFailed stalled in drain: " & $elapsedMs & "ms"
     doAssert "Reactor loop failed" in failedMsg, repr(failedMsg)
     echo "  reactorFailed immediate shutdown abort (" & $elapsedMs & "ms): ok"
+    # Every reactor exited, so the failure path must close the client
+    # sockets and release the port instead of leaking them.
+    doAssert sock1.closedWithin(2000), "client socket left open after reactor failure"
+    try:
+      createListenerSocket("localhost", abortPort, reusePort = false).close()
+    except OSError as e:
+      doAssert false, "port still bound after reactor failure: " & e.msg
+    echo "  reactorFailed closes listener and client sockets: ok"
   finally:
     sock1.close()
     sock2.close()

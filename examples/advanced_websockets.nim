@@ -6,68 +6,63 @@ import qummy, qummy/routers, std/locks, std/sets, std/tables, std/selectors, rea
 ## Those clients will then receive any messages published to <channel_name>.
 ##
 ## Redis is used as the messaging hub so that multiple instances can run and
-## messages can be pubished from other servers. To enable this, Redis PubSub
+## messages can be published from other servers. To enable this, Redis PubSub
 ## is used. (Check out the Redis docs on that to learn more.)
 ##
 ## This server sends a heartbeat message to websocket clients at least every 30
-## seconds. This ensure the connection stays open and active in a way websocket
+## seconds. This keeps the connection open and active in a way websocket
 ## clients can check (for example, websocket Ping/Pong is not visible to JS).
 
 const
-  workerThreads = 4 # The number of threads handling incoming HTTP requests and websocket messages.
-  port = 8123 # The HTTP port to listen on.
-  heartbeatMessage = """{"type":"heartbeat"}""" # The JSON heartbeat message.
+  workerThreads = 4
+  port = 8123
+  heartbeatMessage = """{"type":"heartbeat"}"""
 
-let pubsubRedis = newRedisConn() # The Redis connection used for PubSub.
+# shortcut: the receive thread reads this connection without a lock while senders
+# write under pubsubLock; use one connection per direction before adding more senders.
+let pubsubRedis = newRedisConn()
 
 var
-  lock: Lock # The lock for global memory, just one lock is fine.
-  clientToChannel: Table[WebSocket, string] # Store what channel this websocket is subscribed to.
-  channels: Table[string, HashSet[WebSocket]] # Map from a channel to its websockets.
-  heartbeatBuckets: array[30, HashSet[WebSocket]]  # The buckets of websockets to send heartbeats to.
+  lock: Lock # Guards all globals below; one lock is enough here.
+  pubsubLock: Lock # Orders Redis writes: taken under `lock`, released after the send.
+  clientToChannel: Table[WebSocket, string]
+  channels: Table[string, HashSet[WebSocket]]
+  heartbeatBuckets: array[30, HashSet[WebSocket]]
 
-# Remember to initialize the lock.
 initLock(lock)
+initLock(pubsubLock)
 
-# This is the HTTP handler for /* requests. These requests are upgraded to websockets.
+# HTTP handler for /<channel>: upgrades the request to a websocket.
 proc upgradeHandler(request: Request) =
-  let channel = request.uri[1 .. ^1] # Everything after / is the channel name.
+  let channel = request.pathParams["channel"]
 
-  # We need to take the lock on global memory, upgrade to websocket and store
-  # what channel this websocket subscribed to since we will not have `.uri` later.
+  # The lock stays held across the upgrade: OpenEvent takes the same lock and must
+  # see the channel stored here. The upgrade only queues the handshake, so the hold is brief.
   {.gcsafe.}:
     withLock lock:
       let websocket = request.upgradeToWebSocket()
       clientToChannel[websocket] = channel
 
-# This is the proc that the thread dedicated to receiving on the
-# Redis PubSub connection runs. This thread loops forever receiving on the Redis
-# connection. When a reply comes in, it is handled based on the type of event
-# it is.
+# Dedicated thread: blocks on the Redis PubSub connection and fans messages out.
 proc receiveThreadProc() =
   try:
     while true:
       let
-        reply = pubsubRedis.receive() # Wait for the next reply from Redis.
+        reply = pubsubRedis.receive()
         event = reply[0].to(string)
       case event:
       of "subscribe", "unsubscribe":
         discard
       of "message":
-        # If we have received message, send it to the websockets subscribed
-        # to that channel.
         let
           channel = reply[1].to(string)
           message = reply[2].to(string)
-        # We need to get the set of clients connected to this channel.
-        # To do this, we take the global memory lock and copy the current
-        # set of subscribed clients.
-        # We can then release the lock and send to those clients.
+        # Copy the subscriber set under the lock, send after releasing it.
         var clients: HashSet[WebSocket]
         {.gcsafe.}:
           withLock lock:
             if channel in channels:
-              clients = channels[channel] # Intentionally take a copy
+              clients = channels[channel]
         if clients.len > 0:
           for websocket in clients:
             websocket.send(message, TextMessage)
@@ -75,56 +70,46 @@ proc receiveThreadProc() =
           echo "Dropped message to channel without clients"
       else:
         echo "Unexpected Redis PubSub event: ", event
-  except:
+  except CatchableError:
     echo "Fatal error in receive thread: ", getCurrentExceptionMsg()
     quit(1)
 
-# The Redis PubSub receive thread.
 var receiveThread: Thread[void]
 createThread(receiveThread, receiveThreadProc)
 
-# This is the proc that the thread dedicated to sending heartbeat messages runs.
+# Dedicated thread: sends one heartbeat bucket per second.
 proc heartbeatThreadProc() =
   try:
-    # Set up a selector with a timer to wake up every second.
-    # You could use sleep(1000) instead, however you'll slowly fall behind
-    # as your interval will become 1 second + any time spent doing the work.
-    # I prefer this method but it is more advanced and probably not necessary.
+    # A selector timer wakes this thread every second. Unlike sleep(1000), the
+    # interval does not drift by the time spent sending.
     let heartbeatRateSelector = newSelector[int]()
+    defer: heartbeatRateSelector.close()
     discard registerTimer(heartbeatRateSelector, 1 * 1000, false, 0)
     var
       readyKeys: array[1, ReadyKey]
       bucket: int
     while true:
-      # Block here until our timer wakes us up
       discard heartbeatRateSelector.selectInto(-1, readyKeys)
-      # We have woken up, time to send some heartbeats.
-      # We send a heartbeat every 30 seconds so we have 30 heartbeat buckets.
-      # To evenly spread the workload, each websocket is added to one of the
-      # buckets. All we need to do is wake up, grab the next bucket and send
-      # the heartbeat messages out.
-      # Why?
-      # Spreading the load evenly can become very important. If there are 300k
-      # clients connected, sending a heartbeat every 30 seconds would mean
-      # sudddenly sending 300k messages in huge bursts.
-      # Instead, I have things set up to send 10k message every second in this case.
-      # Lock global memory and copy out the current set of clients for this bucket.
+      # 30 buckets, one per second, so each socket gets a heartbeat every 30s.
+      # Spreading sockets across buckets avoids bursts: with 300k clients this
+      # sends 10k messages per second instead of 300k at once.
       var clients: HashSet[WebSocket]
       {.gcsafe.}:
         withLock lock:
           clients = heartbeatBuckets[bucket]
-      # Release the lock and send the heartbeats to those clients.
       for websocket in clients:
         websocket.send(heartbeatMessage)
-      # Move to next bucket for next tick.
       bucket = (bucket + 1) mod heartbeatBuckets.len
-  except:
+  except CatchableError:
     echo "Fatal error in heartbeat thread: ", getCurrentExceptionMsg()
     quit(1)
 
-# The heartbeat thread.
 var heartbeatThread: Thread[void]
 createThread(heartbeatThread, heartbeatThreadProc)
+
+# The heartbeat bucket for a socket. Unsigned modulo: abs(hash) overflows on the minimum Hash.
+proc heartbeatBucket(websocket: WebSocket): int =
+  int(cast[uint](websocket.hash()) mod uint(heartbeatBuckets.len))
 
 # WebSocket events are received by this handler.
 proc websocketHandler(
@@ -134,33 +119,35 @@ proc websocketHandler(
 ) =
   case event:
   of OpenEvent:
-    # We have just opened a new websocket. Send an initial heartbeat and
-    # get it wired up to receive messages.
-
     websocket.send(heartbeatMessage)
 
     var
       channel: string
       needsSubscribe: bool
 
-    # Lock global memory and get this websocket wired up.
     {.gcsafe.}:
       withLock lock:
         if websocket in clientToChannel:
-          channel = clientToChannel[websocket] # Grab the channel this websocket subscribed to.
-          if channel notin channels: # If this is a new channel, set it up.
+          channel = clientToChannel[websocket]
+          if channel notin channels:
             channels[channel] = initHashSet[WebSocket]()
-            needsSubscribe = true # Since this is a new channel we need to tell Redis.
-          channels[channel].incl(websocket) # Add this websocket to the channel subscriber set.
-          # Add this websocket to a heartbeat bucket.
-          let bucket = abs(websocket.hash()) mod heartbeatBuckets.len
-          heartbeatBuckets[bucket].incl(websocket)
+            needsSubscribe = true
+          channels[channel].incl(websocket)
+          heartbeatBuckets[heartbeatBucket(websocket)].incl(websocket)
         else:
           echo "No clientToChannel entry at websocket open"
-
-        # If this is a new channel we need to send Redis a "SUBSCRIBE" command for it
+        # Take the Redis slot before `lock` is released, so SUBSCRIBE and
+        # UNSUBSCRIBE reach Redis in the order the channel set changed.
         if needsSubscribe:
-          pubsubRedis.send("SUBSCRIBE", channel)
+          pubsubLock.acquire()
+
+    # Send after `lock` is released. A concurrent channel change still waits on
+    # `pubsubLock` for this write, so the gain is latency, not independence.
+    if needsSubscribe:
+      try:
+        pubsubRedis.send("SUBSCRIBE", channel)
+      finally:
+        pubsubLock.release()
 
   of MessageEvent:
     if message.kind == Ping:
@@ -170,13 +157,10 @@ proc websocketHandler(
     discard
 
   of CloseEvent:
-    # A websocket has closed. Time to clean things up.
-
     var
       channel: string
       needsUnsubscribe: bool
 
-    # Lock global memory and remove the websocket.
     {.gcsafe.}:
       withLock lock:
         if websocket in clientToChannel:
@@ -184,8 +168,7 @@ proc websocketHandler(
           clientToChannel.del(websocket)
           if channel in channels:
             channels[channel].excl(websocket)
-            let bucket = abs(websocket.hash()) mod heartbeatBuckets.len
-            heartbeatBuckets[bucket].excl(websocket)
+            heartbeatBuckets[heartbeatBucket(websocket)].excl(websocket)
             if channels[channel].len == 0:
               channels.del(channel)
               needsUnsubscribe = true
@@ -193,23 +176,23 @@ proc websocketHandler(
             echo "No channels entry for channel at websocket close"
         else:
           echo "No clientToChannel entry at websocket close"
-
-        # If there are no longer any subscribers to this channel, we tell Redis
-        # we don't care about messages to that channel anymore by
-        # sending the "UNSUBSCRIBE" command.
+        # Same hand-over as OpenEvent: take the Redis slot before `lock` is released.
         if needsUnsubscribe:
-          pubsubRedis.send("UNSUBSCRIBE", channel)
+          pubsubLock.acquire()
 
-# A simple router sending all requests to be upgraded to websockets.
+    # No subscribers left: release `lock` first, then tell Redis and free the slot.
+    if needsUnsubscribe:
+      try:
+        pubsubRedis.send("UNSUBSCRIBE", channel)
+      finally:
+        pubsubLock.release()
+
+# Only /<channel> with one path segment upgrades; the router matches that segment.
 var router: Router
-router.get("/*", upgradeHandler)
+router.get("/@channel", upgradeHandler)
 
-let server = newServer(
-  router,
-  websocketHandler,
-  config = serverConfig(
-    workerThreads = workerThreads
-  )
-)
+var config = defaultServerConfig()
+config.workerThreads = workerThreads
+let server = newServer(router, websocketHandler, config = config)
 echo "Serving on localhost port ", port
 server.serve(Port(port))

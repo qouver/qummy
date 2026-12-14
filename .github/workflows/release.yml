@@ -17,29 +17,19 @@ concurrency:
 jobs:
   verify:
     # The tag is only published after this job has rebuilt it and re-proved the
-    # overlap fix, so a broken tag never reaches qouver-api's pinned version.
+    # overlap fix, so a broken tag never reaches downstream consumers.
     name: verify ${{ github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history: the ancestry check below needs the tagged commit's
           # whole lineage, and a shallow clone would stop the merge-base short.
           fetch-depth: 0
           persist-credentials: false
-      - uses: jiro4989/setup-nim-action@08957181dc5baf5f8446497598f798020a03e66a # v2.5.1
-        with:
-          nim-version: '2.4.2'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Cache Nimble packages
-        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
-        with:
-          path: ~/.nimble
-          key: ${{ runner.os }}-nimble-release-2.4.2-${{ hashFiles('qummy.nimble', '.github/workflows/release.yml') }}
-          restore-keys: ${{ runner.os }}-nimble-release-2.4.2-
       - name: Tagged commit must be on main
-        # The tag ruleset (id 28286082) restricts creation as well as deletion
+        # The tag ruleset restricts creation as well as deletion
         # and force-moves, so a tag on a stale commit is already refused at
         # push time. This gate is defence-in-depth behind that restriction:
         # fail closed unless the tagged commit is reachable from main.
@@ -110,11 +100,9 @@ jobs:
             echo "gh-pages has no 'rebuild API reference for $GITHUB_REF_NAME' commit" >&2
             exit 1
           fi
-      - name: Install dependencies at the pinned versions
-        # Exact versions so a released dependency cannot change a release build.
-        run: >
-          nimble install -y
-          "zippy@0.10.20" "webby@0.2.1" "crunchy@0.1.11"
+      - uses: ./.github/actions/setup-nim-deps
+        with:
+          nim-version: '2.4.2'
       - name: Run the regression tests under ASan
         env:
           ASAN_OPTIONS: detect_leaks=0
@@ -122,10 +110,10 @@ jobs:
           set -euo pipefail
           nim c -r -d:useMalloc \
             --passC:-fsanitize=address --passL:-fsanitize=address \
-            tests/test_overlappingrecv.nim
+            -o:/tmp/test_overlappingrecv tests/test_overlappingrecv.nim
           nim c -r -d:useMalloc \
             --passC:-fsanitize=address --passL:-fsanitize=address \
-            tests/test_multipart_stream.nim
+            -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
       - name: Every overlapping shift must still abort under ASan with copyMem
         env:
           ASAN_OPTIONS: detect_leaks=0
@@ -142,7 +130,7 @@ jobs:
       contents: write
     steps:
       - name: Check out the tag without leaving a credential in .git/config
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Create GitHub release

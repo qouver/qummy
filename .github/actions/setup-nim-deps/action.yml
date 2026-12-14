@@ -1,0 +1,52 @@
+name: Setup Nim and pinned dependencies
+description: Install Nim, restore the Nimble cache, and install pinned package versions.
+
+inputs:
+  nim-version:
+    description: Nim compiler version to install
+    required: false
+    default: '2.4.2'
+  with-test-deps:
+    description: Install test-only dependencies (whisky, jsony) in addition to runtime dependencies
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - uses: jiro4989/setup-nim-action@ffdfa74c59695df1548c2048caf44dc1c60220a3 # v2.5.2
+      with:
+        nim-version: ${{ inputs.nim-version }}
+        repo-token: ${{ github.token }}
+    - name: Cache Nimble packages
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.nimble
+        # Key on qummy.nimble, this action and pins.txt (the single list of
+        # pinned versions), not the calling workflow file.
+        key: ${{ runner.os }}-nimble-${{ inputs.nim-version }}-${{ inputs.with-test-deps }}-${{ hashFiles('qummy.nimble', '.github/actions/setup-nim-deps/action.yml', '.github/actions/setup-nim-deps/pins.txt') }}
+        restore-keys: ${{ runner.os }}-nimble-${{ inputs.nim-version }}-
+    - name: Install dependencies at the pinned versions
+      shell: bash
+      env:
+        WITH_TEST_DEPS: ${{ inputs.with-test-deps }}
+        # Repo-relative (callers check out first); action_path is a
+        # backslash path on Windows.
+        PINS: .github/actions/setup-nim-deps/pins.txt
+      run: |
+        set -euo pipefail
+        # A read loop, not mapfile: macOS may run bash 3.2. The \r strip
+        # covers a CRLF checkout on Windows. Install by the vetted commit
+        # (<name>@#<sha>), not the tag, which upstream can re-point.
+        pkgs=()
+        while read -r kind pkg sha; do
+          sha=${sha%$'\r'}
+          if [ "$kind" = runtime ] || { [ "$kind" = test ] && [ "$WITH_TEST_DEPS" = "true" ]; }; then
+            if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "pins.txt: $pkg has no vetted commit SHA" >&2
+              exit 1
+            fi
+            pkgs+=("${pkg%@*}@#$sha")
+          fi
+        done < "$PINS"
+        nimble install -y "${pkgs[@]}"

@@ -1,6 +1,6 @@
-// API-mix workload server: the same three endpoints as srv_api_qummy.nim and
-// srv_api_go.go, byte for byte. The JSON body is a fixed literal so every
-// server answers GET /json with identical bytes.
+// API-mix benchmark server (GET /, GET /json, POST /echo).
+// The JSON body is a fixed literal so every server answers GET /json
+// with identical bytes.
 const http = require('http')
 
 const helloBody = "abcdefghijklmnopqrstuvwxyz"
@@ -28,4 +28,4 @@ http.createServer(function (req, res) {
     res.writeHead(404)
     res.end()
   }
-}).listen(process.env.PORT || 8090)
+}).listen(process.env.PORT || 8090, '127.0.0.1')
