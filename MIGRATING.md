@@ -350,6 +350,10 @@ moved under `qummy/private/` and is internal: it can change in any release.
 
   Before 0.14.0 the two constructors gave the same defaults, so this changes no
   behavior.
+- `CorsConfig()`, `SecurityHeadersConfig()` and `RateLimitConfig()` now start
+  with the defaults that `defaultCorsConfig()` and its siblings return. Before,
+  a bare constructor gave empty or zero fields. If you build these types
+  directly, check every field you did not set.
 - `request.responded` is removed. Use `request.isResponded`.
 - `RateLimiter.destroy()` is removed. Use `limiter.close()`.
 - The `PathParams` `toBase` converter is removed. Use the accessors:
