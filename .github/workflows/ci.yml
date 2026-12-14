@@ -129,6 +129,34 @@ jobs:
           nim c -r -d:useMalloc \
             --passC:-fsanitize=address --passL:-fsanitize=address \
             -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
+      - name: Lifecycle tests under AddressSanitizer with leak detection
+        # LeakSanitizer reports at exit and fails the run (exit code 23).
+        # tests/lsan.supp covers only the stuck-worker shutdown, which leaves
+        # the server allocated on purpose (lifecycle.nim `destroy`), so it is
+        # passed to test_server_lifecycle alone. A canary leak must be
+        # reported first, so a silently disabled LSan fails the step.
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+        run: |
+          set -euo pipefail
+          test -s tests/lsan.supp
+          asan=(nim c -d:useMalloc --hints:off
+            --passC:-fsanitize=address --passL:-fsanitize=address)
+          printf 'for i in 1 .. 100: discard allocShared0(64)\n' > /tmp/lsan_canary.nim
+          "${asan[@]}" -o:/tmp/lsan_canary /tmp/lsan_canary.nim
+          if /tmp/lsan_canary > /tmp/lsan_canary.log 2>&1; then
+            echo "LeakSanitizer did not report the canary leak"; exit 1
+          fi
+          grep -q "detected memory leaks" /tmp/lsan_canary.log
+          for t in test_server_lifecycle test_close_drain \
+              test_partial_init_destroy test_sendfile test_static_fd_exhausted; do
+            supp=""
+            if [ "$t" = test_server_lifecycle ]; then
+              supp="suppressions=$PWD/tests/lsan.supp:print_suppressions=1"
+            fi
+            "${asan[@]}" -o:"/tmp/asan_$t" "tests/$t.nim"
+            LSAN_OPTIONS="$supp" "/tmp/asan_$t"
+          done
       - name: Multithreaded tests under ThreadSanitizer
         # Runs in the `asan` job to keep the required check contexts
         # unchanged. Add concurrency tests in tests/tsan_suite.sh.
