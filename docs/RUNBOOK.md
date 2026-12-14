@@ -12,7 +12,8 @@ by starting from `defaultServerConfig()` and setting fields.
 `10 x cores`, sized for handlers that block: throughput is capped at
 `workers / handler-latency`. If no handler blocks, ~32 workers is enough
 (+6% throughput and about 6 MB less RSS than 80 workers on an 8-core host;
-see [Worker count](benchmarks.md#worker-count-throughput-vs-memory)). In
+see [Worker count](benchmarks.md#worker-count-throughput-vs-memory); noisy
+host, end loadavg 9.13, recorded before the load guard). In
 those runs each extra worker added about 125 KB of peak RSS; budget for that
 plus in-flight body buffers. Lanes = `min(ioThreads, workerThreads)`.
 

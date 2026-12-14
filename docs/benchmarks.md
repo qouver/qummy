@@ -12,16 +12,26 @@ the variant and scenario.
 A trailing `-x` marks an extra run of the same cell: it adds pairs to the
 `o5` cells and supersedes the collapsed `o7` sleep10 w64 attempt. The 16
 files behind the [flag](#building-for-performance) and
-[worker-count](#worker-count-throughput-vs-memory) studies:
+[worker-count](#worker-count-throughput-vs-memory) studies predate the
+start-load guard, so they record no start load and do not show a quiet host.
+Each is labelled with the 1-minute end load from its own `loadavg at end` line:
 
-- `paired-o5-danger-hello.md`, `paired-o5-danger-hello-x.md`,
-  `paired-o5-danger-echo.md`, `paired-o5-danger-echo-x.md`
-- `paired-o5-lto-hello.md`, `paired-o5-lto-hello-x.md`,
-  `paired-o5-lto-echo.md`, `paired-o5-lto-echo-x.md`
-- `paired-o5-arc-hello.md`, `paired-o5-arc-echo.md`
-- `paired-o5-size-hello.md`, `paired-o5-size-echo.md`
-- `paired-o7-hello-w80-w32.md`, `paired-o7-hello-w80-w64.md`
-- `paired-o7-sleep10-w80-w32.md`, `paired-o7-sleep10-w80-w64-x.md`
+- `paired-o5-danger-hello.md` (noisy host, end loadavg 10.04),
+  `paired-o5-danger-hello-x.md` (noisy host, end loadavg 8.15),
+  `paired-o5-danger-echo.md` (noisy host, end loadavg 13.93),
+  `paired-o5-danger-echo-x.md` (noisy host, end loadavg 9.89)
+- `paired-o5-lto-hello.md` (noisy host, end loadavg 11.23),
+  `paired-o5-lto-hello-x.md` (noisy host, end loadavg 8.75),
+  `paired-o5-lto-echo.md` (noisy host, end loadavg 12.24),
+  `paired-o5-lto-echo-x.md` (noisy host, end loadavg 10.21)
+- `paired-o5-arc-hello.md` (noisy host, end loadavg 8.19),
+  `paired-o5-arc-echo.md` (noisy host, end loadavg 13.64)
+- `paired-o5-size-hello.md` (noisy host, end loadavg 12.74),
+  `paired-o5-size-echo.md` (noisy host, end loadavg 12.42)
+- `paired-o7-hello-w80-w32.md` (noisy host, end loadavg 9.13),
+  `paired-o7-hello-w80-w64.md` (noisy host, end loadavg 7.47)
+- `paired-o7-sleep10-w80-w32.md` (noisy host, end loadavg 4.16),
+  `paired-o7-sleep10-w80-w64-x.md` (noisy host, end loadavg 4.38)
 
 ## Running `bench/run.sh`
 
@@ -121,7 +131,9 @@ shares the machine with the server.
   **NOT QUOTABLE** label. `paired_ab.sh` also discards a pair whose host did
   not settle under the threshold, slept (`pmset -g log`, macOS only), or
   collapsed (a side 40% below its own median), and writes no file when fewer
-  than half the pairs survive.
+  than half the pairs survive. Files written before this guard existed
+  record only the end load; this document labels each one it cites
+  "noisy host, end loadavg N" and makes no quiet-host claim for it.
 - **Every published performance number cites a committed artifact.** A
   CHANGELOG, README, or doc claim that quotes req/s, latency, or memory
   must name a file under `bench/results/` that contains the number. A
@@ -220,7 +232,7 @@ leaders, node the outlier at 68-106 MB.
 
 The read-drain fix (0.11.1) is measured in
 `bench/results/paired-read-drain-echo.md`: 0.11.0 vs main, echo, 8 pairs,
-ioThreads=1, macOS under heavy background load, +5.10% req/s pair-delta
+ioThreads=1, macOS (noisy host, end loadavg 20.19), +5.10% req/s pair-delta
 median (-0.56..+21.61) and an echo p50 pair-delta median of -5.7%. The
 0.11.1 changelog figures came from an earlier uncommitted A/B; quote this
 file instead.
@@ -246,8 +258,8 @@ result file. The same-sitting measurement is now committed:
 `srv_api_qummy.nim` binary (dispatched mode) with `QUMMY_IO_THREADS=1`
 against `QUMMY_IO_THREADS=4` under `bench/paired_ab.sh` (hello scenario
 from `bench/api_mix.lua`, `wrk -t4 -c128 -d10s`, 6 pairs, order
-alternating), Apple M2 on 2026-12-04 under background load (loadavg
-~12 at end):
+alternating), Apple M2 on 2026-12-04 (noisy host, end loadavg 12.43; the
+file predates the start-load guard):
 
 | ioThreads | Median req/s | pair-delta vs io=1 (min..max) | Peak RSS |
 | ---: | ---: | ---: | ---: |
@@ -275,7 +287,8 @@ hello and mix scenarios from `bench/api_mix.lua`, `wrk -t4 -c128 -d10s`,
 0.11.2 shipped the work-stealing restore in the same tag as the lanes, so
 the comparison is **lanes plus the stealing fix vs pre-lanes**, not lanes
 alone. These files predate the start-load guard and record only the end
-load (14.43 and 19.48), so they are not quotable under the loadavg < 4 rule:
+load (noisy host, end loadavg 14.43 for hello and 19.48 for mix), so they
+do not show a quiet host:
 
 | Scenario | 0.11.1 median req/s | 0.11.2 median req/s | pair-delta median (min..max) | Peak RSS (A / B) | File |
 | --- | ---: | ---: | --- | --- | --- |
@@ -283,8 +296,8 @@ load (14.43 and 19.48), so they are not quotable under the loadavg < 4 rule:
 | mix | 97,738 | 96,093 | -0.82% (-10.33..+7.05) | 13.9 / 13.9 MB | `bench/results/paired-lanes-mix.md` |
 
 The paired run of tag 0.11.2 against the 0.12.0 pre-release tree
-(`paired-bb86136b3c2ba2468111d74c23db1041242f3c73-20261204-29082.md`, hello,
-pair-delta median -1.96% with a spread straddling zero) is the no-regression
+(`paired-bb86136b3c2ba2468111d74c23db1041242f3c73-20261204-29082.md`, noisy
+host, end loadavg 11.04, hello, pair-delta median -1.96% with a spread straddling zero) is the no-regression
 evidence for the 0.12.0 correctness wave.
 
 Both spreads straddle zero: lanes are throughput-neutral on kqueue at this
@@ -403,7 +416,8 @@ are faster and smaller for non-blocking load; the blocking side was measured
 before deciding. Paired A/B (`bench/paired_ab.sh`, 6 pairs per cell, order
 alternating per pair; hello = plain `GET /` at `-t4 -c128`, sleep10 =
 `-d:sleep10` 10 ms blocking handler at `-t10 -c100`, both on
-`bench/servers/srv_qummy.nim`, Apple M2, kqueue host with background load):
+`bench/servers/srv_qummy.nim`, Apple M2, kqueue; noisy host, end loadavg
+9.13 / 7.47 for hello w32 / w64 and 4.16 / 4.38 for sleep10 w32 / w64):
 
 | Workers | hello pair-delta vs w80 | sleep10 pair-delta vs w80 | Peak RSS hello | Peak RSS sleep10 |
 | ---: | ---: | ---: | ---: | ---: |
