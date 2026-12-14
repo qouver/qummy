@@ -579,16 +579,28 @@ proc acceptCapFdExhaustion(binary, workdir: string): (int, bool) =
         except OSError:
           discard
 
-      sleep(500)
+      # The probe's log is flushed by the server's stderr: poll for the first
+      # accept line for up to 3 s instead of one fixed 500 ms read.
+      for _ in 0 ..< 30:
+        if "accept" in probe.logText.toLowerAscii:
+          break
+        sleep(100)
       let log = probe.logText.toLowerAscii
       # Require both "accept" and a failure keyword so normal request log
       # lines ("GET /fast") never match.
       for line in log.splitLines:
-        if "accept" in line and ("fail" in line or "error" in line or
-            "exhaust" in line):
+        # Only the accept() failure line counts. "Error registering accepted
+        # client socket" also matches "accept" and "error", and counting it
+        # passed the probe while every accepted socket was being dropped.
+        if "error accepting client connection" in line:
           inc acceptLines
     finally:
       for s in socks: s.close()
+      if acceptLines == 0:
+        # Without the probe's log, a zero count cannot be told apart from a
+        # server that never reached the descriptor limit.
+        echo "accept-cap: no accept failure logged; probe log was: " &
+          repr(probe.logText)
 
     sleep(1000)
     try:

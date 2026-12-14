@@ -274,9 +274,35 @@ when defined(windows) and not defined(nimdoc):
     let sockAddrStr = addrStringOrEmpty(cast[ptr SockAddr](sockAddr.addr))
     (socket, sockAddrStr)
 
+when defined(posix) and not defined(nimdoc):
+  proc selectorFdCeiling*(): int {.raises: [], gcsafe.} =
+    ## First descriptor number std/selectors refuses to register: its checkFd
+    ## raises for `fd >= maxDescriptors()`, which is RLIMIT_NOFILE's soft limit
+    ## minus one. The reactor reads it once, when it creates its selector.
+    var lim: RLimit
+    if getrlimit(RLIMIT_NOFILE, lim) == 0:
+      result = int(lim.rlim_cur) - 1
+    else:
+      result = high(int)
+
+  proc refuseAboveSelectorCeiling(
+    socket: SocketHandle, selectorCeiling: int
+  ): SocketHandle {.raises: [], gcsafe.} =
+    ## An accepted socket the reactor's selector would refuse is dropped there
+    ## silently. Close it here and report it as the EMFILE it is, so the caller
+    ## logs the accept failure and backs off like any descriptor exhaustion.
+    if socket == osInvalidSocket or int(socket) < selectorCeiling:
+      return socket
+    socket.close()
+    errno = EMFILE
+    osInvalidSocket
+else:
+  proc selectorFdCeiling*(): int {.raises: [], gcsafe.} = high(int)
+
 proc acceptClient*(
   server: Server,
-  listenerSocket: SocketHandle
+  listenerSocket: SocketHandle,
+  selectorCeiling: int
 ): tuple[socket: SocketHandle, remoteAddress: string] {.raises: [], gcsafe.} =
   ## Non-clobbering single-connection accept returning `(osInvalidSocket, "")`
   ## with `osLastError()` intact on failure/EAGAIN/WSAEWOULDBLOCK.
@@ -284,7 +310,7 @@ proc acceptClient*(
     var
       sockAddr: Sockaddr_storage
       addrLen = sizeof(sockAddr).SockLen
-    let socket =
+    let accepted =
       when defined(linux):
         accept4(
           listenerSocket,
@@ -298,6 +324,7 @@ proc acceptClient*(
           cast[ptr SockAddr](sockAddr.addr),
           addrLen.addr
         )
+    let socket = refuseAboveSelectorCeiling(accepted, selectorCeiling)
     let sockAddrStr =
       if socket == osInvalidSocket: ""
       elif server.impl.unixListener: "unix"
