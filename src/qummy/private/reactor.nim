@@ -159,11 +159,10 @@ proc clearWebSocketState(reactor: Reactor, ws: WebSocket, clearQueuedBytes = tru
     reactor.activeWebSockets.excl(ws)
     reactor.activeWebSocketsLen.store(reactor.activeWebSockets.len, moRelease)
 
-proc afterSend*(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry
-): bool {.raises: [IOSelectorsException], gcsafe.} =
+proc afterSend*(reactor: Reactor, clientSocket: SocketHandle,
+    dataEntry: DataEntry): bool {.raises: [IOSelectorsException], gcsafe.} =
+  ## Internal: retires a fully sent head buffer and re-arms the socket;
+  ## true when the connection must close.
   if dataEntry.outgoingBuffers.len == 0:
     return false
   let
@@ -520,13 +519,10 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
     except CatchableError:
       server.log(DebugLevel, "Error updating draining client socket")
 
-proc registerAcceptedClient*(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  remoteAddress: sink string,
-  countedInActive: bool,
-  countedInPeerTable = false
-): DataEntry {.raises: [IOSelectorsException], gcsafe.} =
+proc registerAcceptedClient*(reactor: Reactor, clientSocket: SocketHandle,
+    remoteAddress: sink string, countedInActive: bool,
+    countedInPeerTable = false): DataEntry {.raises: [IOSelectorsException], gcsafe.} =
+  ## Internal: registers an accepted socket with this reactor's selector.
   inc reactor.nextClientId
   let dataEntry = DataEntry(kind: ClientSocketEntry)
   dataEntry.clientId = reactor.nextClientId
@@ -1066,6 +1062,7 @@ proc advanceDrain(reactor: Reactor, passNow: int64): bool {.inline, raises: [], 
     return true
 
 proc loopForever*(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
+  ## Internal: the reactor's select loop; returns on shutdown once any drain ends.
   let server = reactor.server
   server.bindHotCounters(addr reactor.counters) # This thread is the slot's one writer
   defer: server.bindHotCounters(nil)
@@ -1117,6 +1114,8 @@ proc loopForever*(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
       return
 
 proc reactorProc*(reactor: Reactor) {.thread, raises: [].} =
+  ## Internal: IO thread entry; runs `loopForever` and, if it raises, logs
+  ## the error, flags the failure and wakes every reactor to shut down.
   let server = reactor.server
   defer:
     discard server.impl.exitedReactors.fetchAdd(1, moRelease)

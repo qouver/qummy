@@ -596,6 +596,7 @@ type
     countedBytes*: int
 
 proc impl*(server: Server): ptr ServerInternalObj {.inline, raises: [], gcsafe.} =
+  ## Internal: the server's private state, for the private modules.
   addr server.priv
 
 proc serverDraining*(server: Server): bool {.inline, raises: [], gcsafe.} =
@@ -604,32 +605,41 @@ proc serverDraining*(server: Server): bool {.inline, raises: [], gcsafe.} =
   server == nil or server.impl.drainingFlag.load(moAcquire)
 
 proc impl*(request: Request): ptr RequestInternalObj {.inline, raises: [], gcsafe.} =
+  ## Internal: the request's private state, for the private modules.
   addr request.priv
 
 proc impl*(stream: ResponseStream): lent ResponseStreamInternalObj {.inline, raises: [], gcsafe.} =
+  ## Internal: read-only view of the stream handle's private state.
   stream.priv
 
 proc implMut*(stream: var ResponseStream): var ResponseStreamInternalObj {.inline, raises: [], gcsafe.} =
+  ## Internal: mutable view of the stream handle's private state.
   stream.priv
 
 proc initResponseStream*(inner: sink ResponseStreamInternalObj): ResponseStream {.inline, raises: [], gcsafe.} =
+  ## Internal: wraps private stream state in the public handle.
   ResponseStream(priv: inner)
 
 proc impl*(websocket: WebSocket): lent WebSocketInternalObj {.inline, raises: [], gcsafe.} =
+  ## Internal: read-only view of the WebSocket handle's private state.
   websocket.priv
 
 proc initWebSocket*(inner: sink WebSocketInternalObj): WebSocket {.inline, raises: [], gcsafe.} =
+  ## Internal: wraps private WebSocket state in the public handle.
   WebSocket(priv: inner)
 
 proc hash*(websocket: WebSocket): Hash {.inline, raises: [], gcsafe.} =
+  ## Hashes the handle's identity, so a `WebSocket` can key a table or set.
   hash(websocket.priv)
 
 proc `$`*(request: Request): string {.gcsafe.} =
+  ## Debug form: method, URI, HTTP version and the request's address.
   let version = if request.httpVersion == Http10: "HTTP/1.0" else: "HTTP/1.1"
   request.httpMethod & " " & request.uri & " " & version &
     " (" & $cast[uint](request) & ")"
 
 proc `$`*(websocket: WebSocket): string =
+  ## Debug form: `WebSocket ` followed by the handle's hash.
   "WebSocket " & $cast[uint](hash(websocket))
 
 proc isResponded*(request: Request): bool {.inline, raises: [], gcsafe.} =
@@ -642,10 +652,7 @@ proc allowedMethods*(request: Request): string {.inline, raises: [], gcsafe.} =
   ## handling a 405 Method Not Allowed response, or an empty string otherwise.
   request.priv.allowMethods
 
-proc shouldLogRateLimited*(
-  stamp: var Atomic[int64],
-  now: int64
-): bool {.inline, raises: [].} =
+proc shouldLogRateLimited*(stamp: var Atomic[int64], now: int64): bool {.inline, raises: [].} =
   ## Atomically claims the next rate-limited log slot when
   ## `rejectionLogInterval` has elapsed since `stamp`. Safe across worker
   ## threads and the select loop.
@@ -682,6 +689,8 @@ proc countStatusClass*(server: Server, statusCode: int) {.inline, raises: [].} =
   else: discard # 1xx is not a final response class
 
 proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].} =
+  ## Internal: calls the configured log handler; a raising handler is
+  ## reported once to stderr. A nil server or handler drops the line.
   if server == nil or server.priv.logHandler == nil:
     return
   try:
@@ -697,6 +706,7 @@ proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].}
         discard
 
 proc closeReasonName*(reason: CloseReason): string {.raises: [].} =
+  ## Internal: the kebab-case label used for `reason` in debug logs.
   case reason
   of crNone: "none"
   of crRecvEof: "recv-eof"
@@ -722,20 +732,17 @@ proc closeReasonName*(reason: CloseReason): string {.raises: [].} =
   of crShutdown: "shutdown"
 
 proc markClose*(dataEntry: DataEntry, reason: CloseReason) {.inline.} =
+  ## Internal: records the first close reason; later reasons are ignored.
   if dataEntry.closeReason == crNone:
     dataEntry.closeReason = reason
 
-proc owningReactor*(
-  server: Server,
-  idx: uint16
-): Reactor {.inline, raises: [], gcsafe.} =
+proc owningReactor*(server: Server, idx: uint16): Reactor {.inline, raises: [], gcsafe.} =
+  ## Internal: the reactor at index `idx` (a connection's owner).
   server.priv.reactors[idx.int]
 
-proc wsHandle*(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  clientId: uint64
-): WebSocket {.inline, raises: [], gcsafe.} =
+proc wsHandle*(reactor: Reactor, clientSocket: SocketHandle,
+    clientId: uint64): WebSocket {.inline, raises: [], gcsafe.} =
+  ## Internal: builds the public handle for a connection on `reactor`.
   WebSocket(priv: WebSocketInternalObj(
     server: reactor.server,
     clientSocket: clientSocket,
@@ -758,22 +765,22 @@ proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsaf
       return true
 
 proc loopNow*(reactor: Reactor): int64 {.inline, raises: [], gcsafe.} =
+  ## Internal: the reactor's cached pass time in mono ticks, else the clock.
   if reactor != nil and reactor.passNow != 0:
     reactor.passNow
   else:
     getMonoTime().ticks
 
 proc acquireRecvBuf*(reactor: Reactor): string {.inline, raises: [], gcsafe.} =
+  ## Internal: takes a receive buffer from the reactor's pool or makes one.
   if reactor.recvBufPool.len > 0:
     result = move reactor.recvBufPool[^1]
     reactor.recvBufPool.setLen(reactor.recvBufPool.len - 1)
   else:
     result = newString(initialRecvBufLen)
 
-proc releaseRecvBuf*(
-  reactor: Reactor,
-  dataEntry: DataEntry
-) {.inline, raises: [], gcsafe.} =
+proc releaseRecvBuf*(reactor: Reactor, dataEntry: DataEntry) {.inline, raises: [], gcsafe.} =
+  ## Internal: returns an idle connection's empty receive buffer to the pool.
   if dataEntry.bytesReceived == 0 and dataEntry.recvBuf.len > 0:
     if dataEntry.recvBuf.len == initialRecvBufLen and
       reactor.recvBufPool.len < maxRecvBufPool:
@@ -781,41 +788,31 @@ proc releaseRecvBuf*(
     else:
       dataEntry.recvBuf = ""
 
-proc registerHandle2*(
-  selector: Selector[DataEntry],
-  socket: SocketHandle,
-  events: set[Event],
-  data: DataEntry
-) {.raises: [IOSelectorsException].} =
+proc registerHandle2*(selector: Selector[DataEntry], socket: SocketHandle,
+    events: set[Event], data: DataEntry) {.raises: [IOSelectorsException].} =
+  ## Internal: `registerHandle` with its ValueError mapped to IOSelectorsException.
   try:
     selector.registerHandle(socket, events, data)
   except ValueError:
     raise newException(IOSelectorsException, getCurrentExceptionMsg())
 
-proc updateHandle2(
-  selector: Selector[DataEntry],
-  socket: SocketHandle,
-  events: set[Event]
-) {.raises: [IOSelectorsException].} =
+proc updateHandle2(selector: Selector[DataEntry], socket: SocketHandle,
+    events: set[Event]) {.raises: [IOSelectorsException].} =
   try:
     selector.updateHandle(socket, events)
   except ValueError:
     raise newException(IOSelectorsException, getCurrentExceptionMsg())
 
-proc setSocketEvents*(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry,
-  events: set[Event]
-) {.inline, raises: [IOSelectorsException], gcsafe.} =
+proc setSocketEvents*(reactor: Reactor, clientSocket: SocketHandle, dataEntry: DataEntry,
+    events: set[Event]) {.inline, raises: [IOSelectorsException], gcsafe.} =
+  ## Internal: re-arms the socket's selector events only when they change.
   if dataEntry.armedEvents != events:
     reactor.selector.updateHandle2(clientSocket, events)
     dataEntry.armedEvents = events
 
-proc readableEvents*(
-  reactor: Reactor,
-  dataEntry: DataEntry
-): set[Event] {.inline, gcsafe.} =
+proc readableEvents*(reactor: Reactor, dataEntry: DataEntry): set[Event] {.inline, gcsafe.} =
+  ## Internal: `{Read}` unless the connection must not read now (drain,
+  ## half-close, or a full header buffer behind a pending request).
   if reactor.draining or dataEntry.readClosed or dataEntry.wsClosingRead or
     (not dataEntry.upgradedToWebSocket and dataEntry.requestCounter > 0 and
       dataEntry.bytesReceived >= reactor.server.config.maxHeadersLen):
@@ -823,34 +820,28 @@ proc readableEvents*(
   else:
     {Read}
 
-proc syncReadableEvents*(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry
-) {.inline, raises: [IOSelectorsException], gcsafe.} =
-  reactor.setSocketEvents(
-    clientSocket,
-    dataEntry,
-    readableEvents(reactor, dataEntry) + (dataEntry.armedEvents * {Write})
-  )
+proc syncReadableEvents*(reactor: Reactor, clientSocket: SocketHandle,
+    dataEntry: DataEntry) {.inline, raises: [IOSelectorsException], gcsafe.} =
+  ## Internal: re-arms Read per `readableEvents`, keeping any armed Write.
+  reactor.setSocketEvents(clientSocket, dataEntry,
+    readableEvents(reactor, dataEntry) + (dataEntry.armedEvents * {Write}))
 
 proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
+  ## Internal: true when `ev` was created (always true under nimdoc).
   when defined(nimdoc):
     true
   else:
     ev != nil
 
 proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
+  ## Internal: wakes a reactor via `event`; a failure is logged, not raised.
   try:
     event.trigger()
   except CatchableError:
     # This runs inside the select loop, where an escaping exception ends
     # `serve()` instead of losing one wake-up. Defects still propagate.
     let err = osLastError()
-    server.log(
-      ErrorLevel,
-      "Error triggering event ", $err, " ", osErrorMsg(err)
-    )
+    server.log(ErrorLevel, "Error triggering event ", $err, " ", osErrorMsg(err))
 
 proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.

@@ -19,6 +19,7 @@ proc setNoDelay*(
   server: Server,
   socket: SocketHandle
 ) {.inline, raises: [].} =
+  ## Internal: sets TCP_NODELAY on `socket`; a failure is logged, not raised.
   try:
     socket.setSockOptInt(Protocol.IPPROTO_TCP.int, TCP_NODELAY.int, 1)
   except CatchableError as e:
@@ -44,6 +45,7 @@ proc setNoSigPipe*(
   server: Server,
   socket: SocketHandle
 ) {.inline, raises: [].} =
+  ## Internal: sets SO_NOSIGPIPE on macOS (no-op elsewhere); failures are logged.
   when defined(macosx) and not defined(nimdoc):
     try:
       socket.setSockOptInt(SOL_SOCKET, SO_NOSIGPIPE, 1)
@@ -56,6 +58,7 @@ proc setNoSigPipe*(
 proc listenerBindTarget*(
   address: string
 ): tuple[address: string, domain: Domain] {.raises: [].} =
+  ## Internal: strips IPv6 brackets from `address` and picks its domain.
   let normalized =
     if address.len >= 2 and address[0] == '[' and address[^1] == ']':
       address[1 .. ^2]
@@ -200,6 +203,7 @@ proc createListenerSocket*(
   port: Port,
   reusePort: bool
 ): SocketHandle {.raises: [OSError].} =
+  ## Internal: creates, binds and listens a TCP socket for `address`:`port`.
   let (bindAddress, domain) = listenerBindTarget(address)
   result = createNativeSocket(
     domain,

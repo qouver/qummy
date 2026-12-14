@@ -229,6 +229,7 @@ proc afterRecvWebSocket*(
   clientSocket: SocketHandle,
   dataEntry: DataEntry
 ): bool {.raises: [IOSelectorsException], gcsafe.} =
+  ## Internal: parses received WebSocket frames; true when the connection must close.
   let server = reactor.server
   if dataEntry.wsClosingRead:
     dataEntry.bytesReceived = 0

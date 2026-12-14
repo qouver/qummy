@@ -3,6 +3,7 @@ from http_parse import tchar, copyHttpDate, httpDateLen
 export unmaskPayload
 
 template currentExceptionAsQummyError*(): untyped =
+  ## Internal: the current exception wrapped as a QummyError (trace + message).
   let e = getCurrentException()
   newException(QummyError, e.getStackTrace & e.msg, e)
 
@@ -10,6 +11,7 @@ proc encodeFrameHeader*(
   opcode: uint8,
   payloadLen: int
 ): string {.raises: [], gcsafe.} =
+  ## Internal: encodes a server (unmasked, FIN) WebSocket frame header.
   assert (opcode and 0b11110000) == 0
 
   let frameHeaderLen =
@@ -176,12 +178,14 @@ proc encodeResponse*(
   headers: HttpHeaders,
   body: openArray[char]
 ): string {.inline, raises: [], gcsafe.} =
+  ## Internal: encodes a full HTTP/1.1 response (status line, headers, body).
   encodeResponseTail(statusCode, headers, body, false, -1)
 
 proc encodeHeaders*(
   statusCode: int,
   headers: HttpHeaders
 ): string {.raises: [], gcsafe.} =
+  ## Internal: encodes the status line and headers with an empty body.
   encodeResponse(statusCode, headers, "")
 
 template integerOutOfRangeError() =
@@ -194,6 +198,7 @@ template invalidHexError() =
   raise newException(ValueError, "Invalid hex string")
 
 proc strictParseInt*(s: openArray[char]): int =
+  ## Internal: strict decimal parse (optional `-`, no leading zeroes); raises ValueError.
   var
     sign = -1
     i = 0
@@ -223,6 +228,7 @@ proc strictParseInt*(s: openArray[char]): int =
     invalidIntegerError()
 
 proc toHexWithoutLeadingZeroes*(i: int): string =
+  ## Internal: uppercase hex of `i` without leading zeroes ("0" for 0).
   if i == 0:
     return "0"
   const hexChars = "0123456789ABCDEF"
@@ -239,6 +245,7 @@ proc toHexWithoutLeadingZeroes*(i: int): string =
   copyMem(result[0].addr, buf[pos].addr, n)
 
 proc strictParseHex*(s: openArray[char]): int =
+  ## Internal: strict hex parse (no prefix, no leading zero); raises ValueError.
   var
     i = 0
     bits: uint

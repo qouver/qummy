@@ -58,6 +58,7 @@ proc eqIgnoreCaseSlice*(
   start, len: int,
   lit: static string
 ): bool {.inline, raises: [], gcsafe.} =
+  ## Internal: ASCII case-insensitive match of `s[start ..< start+len]` against `lit`.
   if len != lit.len:
     return false
   for i in 0 ..< lit.len:
@@ -66,6 +67,7 @@ proc eqIgnoreCaseSlice*(
   true
 
 proc valueContainsToken*(v, token: string): bool {.inline, raises: [], gcsafe.} =
+  ## Internal: true when comma-separated `v` holds `token`, ignoring ASCII case.
   var first = 0
   while first < v.len:
     var comma = v.find(',', start = first)

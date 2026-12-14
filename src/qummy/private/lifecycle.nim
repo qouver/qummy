@@ -10,6 +10,8 @@ when defined(linux) and not defined(nimdoc):
   import std/posix
 
 proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
+  ## Internal: marks `server` closed and stops its workers; with `joinThreads`,
+  ## also joins the threads and frees every resource.
   server.impl.lifecycleState.store(ssClosed.uint8, moRelease)
   if server.impl.unixSocketOwned:
     # Remove the socket file only while it is still the one this
@@ -88,6 +90,7 @@ proc stopStartedReactors(server: Server) {.raises: [].} =
     joinThread(server.impl.reactorThreads[i])
 
 proc startSecondaryReactors*(server: Server) {.raises: [ResourceExhaustedError].} =
+  ## Internal: starts IO threads 1 ..< ioThreads (reactor 0 runs in `serve`).
   for i in 1 ..< server.config.ioThreads:
     createThread(
       server.impl.reactorThreads[i - 1],
@@ -106,6 +109,7 @@ proc runReactors*(
   server: Server,
   signalWatch: var ShutdownSignalWatch
 ) {.raises: [QummyError].} =
+  ## Internal: runs reactor 0 here until shutdown, joins the IO threads, frees `server`.
   when defined(linux) and not defined(nimdoc):
     discard posix.signal(SIGPIPE, SIG_IGN) # Ignore SIGPIPE on closed peer sockets
   server.impl.serving.store(true, moRelease)

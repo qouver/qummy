@@ -244,8 +244,8 @@ proc returnToLanePool*(lane: WorkerLane, request: Request): bool {.inline, raise
   true
 
 proc workerProc*(server: Server) {.raises: [].} =
-  # The worker threads run their lane's task queue here, stealing from the
-  # other lanes when their own is empty so blocking capacity stays global.
+  ## Internal: worker thread entry; runs its lane's task queue, stealing from
+  ## the other lanes when its own is empty so blocking capacity stays global.
   defer:
     discard server.impl.exitedWorkers.fetchAdd(1, moRelease)
 
@@ -473,10 +473,9 @@ proc postTask*(server: Server, task: WorkerTask): bool {.raises: [].} =
     signal(lane.cond)
   true
 
-proc postWebSocketUpdate*(
-  websocket: WebSocket,
-  update: sink WebSocketUpdate
-) {.raises: [].} =
+proc postWebSocketUpdate*(websocket: WebSocket, update: sink WebSocketUpdate) {.raises: [].} =
+  ## Internal: queues a WebSocket event for the handler, enforcing the
+  ## per-connection `maxQueuedEventBytes` cap.
   let server = websocket.impl.server
   if server.impl.websocketHandler == nil:
     server.log(DebugLevel, "WebSocket event but no WebSocket handler")
@@ -616,6 +615,8 @@ proc refillIoRequestPool(reactor: Reactor, lane: WorkerLane) {.inline, raises: [
     reactor.ioRequestPool.add(lane.pool.pop())
 
 proc acquireRequest*(reactor: Reactor): Request {.inline, raises: [], gcsafe.} =
+  ## Internal: a zeroed request slot from the IO-local pool (refilled from
+  ## the lane) or a fresh shared allocation.
   let server = reactor.server
   if reactor.ioRequestPool.len == 0 and not server.config.inlineHandler and
       server.impl.lanes.len > 0:
@@ -629,10 +630,7 @@ proc acquireRequest*(reactor: Reactor): Request {.inline, raises: [], gcsafe.} =
   else:
     result = cast[Request](allocShared0(sizeof(RequestObj)))
 
-proc releaseRequest*(
-  reactor: Reactor,
-  request: Request
-) {.inline, raises: [], gcsafe.} =
+proc releaseRequest*(reactor: Reactor, request: Request) {.inline, raises: [], gcsafe.} =
   ## Destroys all request-scoped fields and returns the slot to the IO-local
   ## pool (or deallocates when the pool is full).
   {.gcsafe.}:
@@ -824,6 +822,7 @@ proc drainWorkerLanes*(server: Server) {.raises: [].} =
   server.impl.queuedTasks.store(0, moRelaxed)
 
 proc deinitWorkerLanes*(server: Server) {.raises: [].} =
+  ## Internal: frees the lane locks and conditions; idempotent.
   if not server.impl.laneLocksInitialized:
     return
   for lane in server.impl.lanes.mitems:

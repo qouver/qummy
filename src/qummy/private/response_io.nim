@@ -28,10 +28,9 @@ proc markSendQueued*(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
     reactor.sendEventArmed = true
     return true
 
-proc enqueueResponse*(
-  reactor: Reactor,
-  encodedResponse: sink OutgoingBuffer
-) {.inline, raises: [], gcsafe.} =
+proc enqueueResponse*(reactor: Reactor,
+    encodedResponse: sink OutgoingBuffer) {.inline, raises: [], gcsafe.} =
+  ## Internal: queues an encoded response for `reactor`, waking its select.
   var shouldTrigger = false
   withLock reactor.responseQueueLock:
     reactor.responseQueue.add(move encodedResponse)
@@ -43,11 +42,9 @@ proc enqueueResponse*(
   if shouldTrigger:
     reactor.server.trigger(reactor.responseQueued)
 
-proc enqueueIncoming*(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  remoteAddress: sink string
-) {.inline, raises: [], gcsafe.} =
+proc enqueueIncoming*(reactor: Reactor, clientSocket: SocketHandle,
+    remoteAddress: sink string) {.inline, raises: [], gcsafe.} =
+  ## Internal: hands an accepted socket to `reactor`, waking its select.
   var shouldTrigger = false
   withLock reactor.incomingLock:
     reactor.incomingQueue.add((clientSocket, move remoteAddress))
