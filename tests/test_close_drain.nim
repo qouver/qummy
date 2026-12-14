@@ -13,6 +13,8 @@ const
 var
   server: Server
   serveFinished: Atomic[bool]
+  # Set by the in-flight /slow handler: isDraining() as seen while close() is draining.
+  drainSeenInFlight: Atomic[bool]
   serveFailed: Atomic[bool]
   # Module scope, not a local in `startServing`: `createThread` hands the OS
   # thread `addr(t)` and the thread reads `dataFn` from it after it starts. A
@@ -25,6 +27,10 @@ proc handler(request: Request) {.gcsafe.} =
   case request.path
   of "/slow":
     sleep(1000)
+    # Read while the request is still in flight: serve() cannot destroy the server
+    # until this response is written and the reactors have drained.
+    {.cast(gcsafe).}:
+      drainSeenInFlight.store(server.isDraining(), moRelease)
     request.respond(200, body = "slow")
   of "/big":
     request.respond(200, body = repeat('x', bigBody))
@@ -63,10 +69,8 @@ block:
   doAssert not server.isDraining(), "draining before close() was called"
   let closedAt = getMonoTime().ticks
   server.close()
-  # The flag is stored before the drain wait: with /slow still in flight, the
-  # drain window is open and isDraining() must already be true.
-  doAssert server.isDraining(),
-    "isDraining() was false while the drain window was still open"
+  # isDraining() is checked from inside the in-flight /slow request below, not
+  # from this thread: once close() returns, the handle may be freed by serve().
 
   # The listener is gone, so a connection attempt now is refused rather than
   # queued behind a server that is on its way out.
@@ -87,6 +91,8 @@ block:
   doAssert waitServeFinished(int(drainExitDeadlineS * 1000)),
     "serve did not return within " & $drainExitDeadlineS & "s of close()"
   joinThread(serveThread)
+  doAssert drainSeenInFlight.load(moAcquire),
+    "isDraining() was false while /slow was in flight after close()"
   doAssert not serveFailed.load(moRelaxed), "serve raised during shutdown"
   let elapsed = float64(getMonoTime().ticks - closedAt) / 1e9
   doAssert elapsed <= drainExitDeadlineS,
