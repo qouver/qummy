@@ -6,6 +6,23 @@ with the commit, machine, toolchain, `wrk` command, socket errors, and raw
 output (`bench/run.sh` files also carry per-run CPU usage). See
 [Measurement practice](#measurement-practice) for how to quote them.
 
+`bench/paired_ab.sh` writes `paired-<commit>-<date>-<pid>.md` by default; a
+named study passes `--out paired-<study>-<cell>.md`, where the cell names
+the variant and scenario.
+A trailing `-x` marks an extra run of the same cell: it adds pairs to the
+`o5` cells and supersedes the collapsed `o7` sleep10 w64 attempt. The 16
+files behind the [flag](#building-for-performance) and
+[worker-count](#worker-count-throughput-vs-memory) studies:
+
+- `paired-o5-danger-hello.md`, `paired-o5-danger-hello-x.md`,
+  `paired-o5-danger-echo.md`, `paired-o5-danger-echo-x.md`
+- `paired-o5-lto-hello.md`, `paired-o5-lto-hello-x.md`,
+  `paired-o5-lto-echo.md`, `paired-o5-lto-echo-x.md`
+- `paired-o5-arc-hello.md`, `paired-o5-arc-echo.md`
+- `paired-o5-size-hello.md`, `paired-o5-size-echo.md`
+- `paired-o7-hello-w80-w32.md`, `paired-o7-hello-w80-w64.md`
+- `paired-o7-sleep10-w80-w32.md`, `paired-o7-sleep10-w80-w64-x.md`
+
 ## Running `bench/run.sh`
 
 Requires `nim` and `wrk`. The `go`, `node`, `fastify` and `axum` rows are
@@ -375,8 +392,8 @@ lands negative as expected, so the method does detect direction. **The house
 flags are already right; build servers with the baseline set above.** The
 small positive `danger`/LTO medians (1-2.4%) are within what this noisy
 kqueue host can resolve; if a future variant does win, re-verify on a quiet
-machine before changing the standard. Per-cell data:
-`bench/results/paired-o5-{danger,lto,arc,size}-{hello,echo}*.md`.
+machine before changing the standard. Per-cell data: the twelve
+`bench/results/paired-o5-*` files listed under [Benchmarks](#benchmarks).
 
 ## Worker count: throughput vs memory
 
@@ -401,8 +418,8 @@ worker = the measured 2.7k, -60%), so the same setting collapses blocking
 capacity. **The default stays `countProcessors() * 10`: it is sized for the
 blocking case, which is the case that cannot be fixed after the fact**.
 Non-blocking deployments should set `workerThreads` explicitly (32 here) and
-collect the ~6% and the memory. Per-cell data:
-`bench/results/paired-o7-{hello,sleep10}-w80-w{32,64}*.md` (the first
+collect the ~6% and the memory. Per-cell data: the four
+`bench/results/paired-o7-*` files listed under [Benchmarks](#benchmarks) (the first
 sleep10 w64 attempt had a collapsed run and was superseded by the `-x`
 rerun; it is only in git history).
 
