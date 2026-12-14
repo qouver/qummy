@@ -131,7 +131,9 @@ jobs:
             -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
       - name: Lifecycle tests under AddressSanitizer with leak detection
         # LeakSanitizer reports at exit and fails the run (exit code 23).
-        # tests/lsan_date.supp: the per-thread Date cache (refreshHttpDate) keeps a
+        # tests/lsan_date.supp: formatHttpDate (direct from static files, or via the per-thread
+        # Date cache) calls std/times utc(), which keeps one ORC cycle record per thread.
+        # The per-thread Date cache (refreshHttpDate) keeps a
         # std/times TimeZone whose ORC cycle record is allocated once per thread and never
         # freed (about 33 KB per test, not per request). It is passed to every lifecycle test.
         # tests/lsan.supp covers only the stuck-worker shutdown, which leaves the server
