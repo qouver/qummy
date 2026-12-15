@@ -450,7 +450,7 @@ proc checkDuplication(files: seq[(string, seq[ParsedLine])]):
         scope: scope)
 
 # Complexity -----------------------------------------------------------------
-# Port of the audit's cxscan (docs/internal/2026-12-11-audit/sector-CX.md):
+# Port of the audit's cxscan:
 # heuristic and indentation-based, not a Nim parser. Keep the numbers stable;
 # the frozen baseline depends on them.
 
