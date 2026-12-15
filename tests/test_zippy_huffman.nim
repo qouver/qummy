@@ -1,13 +1,13 @@
-## DEP-001: zippy 0.10.20 counts Huffman code lengths in a uint8, so a block
+## DEP-001: qippy 0.10.20 counts Huffman code lengths in a uint8, so a block
 ## with more than 255 symbols at one length encodes an invalid stream
-## (guzba/zippy#111, fixed in e41dfa36, untagged). Covers the PR #111 data
+## (guzba/qippy#111, fixed in e41dfa36, untagged). Covers the PR #111 data
 ## shape at levels 6 and 9, and a BestSpeed sweep above the 2 KB compression
 ## threshold through `compressBody` (the server's own path) for gzip and zlib.
 ## Every gzip output is also checked by the system `gzip -t`, an independent
 ## decoder; the zlib deflate payload must equal the gzip one, so `gzip -t`
 ## covers it too.
 
-import qummy/private/compression, zippy
+import qummy/private/compression, qippy
 import std/[bitops, os, osproc, strutils]
 
 proc prShape(): string =
@@ -30,7 +30,7 @@ proc next(s: var uint64): uint64 =
   z xor (z shr 31)
 
 proc bestSpeedShape(total: int, seed: uint64): string =
-  ## The same histogram shape for zippy's BestSpeed (snappy) matcher: one
+  ## The same histogram shape for qippy's BestSpeed (snappy) matcher: one
   ## literal, then a copy that starts at an earlier literal position, which
   ## snappy has hashed, so it finds the copy at its intended length.
   const lengths = [6, 8, 10, 12, 16, 20, 24, 32]
@@ -57,7 +57,7 @@ proc bestSpeedShape(total: int, seed: uint64): string =
 proc roundTrips(data: string, level: int, format: CompressedDataFormat): bool =
   try:
     uncompress(compress(data, level, format), format) == data
-  except ZippyError:
+  except QippyError:
     false
 
 block bestSpeedSweep:
@@ -77,9 +77,9 @@ block bestSpeedSweep:
     var ok = true
     try:
       ok = uncompress(gz, dfGzip) == data and uncompress(zl, dfZlib) == data
-    except ZippyError:
+    except QippyError:
       ok = false
-    # Same deflate payload: zippy's gzip header is 10 bytes plus a random
+    # Same deflate payload: qippy's gzip header is 10 bytes plus a random
     # NUL-terminated FNAME, its trailer 8 bytes; zlib has a 2-byte header and
     # a 4-byte Adler-32 trailer.
     doAssert gz[gz.find('\0', 10) + 1 ..< gz.len - 8] == zl[2 ..< zl.len - 4]
@@ -94,7 +94,7 @@ block bestSpeedSweep:
   if findExe("gzip") == "":
     echo "SKIP gzip -t check: no gzip on PATH (round-trip check still ran)"
   else:
-    let path = getTempDir() / ("qummy_zippy_" & $getCurrentProcessId() & ".gz")
+    let path = getTempDir() / ("qummy_qippy_" & $getCurrentProcessId() & ".gz")
     writeFile(path, gzipMembers)
     let (output, code) = execCmdEx(quoteShellCommand(["gzip", "-t", path]))
     removeFile(path)
