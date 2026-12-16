@@ -4,7 +4,10 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
-## Unreleased
+## 0.14.1 - 2026-12-16
+
+Patch release. Adds an opt-out for the signal handlers and moves the
+compression dependency to qippy 0.2.0. No change to the public API of 0.14.0.
 
 - Compression dependency moves from zippy (master commit) to qippy 0.2.0. Output stays valid gzip and zlib; no API change.
 - `ServerConfig.installSignalHandlers` (default `true`). Set it to `false` and
