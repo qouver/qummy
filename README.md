@@ -70,7 +70,7 @@ Alpine/musl, the production target.
 ### Pin a release
 
 ```sh
-nimble install qummy@0.14.0
+nimble install qummy@0.14.1
 ```
 
 The dependency floors in `qummy.nimble` are minimums. The exact CI-tested pins are
