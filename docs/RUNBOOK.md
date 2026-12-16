@@ -108,7 +108,8 @@ at Debug log level, not in status-code metrics.
 ## Signals and shutdown
 
 On POSIX, `serve` and `serveUnix` install SIGTERM and SIGHUP handlers, and
-either signal runs the full `close()` drain: in-flight handlers finish,
+either signal runs the full `close()` drain (set `installSignalHandlers` to
+`false` to keep both signals for the application): in-flight handlers finish,
 readiness answers 503 (see [Probes](#probes)), connections still open after
 `shutdownDrainTimeout` are closed, and workers stuck past a further 1 s grace
 are logged (count only) and left allocated rather than hanging the process.

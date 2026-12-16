@@ -96,6 +96,12 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
   # Last touch of server memory: once the count is 0, serve() may free it.
   server.impl.closesInFlight.atomicDec()
 
+proc startSignalWatch(server: Server): ShutdownSignalWatch {.raises: [], gcsafe.} =
+  ## Installs the SIGTERM/SIGHUP watch unless `installSignalHandlers` is false;
+  ## a nil watch is a no-op for `stopShutdownSignalWatch`.
+  if server.config.installSignalHandlers: installShutdownSignalWatch(server, close)
+  else: nil
+
 proc serve*(
   server: Server,
   port: Port,
@@ -105,8 +111,9 @@ proc serve*(
   ## IPv4 wildcard, "::" for IPv6/dual-stack wildcard with caution, or "::1"
   ## for IPv6 loopback). Does not return unless `close()` is called from
   ## another thread. On POSIX, SIGTERM and SIGHUP run the full
-  ## `shutdownDrainTimeout` drain via `close()`; the previous handlers are
-  ## restored when `serve` returns. There is no config reload.
+  ## `shutdownDrainTimeout` drain via `close()`, unless `installSignalHandlers`
+  ## is false; the previous handlers are restored when `serve` returns.
+  ## There is no config reload.
 
   server.beginServing()
 
@@ -142,7 +149,7 @@ proc serve*(
     server.abortStartup()
     raise currentExceptionAsQummyError()
 
-  var signalWatch = installShutdownSignalWatch(server, close)
+  var signalWatch = startSignalWatch(server)
   defer: stopShutdownSignalWatch(signalWatch)
   server.runReactors(signalWatch)
 
@@ -189,7 +196,7 @@ proc serveUnix*(
       server.abortStartup()
       raise currentExceptionAsQummyError()
 
-    var signalWatch = installShutdownSignalWatch(server, close)
+    var signalWatch = startSignalWatch(server)
     defer: stopShutdownSignalWatch(signalWatch)
     server.runReactors(signalWatch)
 

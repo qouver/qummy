@@ -251,6 +251,8 @@ type
     websocketIdleTimeout*: float64 = 0.0
     shutdownDrainTimeout*: float64 = 10.0
       ## 0.0 skips the drain: `close()` tears connections down at once.
+    installSignalHandlers*: bool = true
+      ## false: `serve` and `serveUnix` leave SIGTERM and SIGHUP to the caller.
     fileTransferTimeout*: float64 = 300.0
     trustedProxies*: seq[string] = @[]
       ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
