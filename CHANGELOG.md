@@ -6,6 +6,7 @@ release.
 
 ## Unreleased
 
+- Compression dependency moves from zippy (master commit) to qippy 0.2.0. Output stays valid gzip and zlib; no API change.
 - `ServerConfig.installSignalHandlers` (default `true`). Set it to `false` and
   `serve` / `serveUnix` leave SIGTERM and SIGHUP alone: the application keeps
   its own handlers and calls `close()` itself (issue #49).

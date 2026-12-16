@@ -1,4 +1,4 @@
-import httpclient, qummy, zippy, std/strutils
+import httpclient, qummy, qippy, std/strutils
 
 proc compressedPayload(): string =
   ## The body `/compressed` serves before any encoding.

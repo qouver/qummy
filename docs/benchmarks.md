@@ -461,7 +461,7 @@ non-blocking handlers.
 ## Compression threshold (`2,048` bytes)
 
 `respond()` compresses responses larger than `ServerConfig.compressionThreshold`
-(default 2,048 bytes; set `0` to disable) using `zippy` at `BestSpeed` when the
+(default 2,048 bytes; set `0` to disable) using `qippy` at `BestSpeed` when the
 client accepts `gzip` or `deflate` (RFC 1950 zlib). The 2,048-byte default
 came from an uncommitted per-size timing run on prose text, where compression
 cost rose sharply above about 2 KiB; no result file backs a precise figure.

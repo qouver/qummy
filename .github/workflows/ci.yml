@@ -244,4 +244,4 @@ jobs:
           docker run --rm \
             -v "$PWD:/src" -v "$PWD/.nimble-musl:/root/.nimble" \
             -v "$PWD/.nim-musl:/opt/nim:ro" -w /src "$ALPINE_IMAGE" \
-            sh -c 'apk add --no-cache build-base git openssl && export PATH="/opt/nim/bin:$PATH" && git config --global --add safe.directory "*" && nimble install -y $(sed -n -e "s/^runtime \([a-z]*\)@[0-9.]* /\1@#/p" -e "s/^test \(jsony\)@[0-9.]* /\1@#/p" .github/actions/setup-nim-deps/pins.txt) && for t in test_overlappingrecv test_http test_routers test_helpers test_middlewares test_cookies; do nim c -r "tests/$t.nim" || exit 1; done'
+            sh -c 'apk add --no-cache build-base git openssl && export PATH="/opt/nim/bin:$PATH" && git config --global --add safe.directory "*" && nimble refresh -y && nimble install -y $(sed -n -e "s/^runtime \([a-z]*\)@[0-9.]* /\1@#/p" -e "s/^test \(jsony\)@[0-9.]* /\1@#/p" .github/actions/setup-nim-deps/pins.txt) && for t in test_overlappingrecv test_http test_routers test_helpers test_middlewares test_cookies; do nim c -r "tests/$t.nim" || exit 1; done'

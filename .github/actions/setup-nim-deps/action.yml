@@ -75,4 +75,8 @@ runs:
             pkgs+=("${pkg%@*}@#$sha")
           fi
         done < "$PINS"
+        # The Nimble cache is restored by key prefix, so it can carry an older
+        # package index that predates a newly registered package (qippy). Refresh
+        # the index so names resolve; the install itself is still by commit.
+        nimble refresh -y
         nimble install -y "${pkgs[@]}"

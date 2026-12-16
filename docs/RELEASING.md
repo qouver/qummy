@@ -52,14 +52,6 @@ required-ready, not required, and its header says so.
 The floors and CI pins are in [DEPENDENCIES.md](DEPENDENCIES.md). The next
 upstream tag of any library dependency is the trigger to look.
 
-- **zippy is pinned to a commit until upstream tags the fix.** 0.10.20 has a
-  Huffman histogram overflow past 255 symbols (guzba/zippy#111) that also
-  corrupts `BestSpeed` output, the level Qummy compresses at:
-  `tests/test_zippy_huffman.nim` finds 30 invalid streams in 257 shaped
-  bodies of 2.5 to 32.5 KB on 0.10.20, and none on the fix commit
-  `e41dfa36`. When a tag above 0.10.20 exists (dep-drift reports it),
-  replace the commit requirement with `zippy >= <tag>` and pin the tag; see
-  [DEPENDENCIES.md](DEPENDENCIES.md#floors-versus-pins).
 - **Read the Nim release notes for every release, not only advisory feeds.**
   2.2.14 hardened `asynchttpserver` and `httpclient` against this server's
   framing class with no CVE id, so no advisory feed surfaced it. `src/`

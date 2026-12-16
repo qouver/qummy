@@ -2,7 +2,7 @@
 ## compression skips a response whose length the caller already stated, and
 ## still adds the header when the caller did not.
 
-import qummy, qummy/private/[compression, http_parse], ./raw_tcp, zippy
+import qummy, qummy/private/[compression, http_parse], ./raw_tcp, qippy
 import std/nativesockets
 
 const port = Port(8126)
@@ -284,7 +284,7 @@ proc requesterProc() =
   server.close()
 
 block:
-  # compressBody wraps ZippyError into QummyError so ZippyError does
+  # compressBody wraps QippyError into QummyError so QippyError does
   # not leak into Qummy's public effect contract.
   let fn: proc(s: string): string {.raises: [QummyError], gcsafe.} =
     proc(s: string): string {.raises: [QummyError], gcsafe.} =

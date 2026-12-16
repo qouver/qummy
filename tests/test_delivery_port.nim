@@ -5,7 +5,7 @@
 
 import qummy/private/common, qummy/helpers, qummy/middlewares, qummy/private/response_io,
   qummy/routers, qummy/private/server_types, qummy/trusted_proxy, std/strutils,
-  webby/httpheaders, zippy
+  webby/httpheaders, qippy
 
 type
   CapturedResponse = object
