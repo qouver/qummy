@@ -95,10 +95,10 @@ proc compressBody*(
   try:
     case encoding
     of ceGzip:
-      compress(body.cstring, body.len, BestSpeed, dfGzip)
+      compress(body, BestSpeed, dfGzip)
     of ceDeflate:
       # RFC 9110 8.4.1.2: HTTP "deflate" is the zlib format (RFC 1950), not raw DEFLATE.
-      compress(body.cstring, body.len, BestSpeed, dfZlib)
+      compress(body, BestSpeed, dfZlib)
     of ceNone:
       body
   except QippyError as e:

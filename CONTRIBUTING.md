@@ -40,7 +40,7 @@ It compiles and runs every `tests/test*.nim` file, and installs the test-only
 packages `whisky` and `jsony` from the `taskRequires "test"` lines in
 `qummy.nimble`. They stay out of the library's `requires`, so installing Qummy
 never pulls them in. Check that with `nimble dump`: `requires` must list only
-Nim, `zippy`, `webby` and `crunchy`.
+Nim, `qippy`, `webby` and `crunchy`.
 
 `nimble test` skips `tests/fuzz_recv.nim`, `tests/fuzz_multipart.nim`, and
 `tests/smoke_parsers.nim`, which are not `test_*.nim` suites. CI runs all three

@@ -5,7 +5,7 @@
 # Format: <runtime|test> <name>@<version> <commit sha>. Every consumer installs
 # <name>@#<commit sha>, so a re-pointed upstream tag cannot change what CI
 # builds (SEC-009); <version> is the tag the commit carries or builds on.
-runtime qippy@0.1.0 c2ae0f132e8a5965b47d09efa97f9772a6541041
+runtime qippy@0.2.0 2e9110652dea36ac2f4b7e111e152e3150ef3848
 runtime webby@0.2.1 325d6ade0970562bee7d7d53961a2c3287f0c4bc
 # nimsimd is transitive (crunchy requires nimsimd >= 1.2.4). Installed with
 # this list, crunchy resolves to the pinned commit (nimble 0.26.2, fresh dir).

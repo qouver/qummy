@@ -10,7 +10,7 @@ past a floor. What a bump involves is in
 
 | Package | Floor in `qummy.nimble` | CI pin | Vetted commit (CI installs this) | License | Upstream |
 | --- | --- | --- | --- | --- | --- |
-| zippy | `#e41dfa36` (commit pin) | 0.10.20 | `e41dfa36a19d739a2be7493211decadbe451031d` | MIT | https://github.com/guzba/zippy |
+| qippy | `#2e91106` (commit pin) | 0.2.0 | `2e9110652dea36ac2f4b7e111e152e3150ef3848` | MIT | https://github.com/qouver/qippy |
 | webby | >= 0.2.1 | 0.2.1 | `325d6ade0970562bee7d7d53961a2c3287f0c4bc` | MIT | https://github.com/treeform/webby |
 | crunchy | >= 0.1.11 | 0.1.11 | `98eb6526982bb8aae8eec6e8781f4539fa19e049` | MIT | https://github.com/guzba/crunchy |
 | nimsimd (transitive, via crunchy) | none (crunchy: >= 1.2.4) | 1.3.2 | `3f6b2668ffb0867d0bf786a658b817763e611350` | MIT | https://github.com/guzba/nimsimd |
@@ -40,7 +40,7 @@ in `nimsimd.nimble` at the vetted commit.
 - Each pin installs by commit (`nimble install <name>@#<sha>`), not by tag:
   every upstream here has a single maintainer, and a re-pointed tag would
   otherwise change what CI builds with no diff in this repository. The SHA
-  is the commit the tag pointed at when vetted (zippy: the fix commit), read
+  is the commit the tag pointed at when vetted (qippy: the 0.2.0 tag commit), read
   with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha` and matching the
   `vcsRevision` nimble records. The lint checks the column above against
   pins.txt, and dep-drift reports a tag that no longer resolves to its vetted
@@ -51,17 +51,10 @@ in `nimsimd.nimble` at the vetted commit.
 - Today every floor equals the latest upstream tag (checked 2026-12-11), so
   the tested set and the minimum set coincide. They drift apart when upstream
   tags a release; dep-drift is the control that notices.
-- zippy is the exception: `qummy.nimble` requires the commit
-  `e41dfa36a19d739a2be7493211decadbe451031d`, the merge of
-  [guzba/zippy#111](https://github.com/guzba/zippy/pull/111) on `master`
-  (2026-09-30). 0.10.20 counts Huffman code lengths in a `uint8`, so a body
-  with more than 255 symbols at one code length compresses to an invalid
-  gzip/zlib stream, also at the `BestSpeed` level Qummy uses
-  (`tests/test_zippy_huffman.nim`). No tag contains the fix yet. The commit
-  still reports version 0.10.20, and a commit requirement can conflict with
-  another package's `zippy >= x` range in a consumer's dependency graph.
-  When upstream tags 0.10.21, dep-drift reports it; return to
-  `requires "zippy >= 0.10.21"` and pin that tag.
+- qippy is pinned to the commit that carries the 0.2.0 tag. qippy is the owner's
+  fork of zippy and keeps the upstream Huffman fix
+  ([guzba/zippy#111](https://github.com/guzba/zippy/pull/111)), which zippy 0.10.20
+  does not have. The pin is a commit so the installed code matches the vetted tag.
 
 ## Not applicable
 

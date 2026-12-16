@@ -39,9 +39,9 @@ jobs:
           # upstream org names are verified against the package homepages
           # (recorded in docs/DEPENDENCIES.md).
           drift=""
-          for dep in zippy webby crunchy nimsimd whisky jsony; do
+          for dep in qippy webby crunchy nimsimd whisky jsony; do
             case "$dep" in
-              zippy)   repo=guzba/zippy ;;
+              qippy)   repo=qouver/qippy ;;
               # treeform, not guzba: the Nimble registry (packages.json)
               # resolves webby to treeform/webby; guzba/webby is a fork
               # mirror with no tags.
@@ -52,9 +52,9 @@ jobs:
               jsony)   repo=treeform/jsony ;;
             esac
             floor=$(grep -E "\"$dep >= " qummy.nimble | sed -E 's/.*>= ([0-9.]+)"/\1/' || true)
-            # A commit pin ("zippy#<sha>", DEP-001) or a transitive dependency
+            # A commit pin ("qippy#<sha>") or a transitive dependency
             # (nimsimd) has no floor here: compare its pins.txt version, so
-            # the next tag shows up as drift (for zippy: return to ">=").
+            # the next tag shows up as drift (for a commit pin: return to ">=").
             if [ -z "$floor" ]; then
               floor=$(sed -nE "s/^[a-z]+ $dep@([0-9.]+).*/\1/p" .github/actions/setup-nim-deps/pins.txt)
             fi
@@ -78,7 +78,7 @@ jobs:
             fi
             # SEC-009: CI installs the vetted commit from pins.txt; report a
             # pinned tag that no longer resolves to it (a re-pointed tag).
-            # A commit pin past its tag (zippy) is not the tag's commit.
+            # A commit pin past its tag (qippy) is not the tag's commit.
             pin=$(sed -nE "s/^[a-z]+ $dep@([0-9.]+) ([0-9a-f]{40})\$/\1 \2/p" .github/actions/setup-nim-deps/pins.txt)
             if [ -z "$pin" ]; then
               echo "no vetted commit for $dep in pins.txt" >&2

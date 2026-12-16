@@ -6,7 +6,7 @@ license     = "MIT"
 srcDir = "src"
 
 requires "nim >= 2.4.2"
-requires "qippy#c2ae0f132e8a5965b47d09efa97f9772a6541041"
+requires "qippy#2e9110652dea36ac2f4b7e111e152e3150ef3848"
 requires "webby >= 0.2.1"
 requires "crunchy >= 0.1.11"
 
