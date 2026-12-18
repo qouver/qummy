@@ -408,6 +408,12 @@ kqueue host can resolve; if a future variant does win, re-verify on a quiet
 machine before changing the standard. Per-cell data: the twelve
 `bench/results/paired-o5-*` files listed under [Benchmarks](#benchmarks).
 
+### Flags for application builds
+
+Build flags such as `-mcpu=native`, PGO and LTO are options an application may
+try for its own build. The library does not force them. The project has not
+measured these flags on a quiet host and makes no speed claim for them.
+
 ## Worker count: throughput vs memory
 
 `ServerConfig.workerThreads` defaults to `max(countProcessors() * 10, 1)`
