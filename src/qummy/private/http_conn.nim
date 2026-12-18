@@ -1,9 +1,8 @@
 ## Internal HTTP/1.1 connection parser, request materialization, and receive
 ## dispatch.
 
-import common, http_parse, http_request_parse as requestParse, response_io,
-  server_types, stream_registry, workers, std/nativesockets,
-  webby/httpheaders
+import common, http_request_parse as requestParse, response_io, server_types,
+  stream_registry, workers, std/nativesockets
 
 proc consumeRecvBuf*(
   dataEntry: DataEntry,
@@ -62,132 +61,6 @@ proc popRequest*(
   inc dataEntry.requestCounter
 
 
-proc applyReject(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry,
-  verdict: ParseVerdict,
-  status: var ParseResult
-) {.inline, raises: [], gcsafe.} =
-  ## Logs and answers what the pure parser's reject verdict asks for.
-  if verdict.reason.len > 0:
-    reactor.server.log(DebugLevel, verdict.reason)
-  if verdict.status > 0:
-    reactor.rejectHttp(clientSocket, dataEntry, verdict.status)
-    status = prRejected
-  else:
-    status = prClose
-
-proc parseRequestLine(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry,
-  lineStart, lineLen: int,
-  status: var ParseResult
-): bool {.inline, raises: [], gcsafe.} =
-  let verdict = requestParse.parseRequestLine(
-    dataEntry.recvBuf, lineStart, lineLen, dataEntry.requestState
-  )
-  case verdict.kind
-  of pvComplete:
-    true
-  of pvNeedMoreData:
-    status = prWaitForData
-    false
-  of pvReject:
-    reactor.applyReject(clientSocket, dataEntry, verdict, status)
-    false
-
-proc parseHeaderField(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry,
-  rawStart, rawLen: int,
-  status: var ParseResult
-): bool {.inline, raises: [], gcsafe.} =
-  let verdict = requestParse.parseHeaderField(
-    dataEntry.recvBuf, rawStart, rawLen, dataEntry.requestState
-  )
-  case verdict.kind
-  of pvComplete:
-    true
-  of pvNeedMoreData:
-    status = prWaitForData
-    false
-  of pvReject:
-    reactor.applyReject(clientSocket, dataEntry, verdict, status)
-    false
-
-proc parseHeaders(
-  reactor: Reactor,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry,
-  status: var ParseResult
-): bool {.inline, raises: [], gcsafe.} =
-  let server = reactor.server
-  let scan = requestParse.scanHeadersEnd(
-    dataEntry.recvBuf, dataEntry.bytesReceived, dataEntry.requestState,
-    server.config.maxHeadersLen
-  )
-  if scan.kind != pvComplete:
-    if scan.kind == pvReject:
-      reactor.applyReject(clientSocket, dataEntry, scan, status)
-    else:
-      status = prWaitForData
-    return false
-
-  let headersConsumed = scan.consumed
-  let headersEnd = headersConsumed - 4
-  # Parse the header lines in place, avoiding excess allocations. Eight slots
-  # skip the 4 -> 8 regrowth a default seq takes for a typical client.
-  dataEntry.requestState.headers = newSeqOfCap[(string, string)](8).HttpHeaders
-  var lineNum, lineStart: int
-  while lineStart < headersEnd:
-    var lineEnd = findCrLf(dataEntry.recvBuf, lineStart, headersEnd)
-    if lineEnd == -1:
-      lineEnd = headersEnd
-    let lineLen = lineEnd - lineStart
-    if lineNum == 0:
-      if not reactor.parseRequestLine(
-        clientSocket, dataEntry, lineStart, lineLen, status
-      ):
-        return false
-    else:
-      if not reactor.parseHeaderField(
-        clientSocket, dataEntry, lineStart, lineLen, status
-      ):
-        return false
-    lineStart = lineEnd + 2
-    inc lineNum
-
-  let bodyAvailable = dataEntry.bytesReceived - headersConsumed
-  let head = requestParse.validateRequestHead(
-    dataEntry.requestState, bodyAvailable, server.config.maxBodyLen
-  )
-  if head.kind != pvComplete:
-    if head.kind == pvReject:
-      reactor.applyReject(clientSocket, dataEntry, head, status)
-    else:
-      status = prWaitForData
-    return false
-
-  # Remove the headers from the receive buffer so a body starts at byte 0.
-  dataEntry.consumeRecvBuf(headersConsumed)
-
-  # RFC 9110 10.1.1: send 100 Continue on HTTP/1.1 when body bytes are still
-  # awaited after header validation succeeds.
-  if head.sendContinue:
-    var cont = OutgoingBuffer()
-    cont.clientSocket = clientSocket
-    cont.clientId = dataEntry.clientId
-    cont.isStreamContinuation = true
-    cont.buffer1 = "HTTP/1.1 100 Continue\r\n\r\n"
-    reactor.enqueueResponse(move cont)
-
-  dataEntry.requestState.headersParsed = true
-  dataEntry.phaseStartedAt = reactor.loopNow()
-  true
-
 proc applyFixedBody(
   reactor: Reactor,
   dataEntry: DataEntry,
@@ -217,6 +90,64 @@ proc applyFixedBody(
     copyMem(fresh[0].addr, dataEntry.recvBuf[0].addr, dataEntry.bytesReceived)
     dataEntry.recvBuf = move fresh
 
+proc rejectRequest(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  verdict: ParseVerdict
+): ParseResult {.inline, raises: [], gcsafe.} =
+  if verdict.reason.len > 0:
+    reactor.server.log(DebugLevel, verdict.reason)
+  if verdict.status == 0:
+    return prClose
+  reactor.rejectHttp(clientSocket, dataEntry, verdict.status)
+  prRejected
+
+proc sendContinue(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+) {.inline, raises: [], gcsafe.} =
+  # RFC 9110 10.1.1: send 100 Continue on HTTP/1.1 when body bytes are still
+  # awaited after header validation succeeds.
+  var cont = OutgoingBuffer()
+  cont.clientSocket = clientSocket
+  cont.clientId = dataEntry.clientId
+  cont.isStreamContinuation = true
+  cont.buffer1 = "HTTP/1.1 100 Continue\r\n\r\n"
+  reactor.enqueueResponse(move cont)
+
+proc applyNeedMore(
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry,
+  verdict: ParseVerdict,
+  hadHead: bool
+) {.inline, raises: [], gcsafe.} =
+  if verdict.consumed > 0:
+    dataEntry.consumeRecvBuf(verdict.consumed)
+  if verdict.sendContinue:
+    reactor.sendContinue(clientSocket, dataEntry)
+  if not hadHead and dataEntry.requestState.headersParsed:
+    dataEntry.phaseStartedAt = reactor.loopNow()
+
+proc applyCompleteBody(
+  reactor: Reactor,
+  dataEntry: DataEntry,
+  verdict: ParseVerdict
+) {.inline, raises: [], gcsafe.} =
+  if dataEntry.requestState.chunked:
+    if verdict.consumed > 0:
+      dataEntry.consumeRecvBuf(verdict.consumed)
+  elif verdict.bodyLen > 0:
+    var fixed = verdict
+    if fixed.bodyStart > 0:
+      dataEntry.consumeRecvBuf(fixed.bodyStart)
+      fixed.bodyStart = 0
+    reactor.applyFixedBody(dataEntry, fixed)
+  elif verdict.consumed > 0:
+    dataEntry.consumeRecvBuf(verdict.consumed)
+
 proc parseRequests*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -238,31 +169,18 @@ proc parseRequests*(
     # second TCP segment never races Response 1 or interleaves mid-stream.
     return prWaitForData
 
-  if not dataEntry.requestState.headersParsed:
-    var headerStatus: ParseResult
-    if not reactor.parseHeaders(clientSocket, dataEntry, headerStatus):
-      return headerStatus
-
   let server = reactor.server
-  let verdict = requestParse.parseRequestBody(
-    dataEntry.recvBuf, 0, dataEntry.bytesReceived, dataEntry.requestState,
+  let hadHead = dataEntry.requestState.headersParsed
+  let verdict = requestParse.parseRequest(
+    dataEntry.recvBuf, dataEntry.bytesReceived, dataEntry.requestState,
     server.config.maxHeadersLen, server.config.maxBodyLen
   )
   if verdict.kind == pvReject:
-    var rejectStatus: ParseResult
-    reactor.applyReject(clientSocket, dataEntry, verdict, rejectStatus)
-    return rejectStatus
+    return reactor.rejectRequest(clientSocket, dataEntry, verdict)
   if verdict.kind == pvNeedMoreData:
-    if verdict.consumed > 0:
-      dataEntry.consumeRecvBuf(verdict.consumed)
+    reactor.applyNeedMore(clientSocket, dataEntry, verdict, hadHead)
     return prWaitForData
-
-  if dataEntry.requestState.chunked:
-    if verdict.consumed > 0:
-      dataEntry.consumeRecvBuf(verdict.consumed)
-  elif verdict.bodyLen > 0:
-    reactor.applyFixedBody(dataEntry, verdict)
-
+  reactor.applyCompleteBody(dataEntry, verdict)
   parsedRequest = reactor.popRequest(clientSocket, dataEntry)
   prDispatched
 
