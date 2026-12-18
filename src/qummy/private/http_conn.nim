@@ -188,6 +188,35 @@ proc parseHeaders(
   dataEntry.phaseStartedAt = reactor.loopNow()
   true
 
+proc applyFixedBody(
+  reactor: Reactor,
+  dataEntry: DataEntry,
+  verdict: ParseVerdict
+) {.inline, raises: [], gcsafe.} =
+  let
+    bodyStart = verdict.bodyStart
+    bodyLen = verdict.bodyLen
+  if bodyStart == 0 and bodyLen == dataEntry.bytesReceived:
+    # Move a full body directly instead of copying it. The moved buffer
+    # becomes the body, leaving recvBuf empty for the next Read.
+    dataEntry.requestState.body = move dataEntry.recvBuf
+    dataEntry.bytesReceived = 0
+    return
+  dataEntry.requestState.body.setLen(bodyLen)
+  copyMem(
+    dataEntry.requestState.body[0].addr,
+    dataEntry.recvBuf[bodyStart].addr,
+    bodyLen
+  )
+  dataEntry.consumeRecvBuf(bodyStart + bodyLen)
+  # Shrink oversized recvBuf back to initial size when only a small
+  # remainder stays buffered.
+  if dataEntry.recvBuf.len > recvBufReclaimThreshold and
+    dataEntry.bytesReceived <= initialRecvBufLen:
+    var fresh = reactor.acquireRecvBuf()
+    copyMem(fresh[0].addr, dataEntry.recvBuf[0].addr, dataEntry.bytesReceived)
+    dataEntry.recvBuf = move fresh
+
 proc parseRequests*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -232,28 +261,7 @@ proc parseRequests*(
     if verdict.consumed > 0:
       dataEntry.consumeRecvBuf(verdict.consumed)
   elif verdict.bodyLen > 0:
-    let bodyStart = verdict.bodyStart
-    let bodyLen = verdict.bodyLen
-    if bodyStart == 0 and bodyLen == dataEntry.bytesReceived:
-      # Move a full body directly instead of copying it. The moved buffer
-      # becomes the body, leaving recvBuf empty for the next Read.
-      dataEntry.requestState.body = move dataEntry.recvBuf
-      dataEntry.bytesReceived = 0
-    else:
-      dataEntry.requestState.body.setLen(bodyLen)
-      copyMem(
-        dataEntry.requestState.body[0].addr,
-        dataEntry.recvBuf[bodyStart].addr,
-        bodyLen
-      )
-      dataEntry.consumeRecvBuf(bodyStart + bodyLen)
-      # Shrink oversized recvBuf back to initial size when only a small
-      # remainder stays buffered.
-      if dataEntry.recvBuf.len > recvBufReclaimThreshold and
-        dataEntry.bytesReceived <= initialRecvBufLen:
-        var fresh = reactor.acquireRecvBuf()
-        copyMem(fresh[0].addr, dataEntry.recvBuf[0].addr, dataEntry.bytesReceived)
-        dataEntry.recvBuf = move fresh
+    reactor.applyFixedBody(dataEntry, verdict)
 
   parsedRequest = reactor.popRequest(clientSocket, dataEntry)
   prDispatched
