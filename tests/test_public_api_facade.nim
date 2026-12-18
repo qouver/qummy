@@ -30,6 +30,7 @@ proc sampleHttpHandler(request: Request) {.gcsafe.} =
   discard request.responseStatus
   discard request.isResponded
   discard request.allowedMethods()
+  discard request.config.overloadRetryAfter
   discard $request
   request.log(DebugLevel, "facade ", request.path)
 
