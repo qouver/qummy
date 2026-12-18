@@ -84,6 +84,32 @@ suite "api surface gate":
     check d.failures.len == 0
     check "deprecation lifted Limit" in d.deprecations[0]
 
+  test "deprecated note matches pragma tag only":
+    let gone = parseModule("")
+    let routine = parseModule("proc oldOne*(deprecatedX: int): int = deprecatedX\n")
+    var d = diffModule("m.nim", routine, gone)
+    check d.failures.countHits("removed routine oldOne") == 1
+    check not d.failures.anyHit("removed routine oldOne", "deprecated at the baseline")
+
+    let changed = parseModule("proc oldOne*(x: string): int = 1\n")
+    d = diffModule("m.nim", routine, changed)
+    check d.failures.countHits("signature changed oldOne") == 1
+    check not d.failures.anyHit("signature changed oldOne", "deprecated at the baseline")
+
+    let value = parseModule("const deprecatedLimit* = 1\n")
+    d = diffModule("m.nim", value, gone)
+    check d.failures.countHits("removed deprecatedLimit") == 1
+    check not d.failures.anyHit("removed deprecatedLimit", "deprecated at the baseline")
+
+    let typ = parseModule("type\n  deprecatedBox* = object\n    x*: int\n")
+    d = diffModule("m.nim", typ, gone)
+    check d.failures.countHits("removed type deprecatedBox") == 1
+    check not d.failures.anyHit("removed type deprecatedBox", "deprecated at the baseline")
+
+    let marked = parseModule("proc oldTwo*() {.deprecated.} = discard\n")
+    d = diffModule("m.nim", marked, gone)
+    check d.failures.anyHit("removed routine oldTwo", "deprecated at the baseline")
+
   test "qummy version exemption scoped to metrics":
     let verOld = parseModule("const qummyVersion* = \"0.11.2\"\n")
     let verNew = parseModule("const qummyVersion* = \"0.12.0\"\n")

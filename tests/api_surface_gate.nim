@@ -794,7 +794,7 @@ proc diffRoutineSym(d: var ModuleDiff, name, sym: string, oldSigs, newSigs: Hash
       d.defaultChanges.add name & ": default changed " & sym &
         "\n    OLD " & sig & "\n    NEW " & newSig
     else:
-      let note = (if "deprecated" in sig: DeprecationNote else: "")
+      let note = (if hasDeprecatedPragma(sig): DeprecationNote else: "")
       d.failures.add name & ": signature changed " & sym & note & "\n    OLD " & sig
   for sigs in skeletons.values:
     for sig in sigs: d.additions.add name & ": added overload " & sym & ": " & sig.head(120)
@@ -876,7 +876,7 @@ proc diffModule*(name: string, oldS, newS: Surface,
     else:
       var note = ""
       for s in oldS.routines[sym]:
-        if "deprecated" in s: note = DeprecationNote
+        if hasDeprecatedPragma(s): note = DeprecationNote
       d.failures.add name & ": removed routine " & sym & note
   for sym in sortedItems(newS.routines.keySet - oldS.routines.keySet):
     d.additions.add name & ": added routine " & sym
@@ -897,7 +897,7 @@ proc diffModule*(name: string, oldS, newS: Surface,
       else:
         d.failures.add oldNew(name, "value changed", sym, oldVal, newVal, 160)
     else:
-      let note = (if "deprecated" in oldS.values[sym]: DeprecationNote else: "")
+      let note = (if hasDeprecatedPragma(oldS.values[sym]): DeprecationNote else: "")
       d.failures.add name & ": removed " & sym & note
   for sym in sortedItems(newS.values.keySet - oldS.values.keySet):
     d.additions.add name & ": added " & sym
@@ -922,7 +922,7 @@ proc diffModule*(name: string, oldS, newS: Surface,
       if d.failures.len == before:
         d.relocated.add name & ": relocated type " & sym & " -> " & target & " (re-exported)"
     else:
-      let note = (if "deprecated" in oldS.types[sym].sig: DeprecationNote else: "")
+      let note = (if hasDeprecatedPragma(oldS.types[sym].sig): DeprecationNote else: "")
       d.failures.add name & ": removed type " & sym & note
   for sym in sortedItems(newS.types.keySet - oldS.types.keySet):
     d.additions.add name & ": added type " & sym
