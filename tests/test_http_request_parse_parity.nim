@@ -28,7 +28,8 @@ proc checkParity(label, wire: string) =
   let pure = parseRequest(wire, wire.len, state, maxHeadersLen, maxBodyLen)
 
   let dataEntry = DataEntry(kind: ClientSocketEntry)
-  dataEntry.recvBuf = wire
+  dataEntry.recvBuf = newString(wire.len)
+  copyMem(dataEntry.recvBuf[0].addr, wire[0].unsafeAddr, wire.len)
   dataEntry.bytesReceived = wire.len
   var parsed: Request
   let got = reactor.parseRequests(SocketHandle(1), dataEntry, parsed)
@@ -147,7 +148,8 @@ block: # pipelined requests
   doAssert firstPure.consumed == first.len
 
   let dataEntry = DataEntry(kind: ClientSocketEntry)
-  dataEntry.recvBuf = wire
+  dataEntry.recvBuf = newString(wire.len)
+  copyMem(dataEntry.recvBuf[0].addr, wire[0].unsafeAddr, wire.len)
   dataEntry.bytesReceived = wire.len
   var parsed: Request
   doAssert reactor.parseRequests(SocketHandle(1), dataEntry, parsed) ==
