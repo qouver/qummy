@@ -27,6 +27,10 @@ suite "api surface gate":
     let new = parseModule("type\n  Obj* = object\n    a*, b*, c*: string\n")
     check diffModule("m.nim", old, new).failures.countHits("field retyped Obj.") == 3
 
+  test "unexported name in comma object field group stays private":
+    let old = parseModule("type\n  Obj* = object\n    a, b*: int\n")
+    check old.types["Obj"].members.keys == toHashSet(["b"])
+
   test "routine deprecation lifecycle":
     let old = parseModule("proc foo*(x: int): int = x\n")
     let new = parseModule("proc foo*(x: int): int {.deprecated.} = x\n")

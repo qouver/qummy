@@ -361,7 +361,8 @@ proc restAfterWs(s: string, j: int): tuple[ok: bool, rest: string] =
   (false, "")
 
 proc matchObjectField(line: string): tuple[ok: bool, names, fieldType: string] =
-  ## OBJECT_FIELD: `^(\s+)(ident\*?(?:\s*,\s*ident\*?)*)\*\s*:\s*(.+)$`.
+  ## OBJECT_FIELD: `^(\s+)(ident\*?(?:\s*,\s*ident\*?)*)\*\s*:\s*(.+)$`;
+  ## `names` keeps each name's export marker.
   let i = skipWs(line, 0)
   var stop = line.identAt(i)
   if i == 0 or stop < 0: return
@@ -379,7 +380,7 @@ proc matchObjectField(line: string): tuple[ok: bool, names, fieldType: string] =
   let colon = skipWs(line, p)
   if colon >= line.len or line[colon] != ':': return
   let (ok, rest) = restAfterWs(line, colon + 1)
-  if ok: result = (true, line[i ..< p - 1], rest)
+  if ok: result = (true, line[i ..< p], rest)
 
 proc matchEnumMember(line: string): string =
   ## ENUM_MEMBER: `^\s+(ident)\*?(?:\s*=\s*\S+)?\s*(?:#.*)?$`; the name or "".
@@ -471,8 +472,9 @@ proc parseObjectMembers(lines: seq[string], start, baseIndent: int): Table[strin
     if m.ok:
       let fieldType = normalize(m.fieldType)
       for piece in m.names.split(','):
-        let name = piece.pyStrip.strip(leading = false, chars = {'*'})
-        if name.len > 0: result[name] = fieldType
+        let name = piece.pyStrip
+        if name.len > 1 and name[^1] == '*':
+          result[name[0 .. ^2]] = fieldType
 
 proc parseEnumMembers(lines: seq[string], start, baseIndent: int): Table[string, string] =
   for line in lines[min(start, lines.len) .. ^1]:
