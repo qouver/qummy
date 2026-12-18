@@ -31,6 +31,12 @@ suite "api surface gate":
     let old = parseModule("type\n  Obj* = object\n    a, b*: int\n")
     check old.types["Obj"].members.keys == toHashSet(["b"])
 
+  test "enum member value with spaces":
+    let old = parseModule("type\n  Mode* = enum\n    mFast = foo(a, b)\n    mSlow\n")
+    check old.types["Mode"].members.keys == toHashSet(["mFast", "mSlow"])
+    let gone = parseModule("type\n  Mode* = enum\n    mSlow\n")
+    check diffModule("m.nim", old, gone).failures.anyHit("removed Mode.mFast")
+
   test "routine deprecation lifecycle":
     let old = parseModule("proc foo*(x: int): int = x\n")
     let new = parseModule("proc foo*(x: int): int {.deprecated.} = x\n")

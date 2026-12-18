@@ -383,7 +383,7 @@ proc matchObjectField(line: string): tuple[ok: bool, names, fieldType: string] =
   if ok: result = (true, line[i ..< p], rest)
 
 proc matchEnumMember(line: string): string =
-  ## ENUM_MEMBER: `^\s+(ident)\*?(?:\s*=\s*\S+)?\s*(?:#.*)?$`; the name or "".
+  ## ENUM_MEMBER: `^\s+(ident)\*?(?:\s*=\s*.+)?\s*(?:#.*)?$`; the name or "".
   let i = skipWs(line, 0)
   let stop = line.identAt(i)
   if i == 0 or stop < 0: return ""
@@ -394,11 +394,23 @@ proc matchEnumMember(line: string): string =
     t >= line.len or line[t] == '#'
   let q = skipWs(line, p)
   if q < line.len and line[q] == '=':
-    let r = skipWs(line, q + 1)
-    var t = r
-    while t < line.len and not line.isSpaceAt(t): t += line.runeLen(t)
-    if t > r and (tailOk(t) or line.find('#', r + 1) in (r + 1) ..< t):
-      return line[i ..< stop]
+    var t = skipWs(line, q + 1)
+    var hasValue = false
+    while t < line.len:
+      if line[t] == '#': break
+      if line[t] == '"':
+        t = skipString(line, t)
+        hasValue = true
+        continue
+      if line[t] == '\'':
+        let s = trySkipChar(line, t)
+        if s >= 0:
+          t = s
+          hasValue = true
+          continue
+      if not line.isSpaceAt(t): hasValue = true
+      t += line.runeLen(t)
+    if hasValue: return line[i ..< stop]
   if tailOk(p): return line[i ..< stop]
   ""
 
