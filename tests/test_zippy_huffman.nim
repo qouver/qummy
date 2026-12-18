@@ -1,6 +1,6 @@
-## DEP-001: qippy 0.10.20 counts Huffman code lengths in a uint8, so a block
+## zippy 0.10.20 counts Huffman code lengths in a uint8, so a block
 ## with more than 255 symbols at one length encodes an invalid stream
-## (guzba/qippy#111, fixed in e41dfa36, untagged). Covers the PR #111 data
+## (guzba/zippy#111, fixed in e41dfa36, untagged). Covers the PR #111 data
 ## shape at levels 6 and 9, and a BestSpeed sweep above the 2 KB compression
 ## threshold through `compressBody` (the server's own path) for gzip and zlib.
 ## Every gzip output is also checked by the system `gzip -t`, an independent
