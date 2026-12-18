@@ -27,6 +27,16 @@ suite "api surface gate":
     let new = parseModule("type\n  Obj* = object\n    a*, b*, c*: string\n")
     check diffModule("m.nim", old, new).failures.countHits("field retyped Obj.") == 3
 
+  test "unexported name in comma object field group stays private":
+    let old = parseModule("type\n  Obj* = object\n    a, b*: int\n")
+    check old.types["Obj"].members.keys == toHashSet(["b"])
+
+  test "enum member value with spaces":
+    let old = parseModule("type\n  Mode* = enum\n    mFast = foo(a, b)\n    mSlow\n")
+    check old.types["Mode"].members.keys == toHashSet(["mFast", "mSlow"])
+    let gone = parseModule("type\n  Mode* = enum\n    mSlow\n")
+    check diffModule("m.nim", old, gone).failures.anyHit("removed Mode.mFast")
+
   test "routine deprecation lifecycle":
     let old = parseModule("proc foo*(x: int): int = x\n")
     let new = parseModule("proc foo*(x: int): int {.deprecated.} = x\n")
@@ -73,6 +83,32 @@ suite "api surface gate":
     d = diffModule("m.nim", valDep, valPlain)
     check d.failures.len == 0
     check "deprecation lifted Limit" in d.deprecations[0]
+
+  test "deprecated note matches pragma tag only":
+    let gone = parseModule("")
+    let routine = parseModule("proc oldOne*(deprecatedX: int): int = deprecatedX\n")
+    var d = diffModule("m.nim", routine, gone)
+    check d.failures.countHits("removed routine oldOne") == 1
+    check not d.failures.anyHit("removed routine oldOne", "deprecated at the baseline")
+
+    let changed = parseModule("proc oldOne*(x: string): int = 1\n")
+    d = diffModule("m.nim", routine, changed)
+    check d.failures.countHits("signature changed oldOne") == 1
+    check not d.failures.anyHit("signature changed oldOne", "deprecated at the baseline")
+
+    let value = parseModule("const deprecatedLimit* = 1\n")
+    d = diffModule("m.nim", value, gone)
+    check d.failures.countHits("removed deprecatedLimit") == 1
+    check not d.failures.anyHit("removed deprecatedLimit", "deprecated at the baseline")
+
+    let typ = parseModule("type\n  deprecatedBox* = object\n    x*: int\n")
+    d = diffModule("m.nim", typ, gone)
+    check d.failures.countHits("removed type deprecatedBox") == 1
+    check not d.failures.anyHit("removed type deprecatedBox", "deprecated at the baseline")
+
+    let marked = parseModule("proc oldTwo*() {.deprecated.} = discard\n")
+    d = diffModule("m.nim", marked, gone)
+    check d.failures.anyHit("removed routine oldTwo", "deprecated at the baseline")
 
   test "qummy version exemption scoped to metrics":
     let verOld = parseModule("const qummyVersion* = \"0.11.2\"\n")
@@ -234,6 +270,26 @@ suite "api surface gate":
     let retyped = parseModule("type\n  Obj* = object\n    a*: string\n    b*: int8 = 2\n")
     d = diffModule("m.nim", new, retyped)
     check d.failures.countHits("field retyped Obj.b") == 1
+
+  test "private modules are in scope":
+    let public = toHashSet(["src/qummy.nim"])
+    let old = mods(("src/qummy/private/common.nim", parseModule("proc a*() = discard\n")))
+    let new = mods(("src/qummy/private/common.nim", parseModule("proc a*() = discard\n")))
+    let (oldMods, newMods, unlisted) = scopeModules(old, new, public)
+    check "src/qummy/private/common.nim" in oldMods
+    check "src/qummy/private/common.nim" in newMods
+    check unlisted.len == 0
+
+  test "unlisted module present in both trees reported once":
+    let public = toHashSet(["src/qummy.nim"])
+    let old = mods(("src/qummy.nim", parseModule("")),
+                   ("src/qummy/other.nim", parseModule("proc x*(): int = 1\n")))
+    let new = mods(("src/qummy.nim", parseModule("")),
+                   ("src/qummy/other.nim", parseModule("proc x*(): int = 1\n")))
+    let (oldMods, newMods, unlisted) = scopeModules(old, new, public)
+    check unlisted == @["src/qummy/other.nim"]
+    check "src/qummy/other.nim" notin oldMods
+    check "src/qummy/other.nim" notin newMods
 
   test "exact waivers scoped to baseline ref":
     let waivers = %*{"0.12.0": {"allow": ["m.nim: removed Obj.a"]}}

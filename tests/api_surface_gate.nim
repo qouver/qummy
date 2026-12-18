@@ -361,7 +361,8 @@ proc restAfterWs(s: string, j: int): tuple[ok: bool, rest: string] =
   (false, "")
 
 proc matchObjectField(line: string): tuple[ok: bool, names, fieldType: string] =
-  ## OBJECT_FIELD: `^(\s+)(ident\*?(?:\s*,\s*ident\*?)*)\*\s*:\s*(.+)$`.
+  ## OBJECT_FIELD: `^(\s+)(ident\*?(?:\s*,\s*ident\*?)*)\*\s*:\s*(.+)$`;
+  ## `names` keeps each name's export marker.
   let i = skipWs(line, 0)
   var stop = line.identAt(i)
   if i == 0 or stop < 0: return
@@ -379,10 +380,10 @@ proc matchObjectField(line: string): tuple[ok: bool, names, fieldType: string] =
   let colon = skipWs(line, p)
   if colon >= line.len or line[colon] != ':': return
   let (ok, rest) = restAfterWs(line, colon + 1)
-  if ok: result = (true, line[i ..< p - 1], rest)
+  if ok: result = (true, line[i ..< p], rest)
 
 proc matchEnumMember(line: string): string =
-  ## ENUM_MEMBER: `^\s+(ident)\*?(?:\s*=\s*\S+)?\s*(?:#.*)?$`; the name or "".
+  ## ENUM_MEMBER: `^\s+(ident)\*?(?:\s*=\s*.+)?\s*(?:#.*)?$`; the name or "".
   let i = skipWs(line, 0)
   let stop = line.identAt(i)
   if i == 0 or stop < 0: return ""
@@ -393,11 +394,23 @@ proc matchEnumMember(line: string): string =
     t >= line.len or line[t] == '#'
   let q = skipWs(line, p)
   if q < line.len and line[q] == '=':
-    let r = skipWs(line, q + 1)
-    var t = r
-    while t < line.len and not line.isSpaceAt(t): t += line.runeLen(t)
-    if t > r and (tailOk(t) or line.find('#', r + 1) in (r + 1) ..< t):
-      return line[i ..< stop]
+    var t = skipWs(line, q + 1)
+    var hasValue = false
+    while t < line.len:
+      if line[t] == '#': break
+      if line[t] == '"':
+        t = skipString(line, t)
+        hasValue = true
+        continue
+      if line[t] == '\'':
+        let s = trySkipChar(line, t)
+        if s >= 0:
+          t = s
+          hasValue = true
+          continue
+      if not line.isSpaceAt(t): hasValue = true
+      t += line.runeLen(t)
+    if hasValue: return line[i ..< stop]
   if tailOk(p): return line[i ..< stop]
   ""
 
@@ -471,8 +484,9 @@ proc parseObjectMembers(lines: seq[string], start, baseIndent: int): Table[strin
     if m.ok:
       let fieldType = normalize(m.fieldType)
       for piece in m.names.split(','):
-        let name = piece.pyStrip.strip(leading = false, chars = {'*'})
-        if name.len > 0: result[name] = fieldType
+        let name = piece.pyStrip
+        if name.len > 1 and name[^1] == '*':
+          result[name[0 .. ^2]] = fieldType
 
 proc parseEnumMembers(lines: seq[string], start, baseIndent: int): Table[string, string] =
   for line in lines[min(start, lines.len) .. ^1]:
@@ -780,7 +794,7 @@ proc diffRoutineSym(d: var ModuleDiff, name, sym: string, oldSigs, newSigs: Hash
       d.defaultChanges.add name & ": default changed " & sym &
         "\n    OLD " & sig & "\n    NEW " & newSig
     else:
-      let note = (if "deprecated" in sig: DeprecationNote else: "")
+      let note = (if hasDeprecatedPragma(sig): DeprecationNote else: "")
       d.failures.add name & ": signature changed " & sym & note & "\n    OLD " & sig
   for sigs in skeletons.values:
     for sig in sigs: d.additions.add name & ": added overload " & sym & ": " & sig.head(120)
@@ -862,7 +876,7 @@ proc diffModule*(name: string, oldS, newS: Surface,
     else:
       var note = ""
       for s in oldS.routines[sym]:
-        if "deprecated" in s: note = DeprecationNote
+        if hasDeprecatedPragma(s): note = DeprecationNote
       d.failures.add name & ": removed routine " & sym & note
   for sym in sortedItems(newS.routines.keySet - oldS.routines.keySet):
     d.additions.add name & ": added routine " & sym
@@ -883,7 +897,7 @@ proc diffModule*(name: string, oldS, newS: Surface,
       else:
         d.failures.add oldNew(name, "value changed", sym, oldVal, newVal, 160)
     else:
-      let note = (if "deprecated" in oldS.values[sym]: DeprecationNote else: "")
+      let note = (if hasDeprecatedPragma(oldS.values[sym]): DeprecationNote else: "")
       d.failures.add name & ": removed " & sym & note
   for sym in sortedItems(newS.values.keySet - oldS.values.keySet):
     d.additions.add name & ": added " & sym
@@ -908,7 +922,7 @@ proc diffModule*(name: string, oldS, newS: Surface,
       if d.failures.len == before:
         d.relocated.add name & ": relocated type " & sym & " -> " & target & " (re-exported)"
     else:
-      let note = (if "deprecated" in oldS.types[sym].sig: DeprecationNote else: "")
+      let note = (if hasDeprecatedPragma(oldS.types[sym].sig): DeprecationNote else: "")
       d.failures.add name & ": removed type " & sym & note
   for sym in sortedItems(newS.types.keySet - oldS.types.keySet):
     d.additions.add name & ": added type " & sym
@@ -927,6 +941,18 @@ proc applyWaivers*(failures: seq[string], baselineRef: string,
   for item in failures:
     if item in allowed: result.waived.add item
     else: result.remaining.add item
+
+proc scopeModules*(allOld, allNew: Modules,
+                   public: HashSet[string]): tuple[oldMods, newMods: Modules,
+                                                   unlisted: seq[string]] =
+  ## Split extracted modules into gate scope. Public and private modules are
+  ## diffed; other candidate modules are reported once as unlisted.
+  for p, s in allNew:
+    if p in public or p.startsWith(PrivatePrefix): result.newMods[p] = s
+    else: result.unlisted.add p
+  result.unlisted.sort
+  for p, s in allOld:
+    if p notin result.unlisted: result.oldMods[p] = s
 
 # CLI ------------------------------------------------------------------------
 
@@ -1005,15 +1031,8 @@ proc main(): int =
   let allOld = extract(repo, oldRef, tmp / "old")
   let allNew = extract(repo, newRef, tmp / "new")
   removeDir(tmp)
-  let public = publicModules()
-  var oldMods, newMods: Modules
-  var unlisted: seq[string]
-  for p, s in allOld:
-    if not p.startsWith(PrivatePrefix): oldMods[p] = s
-  for p, s in allNew:
-    if p in public: newMods[p] = s
-    elif not p.startsWith(PrivatePrefix): unlisted.add p
-  unlisted.sort
+  let (oldMods, newMods, unlisted) =
+    scopeModules(allOld, allNew, publicModules())
 
   var failures, additions, defaultChanges, deprecations, relocated: seq[string]
   var names: HashSet[string]
