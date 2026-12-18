@@ -271,6 +271,15 @@ suite "api surface gate":
     d = diffModule("m.nim", new, retyped)
     check d.failures.countHits("field retyped Obj.b") == 1
 
+  test "private modules are in scope":
+    let public = toHashSet(["src/qummy.nim"])
+    let old = mods(("src/qummy/private/common.nim", parseModule("proc a*() = discard\n")))
+    let new = mods(("src/qummy/private/common.nim", parseModule("proc a*() = discard\n")))
+    let (oldMods, newMods, unlisted) = scopeModules(old, new, public)
+    check "src/qummy/private/common.nim" in oldMods
+    check "src/qummy/private/common.nim" in newMods
+    check unlisted.len == 0
+
   test "unlisted module present in both trees reported once":
     let public = toHashSet(["src/qummy.nim"])
     let old = mods(("src/qummy.nim", parseModule("")),

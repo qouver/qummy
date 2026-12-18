@@ -945,11 +945,11 @@ proc applyWaivers*(failures: seq[string], baselineRef: string,
 proc scopeModules*(allOld, allNew: Modules,
                    public: HashSet[string]): tuple[oldMods, newMods: Modules,
                                                    unlisted: seq[string]] =
-  ## Split extracted modules into gate scope. Non-public modules in the
-  ## candidate tree are reported once as unlisted.
+  ## Split extracted modules into gate scope. Public and private modules are
+  ## diffed; other candidate modules are reported once as unlisted.
   for p, s in allNew:
-    if p in public: result.newMods[p] = s
-    elif not p.startsWith(PrivatePrefix): result.unlisted.add p
+    if p in public or p.startsWith(PrivatePrefix): result.newMods[p] = s
+    else: result.unlisted.add p
   result.unlisted.sort
   for p, s in allOld:
     if p notin result.unlisted: result.oldMods[p] = s
