@@ -3,7 +3,7 @@ when not defined(qummyNoWorkers):
 
 include qummy
 import qummy/private/[http_parse, http_conn, ws_conn]
-import std/[deques, random, tables]
+import std/[algorithm, deques, os, random, tables]
 from std/strutils import toLowerAscii
 from std/times import getTime, toUnix
 
@@ -18,6 +18,28 @@ proc popLaneTask(server: Server): WorkerTask =
   ## queue by hand. Single-threaded here, so no lane lock is needed.
   server.impl.lanes[0].queue.popFirst()
 
+proc replayHandler(request: Request) =
+  discard
+
+proc replayCorpus() =
+  ## Replay every committed seed before the random loops, so an input that
+  ## once found a bug runs again on every CI run.
+  let dir = currentSourcePath().parentDir / "corpus" / "recv"
+  doAssert dirExists(dir), "missing corpus directory: " & dir
+  var paths: seq[string]
+  for path in walkFiles(dir / "*"):
+    paths.add path
+  paths.sort()
+  doAssert paths.len > 0, "empty corpus directory: " & dir
+  for path in paths:
+    echo "Replaying recv corpus seed: ", path.extractFilename
+    let dataEntry = DataEntry(kind: ClientSocketEntry)
+    dataEntry.recvBuf = readFile(path)
+    dataEntry.bytesReceived = dataEntry.recvBuf.len
+    let server = newServer(replayHandler)
+    discard server.afterRecvHttp(1.SocketHandle, dataEntry)
+    server.close()
+
 proc randomWhitespace(): string =
   let len = rand(0 ..< 10)
   for i in 0 ..< len:
@@ -27,6 +49,8 @@ proc randomAsciiString(): string =
   let len = rand(0 ..< 20)
   for i in 0 ..< len:
     result &= rand(33 .. 126).char
+
+replayCorpus()
 
 block:
   echo "Fuzzing headerContainsToken"
