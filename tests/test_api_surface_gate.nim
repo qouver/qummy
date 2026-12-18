@@ -271,6 +271,17 @@ suite "api surface gate":
     d = diffModule("m.nim", new, retyped)
     check d.failures.countHits("field retyped Obj.b") == 1
 
+  test "unlisted module present in both trees reported once":
+    let public = toHashSet(["src/qummy.nim"])
+    let old = mods(("src/qummy.nim", parseModule("")),
+                   ("src/qummy/other.nim", parseModule("proc x*(): int = 1\n")))
+    let new = mods(("src/qummy.nim", parseModule("")),
+                   ("src/qummy/other.nim", parseModule("proc x*(): int = 1\n")))
+    let (oldMods, newMods, unlisted) = scopeModules(old, new, public)
+    check unlisted == @["src/qummy/other.nim"]
+    check "src/qummy/other.nim" notin oldMods
+    check "src/qummy/other.nim" notin newMods
+
   test "exact waivers scoped to baseline ref":
     let waivers = %*{"0.12.0": {"allow": ["m.nim: removed Obj.a"]}}
     var r = applyWaivers(@["m.nim: removed Obj.a"], "0.12.0", waivers)

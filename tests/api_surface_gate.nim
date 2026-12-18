@@ -942,6 +942,18 @@ proc applyWaivers*(failures: seq[string], baselineRef: string,
     if item in allowed: result.waived.add item
     else: result.remaining.add item
 
+proc scopeModules*(allOld, allNew: Modules,
+                   public: HashSet[string]): tuple[oldMods, newMods: Modules,
+                                                   unlisted: seq[string]] =
+  ## Split extracted modules into gate scope. Non-public modules in the
+  ## candidate tree are reported once as unlisted.
+  for p, s in allNew:
+    if p in public: result.newMods[p] = s
+    elif not p.startsWith(PrivatePrefix): result.unlisted.add p
+  result.unlisted.sort
+  for p, s in allOld:
+    if p notin result.unlisted: result.oldMods[p] = s
+
 # CLI ------------------------------------------------------------------------
 
 const
@@ -1019,15 +1031,8 @@ proc main(): int =
   let allOld = extract(repo, oldRef, tmp / "old")
   let allNew = extract(repo, newRef, tmp / "new")
   removeDir(tmp)
-  let public = publicModules()
-  var oldMods, newMods: Modules
-  var unlisted: seq[string]
-  for p, s in allOld:
-    if not p.startsWith(PrivatePrefix): oldMods[p] = s
-  for p, s in allNew:
-    if p in public: newMods[p] = s
-    elif not p.startsWith(PrivatePrefix): unlisted.add p
-  unlisted.sort
+  let (oldMods, newMods, unlisted) =
+    scopeModules(allOld, allNew, publicModules())
 
   var failures, additions, defaultChanges, deprecations, relocated: seq[string]
   var names: HashSet[string]
