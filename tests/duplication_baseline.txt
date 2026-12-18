@@ -1,0 +1,32 @@
+# Test duplication ratchet: duplicated normalized lines per test file
+# over >= 10-line sliding windows within tests/
+# only. A listed file may not exceed its count; every other file must have 0.
+# Lower or delete rows, never raise them. Written by:
+# nim r tests/quality_gate.nim --write-baseline
+# file duplicated-lines
+tests/api_surface_gate.nim 14
+tests/nim_lexer.nim 14
+tests/test_fileloggers.nim 34
+tests/test_inline_handler.nim 10
+tests/test_max_queued_tasks.nim 16
+tests/test_multi_reactor.nim 10
+tests/test_overlappingrecv.nim 33
+tests/test_overload_shedding.nim 20
+tests/test_rfc6455_4_2_2_handshake.nim 11
+tests/test_rfc6455_5_2_frame_length.nim 13
+tests/test_rfc6455_5_4_control_frames.nim 10
+tests/test_rfc6455_5_6_utf8.nim 13
+tests/test_rfc6455_7_4_close_frame.nim 13
+tests/test_rfc9112_6_3_body_length.nim 24
+tests/test_routers.nim 20
+tests/test_websocket_app_close_never_reads.nim 30
+tests/test_websocket_awaiting_dispatch_cap.nim 24
+tests/test_websocket_claim_yield.nim 24
+tests/test_websocket_duplicate_tasks.nim 24
+tests/test_websocket_idle_and_drain.nim 10
+tests/test_websocket_inbound_queue_bound.nim 19
+tests/test_websocket_never_reads.nim 30
+tests/test_websocket_queue_full_close.nim 21
+tests/test_websocket_stale_handle.nim 12
+tests/test_websocket_task_queue_never_reads.nim 32
+tests/test_worker_lanes.nim 16

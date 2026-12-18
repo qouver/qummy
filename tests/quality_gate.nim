@@ -3,6 +3,8 @@
 ## Enforces SonarQube "Clean as You Code" rules with the Nim stdlib only:
 ##   QG-FILE-LENGTH  : Post-A4 baseline line ceilings and strict <= 600 limit on new modules.
 ##   QG-DUPLICATION  : < 3.0% duplicated normalized lines across >= 10-line sliding windows.
+##   QG-TEST-DUPLICATION : Per-file duplicated lines in tests/ may not exceed
+##                     tests/duplication_baseline.txt (ratchet).
 ##   QG-TODO         : Zero TODO / FIXME / XXX markers in src/.
 ##   QG-BARE-DISCARD : Zero bare `discard` without inline `#` justification in new modules.
 ##   QG-COMPLEXITY   : Per-proc cyclomatic <= 25, cognitive <= 15, nesting <= 4;
@@ -29,6 +31,7 @@ const
   CognitiveLimit* = 15
   NestingLimit* = 4
   ComplexityBaselinePath* = "tests/complexity_baseline.txt"
+  DupBaselinePath* = "tests/duplication_baseline.txt"
 
 # Legacy modules retain "baseline" scope (exempt from QG-BARE-DISCARD).
 # Sub-600 legacy modules are capped at NewModuleMaxLines; the seven larger
@@ -67,6 +70,7 @@ type
     violations*: seq[Violation]
     procs*: seq[ProcMetrics]
     procsFrozen*: int
+    testDupCounts*: Table[string, int]
 
   CliResult* = object
     code*: int
@@ -126,20 +130,28 @@ proc cmpParts*(a, b: seq[string]): int =
     if c != 0: return c
   cmp(a.len, b.len)
 
+proc walkNimFiles(root, subdir, prefix: string): seq[tuple[rel, abs: string]] =
+  ## Sorted (posix_rel_path, abs_path) pairs for *.nim under root/subdir.
+  let base = root / subdir
+  if not dirExists(base): return
+  var found: seq[seq[string]]
+  for path in walkDirRec(base, yieldFilter = {pcFile, pcLinkToFile}):
+    if path.endsWith(".nim") and fileExists(path):
+      found.add relativePath(path, base).split(DirSep)
+  found.sort(cmpParts)
+  for parts in found:
+    result.add (prefix & parts.join("/"), base / parts.join($DirSep))
+
 proc discoverSourceFiles*(root: string): seq[tuple[rel, abs: string]] =
   ## Sorted (posix_rel_path, abs_path) pairs for src/qummy.nim and src/qummy/**/*.nim.
   let entry = root / "src" / "qummy.nim"
   if fileExists(entry):
     result.add ("src/qummy.nim", entry)
-  let pkgDir = root / "src" / "qummy"
-  if dirExists(pkgDir):
-    var found: seq[seq[string]]
-    for path in walkDirRec(pkgDir, yieldFilter = {pcFile, pcLinkToFile}):
-      if path.endsWith(".nim") and fileExists(path):
-        found.add relativePath(path, pkgDir).split(DirSep)
-    found.sort(cmpParts)
-    for parts in found:
-      result.add ("src/qummy/" & parts.join("/"), pkgDir / parts.join($DirSep))
+  result.add walkNimFiles(root, "src/qummy", "src/qummy/")
+
+proc discoverTestFiles*(root: string): seq[tuple[rel, abs: string]] =
+  ## Sorted (posix_rel_path, abs_path) pairs for tests/**/*.nim.
+  result = walkNimFiles(root, "tests", "tests/")
 
 # Rules ----------------------------------------------------------------------
 
@@ -199,16 +211,19 @@ proc checkBareDiscard(relPath: string, lines: seq[ParsedLine]): seq[Violation] =
 
 proc pct(x: float, digits: int): string = formatFloat(x, ffDecimal, digits)
 
-proc checkDuplication(files: seq[(string, seq[ParsedLine])]):
-    tuple[total, duplicated: int, ratio: float, violations: seq[Violation]] =
-  var normByFile: Table[string, seq[(int, string)]]
+type DupScan = object
+  normByFile: Table[string, seq[(int, string)]]
+  dupIdx: Table[string, HashSet[int]]
+  total, duplicated: int
+
+proc scanDuplication(files: seq[(string, seq[ParsedLine])]): DupScan =
   var windows: Table[seq[string], seq[(string, int)]]
   for (relPath, lines) in files:
     var norm: seq[(int, string)]
     for pl in lines:
       let normalized = collapseSpaces(pyStrip(pl.code))
       if normalized.len > 0: norm.add (pl.lineno, normalized)
-    normByFile[relPath] = norm
+    result.normByFile[relPath] = norm
     result.total += norm.len
     if norm.len >= DuplicationWindowLines:
       for startIdx in 0 .. norm.len - DuplicationWindowLines:
@@ -216,25 +231,30 @@ proc checkDuplication(files: seq[(string, seq[ParsedLine])]):
         for k in startIdx ..< startIdx + DuplicationWindowLines: key.add norm[k][1]
         windows.mgetOrPut(key, @[]).add (relPath, startIdx)
 
-  var dupIdx: Table[string, HashSet[int]]
   for locs in windows.values:
     if locs.len >= 2:
       for (relPath, startIdx) in locs:
         for idx in startIdx ..< startIdx + DuplicationWindowLines:
-          dupIdx.mgetOrPut(relPath, initHashSet[int]()).incl idx
+          result.dupIdx.mgetOrPut(relPath, initHashSet[int]()).incl idx
 
-  for idxs in dupIdx.values: result.duplicated += idxs.len
+  for idxs in result.dupIdx.values: result.duplicated += idxs.len
+
+proc checkDuplication(files: seq[(string, seq[ParsedLine])]):
+    tuple[total, duplicated: int, ratio: float, violations: seq[Violation]] =
+  let scan = scanDuplication(files)
+  result.total = scan.total
+  result.duplicated = scan.duplicated
   result.ratio = (if result.total > 0: result.duplicated / result.total * 100.0 else: 0.0)
   if result.ratio < DuplicationMaxPct: return
 
-  var paths = toSeq(dupIdx.keys)
+  var paths = toSeq(scan.dupIdx.keys)
   paths.sort()
   for relPath in paths:
-    var idxs = toSeq(dupIdx[relPath].items)
+    var idxs = toSeq(scan.dupIdx[relPath].items)
     if idxs.len == 0: continue
     idxs.sort()
     let scope = classifyFile(relPath).scope
-    let norm = normByFile[relPath]
+    let norm = scan.normByFile[relPath]
     # Merge contiguous duplicated normalized-line indices into spans.
     var spans: seq[(int, int)]
     var spanStart = idxs[0]
@@ -411,6 +431,62 @@ proc checkComplexity(procs: seq[ProcMetrics],
             (if frozen: " (frozen)" else: ""),
           scope: (if frozen: "baseline" else: "new"))
 
+# Test duplication ratchet -------------------------------------------------
+
+proc countTestDuplication(root: string):
+    tuple[counts, firstLine: Table[string, int]] =
+  let testFiles = discoverTestFiles(root)
+  if testFiles.len == 0: return
+  var parsed: seq[(string, seq[ParsedLine])]
+  for (relPath, absPath) in testFiles:
+    parsed.add (relPath, parseNimLines(readFile(absPath)))
+  let scan = scanDuplication(parsed)
+  for relPath, idxs in scan.dupIdx:
+    if idxs.len == 0: continue
+    result.counts[relPath] = idxs.len
+    var minIdx = high(int)
+    for idx in idxs:
+      if idx < minIdx: minIdx = idx
+    result.firstLine[relPath] = scan.normByFile[relPath][minIdx][0]
+
+proc loadDupBaseline*(path: string): Table[string, int] =
+  ## Parses "<file> <duplicated-lines>" lines.
+  if not fileExists(path): return
+  for line in readFile(path).splitLines:
+    let s = line.strip
+    if s.len == 0 or s.startsWith("#"): continue
+    let f = strutils.splitWhitespace(s)
+    if f.len == 2:
+      result[f[0]] = parseInt(f[1])
+
+proc formatDupBaseline*(counts: Table[string, int]): string =
+  result = "# Test duplication ratchet: duplicated normalized lines per test file\n" &
+    "# over >= " & $DuplicationWindowLines & "-line sliding windows within tests/\n" &
+    "# only. A listed file may not exceed its count; every other file must have 0.\n" &
+    "# Lower or delete rows, never raise them. Written by:\n" &
+    "# nim r tests/quality_gate.nim --write-baseline\n" &
+    "# file duplicated-lines\n"
+  var paths = toSeq(counts.keys)
+  paths.sort()
+  for relPath in paths:
+    if counts[relPath] > 0:
+      result.add relPath & " " & $counts[relPath] & "\n"
+
+proc checkTestDuplication(counts, firstLine: Table[string, int],
+                          baseline: Table[string, int]): seq[Violation] =
+  var paths = toSeq(counts.keys)
+  paths.sort()
+  for relPath in paths:
+    let actual = counts[relPath]
+    let recorded = baseline.getOrDefault(relPath, 0)
+    if actual > recorded:
+      let frozen = relPath in baseline
+      result.add Violation(ruleId: "QG-TEST-DUPLICATION",
+        location: relPath & ":" & $firstLine[relPath],
+        actualVsLimit: $actual & " duplicated lines vs <= " & $recorded &
+          (if frozen: " (baseline)" else: ""),
+        scope: (if frozen: "baseline" else: "new"))
+
 proc runGate*(root: string): GateReport =
   ## Runs all deterministic quality-gate checks against `root`.
   let sources = discoverSourceFiles(root)
@@ -432,6 +508,10 @@ proc runGate*(root: string): GateReport =
   let baseline = loadBaseline(root / ComplexityBaselinePath)
   result.procsFrozen = baseline.len
   result.violations.add checkComplexity(result.procs, baseline)
+  let testDup = countTestDuplication(root)
+  result.testDupCounts = testDup.counts
+  result.violations.add checkTestDuplication(testDup.counts, testDup.firstLine,
+    loadDupBaseline(root / DupBaselinePath))
   result.filesChecked = sources.len
   result.totalCodeLines = dup.total
   result.duplicatedLines = dup.duplicated
@@ -453,8 +533,8 @@ proc runCli*(args: seq[string]): CliResult =
         "\nQummy deterministic quality gate.\n\n" &
         "options:\n  --root ROOT       Repository root directory containing " &
         "src/qummy.nim and src/qummy/*.nim\n" &
-        "  --write-baseline  Freeze today's over-limit procs into " &
-        ComplexityBaselinePath & "\n")
+        "  --write-baseline  Freeze today's over-limit procs and test duplication " &
+        "counts into " & ComplexityBaselinePath & " and " & DupBaselinePath & "\n")
     elif a == "--write-baseline":
       writeBaseline = true
     elif a == "--root" and i + 1 < args.len:
@@ -472,8 +552,13 @@ proc runCli*(args: seq[string]): CliResult =
     let text = formatBaseline(report.procs)
     createDir((root / ComplexityBaselinePath).parentDir)
     writeFile(root / ComplexityBaselinePath, text)
+    let dupText = formatDupBaseline(report.testDupCounts)
+    createDir((root / DupBaselinePath).parentDir)
+    writeFile(root / DupBaselinePath, dupText)
     return CliResult(stdout: "quality_gate: froze " &
-      $report.procs.countIt(it.overLimit) & " procs in " & ComplexityBaselinePath & "\n")
+      $report.procs.countIt(it.overLimit) & " procs in " & ComplexityBaselinePath &
+      "\nquality_gate: froze " & $report.testDupCounts.len &
+      " test files in " & DupBaselinePath & "\n")
   let complexityLine = "quality_gate complexity: " & $report.procs.len &
     " procs scanned, " & $report.procsFrozen & " frozen in " & ComplexityBaselinePath & "\n"
   if report.passed:
