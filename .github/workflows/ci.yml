@@ -100,7 +100,8 @@ jobs:
         run: nimble test
       - name: Run the fuzzers
         # `nimble test` only runs `tests/test_*.nim`, so the fuzzers and the
-        # parser smoke suite run here explicitly.
+        # parser smoke suite run here explicitly. Both fuzzers replay the
+        # committed seeds under tests/corpus/ before their random loops.
         run: |
           set -euo pipefail
           nim c -r -d:qummyNoWorkers tests/fuzz_recv.nim
