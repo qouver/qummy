@@ -4,6 +4,15 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.14.2 - 2026-12-19
+
+Patch release. Adds an opt-in SO_REUSEPORT for overlapping restarts on Linux.
+
+- `ServerConfig.reusePort` (default `false`). Set it to `true` on Linux with
+  `ioThreads = 1` to set `SO_REUSEPORT` so overlapping restarts can bind the
+  same port (issue #54). While it is on, any process of the same user can bind
+  the port.
+
 ## 0.14.1 - 2026-12-16
 
 Patch release. Adds an opt-out for the signal handlers and moves the

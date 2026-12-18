@@ -253,6 +253,10 @@ type
       ## 0.0 skips the drain: `close()` tears connections down at once.
     installSignalHandlers*: bool = true
       ## false: `serve` and `serveUnix` leave SIGTERM and SIGHUP to the caller.
+    reusePort*: bool = false
+      ## Sets `SO_REUSEPORT` on Linux even with `ioThreads = 1`, so overlapping
+      ## restarts can bind the same port. While the option is on, any process
+      ## of the same user can bind the port silently.
     fileTransferTimeout*: float64 = 300.0
     trustedProxies*: seq[string] = @[]
       ## CIDR blocks (or the literal `"unix"`) whose `X-Forwarded-For` is read.
