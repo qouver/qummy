@@ -120,6 +120,16 @@ means "shut down gracefully", not "reload". On Windows the library installs
 no console handler (`SetConsoleCtrlHandler` is out of scope); call
 `close()` from application code.
 
+## Overlapping restarts
+
+On Linux, set `ServerConfig.reusePort = true` when `ioThreads = 1` so a new
+process can bind the port before the old process exits. Both processes must
+enable it (or use `ioThreads > 1`), and the kernel distributes new
+connections across them. The trade-off is that any process of the same user
+can bind the port while the option is on, so enable it only where overlapping
+restarts need it. Send SIGTERM to the old process after the new process is
+ready. Readiness then answers 503 and the old process drains.
+
 ## Probes
 
 Mount `healthHandler` (liveness) and `readinessHandler` (readiness).

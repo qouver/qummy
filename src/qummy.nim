@@ -120,7 +120,7 @@ proc serve*(
   try:
     when defined(linux) and not defined(nimdoc):
       let
-        reusePort = server.config.ioThreads > 1
+        reusePort = server.config.reusePort or server.config.ioThreads > 1
         (_, listenerDomain) = listenerBindTarget(address)
       server.impl.reactors[0].socket = createListenerSocket(address, port, reusePort)
       let boundPort =
