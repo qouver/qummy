@@ -17,6 +17,8 @@ type
     reason*: string     ## log message for a reject; "" logs nothing
     consumed*: int      ## bytes taken from the front of the input buffer
     sendContinue*: bool ## head accepted: send 100 Continue before the body
+    bodyStart*: int     ## fixed body complete: input offset of the body bytes
+    bodyLen*: int       ## fixed body complete: body byte count
 
 proc needMore(consumed = 0): ParseVerdict {.inline.} =
   ParseVerdict(kind: pvNeedMoreData, consumed: consumed)
@@ -547,10 +549,11 @@ proc parseRequestBody*(
   if available < state.contentLength:
     return needMore()
   let contentLength = state.contentLength
-  if contentLength > 0:
-    state.body.setLen(contentLength)
-    copyMem(state.body[0].addr, buf[start].addr, contentLength)
-  done(contentLength)
+  # Leave the fixed-length body in the input buffer: the caller moves the
+  # receive buffer when it holds only the body, and copies otherwise.
+  result = done(contentLength)
+  result.bodyStart = start
+  result.bodyLen = contentLength
 
 proc parseRequest*(
   buf: string, bytesReceived: int, state: var IncomingRequestState,

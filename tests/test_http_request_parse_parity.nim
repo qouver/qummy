@@ -23,6 +23,15 @@ proc headerPairs(headers: HttpHeaders): seq[(string, string)] =
   for (k, v) in headers:
     result.add (k, v)
 
+proc pureBody(
+  wire: string, verdict: ParseVerdict, state: IncomingRequestState
+): string =
+  ## Fixed bodies stay in the input buffer; chunked bodies are in state.
+  if verdict.bodyLen > 0:
+    wire[verdict.bodyStart ..< verdict.bodyStart + verdict.bodyLen]
+  else:
+    state.body
+
 proc checkParity(label, wire: string) =
   var state = IncomingRequestState()
   let pure = parseRequest(wire, wire.len, state, maxHeadersLen, maxBodyLen)
@@ -42,7 +51,7 @@ proc checkParity(label, wire: string) =
     doAssert parsed.uri == state.uri, label
     doAssert parsed.path == state.path, label
     doAssert parsed.httpVersion == state.httpVersion, label
-    doAssert parsed.body == state.body, label
+    doAssert parsed.body == pureBody(wire, pure, state), label
     doAssert headerPairs(parsed.headers) == headerPairs(state.headers), label
     doAssert dataEntry.bytesReceived == wire.len - pure.consumed,
       label & ": remaining " & $dataEntry.bytesReceived
@@ -171,10 +180,29 @@ block: # pipelined requests
   doAssert reactor.parseRequests(SocketHandle(1), dataEntry, parsedSecond) ==
     prDispatched
   doAssert parsedSecond.path == secondState.path
-  doAssert parsedSecond.body == secondState.body
+  doAssert parsedSecond.body == pureBody(rest, secondPure, secondState)
   doAssert dataEntry.bytesReceived == rest.len - secondPure.consumed
+  doAssert dataEntry.recvBuf.len == 0,
+    "a full fixed body must move the receive buffer"
   reactor.releaseRequest(parsedSecond)
   echo "  pipelined requests match the existing path"
+
+block: # a full fixed body moves the receive buffer instead of copying
+  let wire =
+    "POST /move HTTP/1.1\r\nHost: l\r\nContent-Length: 5\r\n\r\nhello"
+  let dataEntry = DataEntry(kind: ClientSocketEntry)
+  dataEntry.recvBuf = newString(wire.len)
+  copyMem(dataEntry.recvBuf[0].addr, wire[0].unsafeAddr, wire.len)
+  dataEntry.bytesReceived = wire.len
+  var parsed: Request
+  doAssert reactor.parseRequests(SocketHandle(1), dataEntry, parsed) ==
+    prDispatched
+  doAssert parsed.body == "hello"
+  doAssert dataEntry.bytesReceived == 0
+  doAssert dataEntry.recvBuf.len == 0,
+    "a full fixed body must move the receive buffer"
+  reactor.releaseRequest(parsed)
+  echo "  full fixed body moves recvBuf into the request body"
 
 server.close()
 echo "test_http_request_parse_parity: PASS"

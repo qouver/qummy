@@ -223,21 +223,37 @@ proc parseRequests*(
     var rejectStatus: ParseResult
     reactor.applyReject(clientSocket, dataEntry, verdict, rejectStatus)
     return rejectStatus
-  if verdict.consumed > 0:
-    dataEntry.consumeRecvBuf(verdict.consumed)
   if verdict.kind == pvNeedMoreData:
+    if verdict.consumed > 0:
+      dataEntry.consumeRecvBuf(verdict.consumed)
     return prWaitForData
 
-  let fixedBody = not dataEntry.requestState.chunked and
-    dataEntry.requestState.contentLength > 0
-  # Shrink oversized recvBuf back to initial size when only a small
-  # remainder stays buffered.
-  if fixedBody and dataEntry.bytesReceived > 0 and
-    dataEntry.bytesReceived <= initialRecvBufLen and
-    dataEntry.recvBuf.len > recvBufReclaimThreshold:
-    var fresh = reactor.acquireRecvBuf()
-    copyMem(fresh[0].addr, dataEntry.recvBuf[0].addr, dataEntry.bytesReceived)
-    dataEntry.recvBuf = move fresh
+  if dataEntry.requestState.chunked:
+    if verdict.consumed > 0:
+      dataEntry.consumeRecvBuf(verdict.consumed)
+  elif verdict.bodyLen > 0:
+    let bodyStart = verdict.bodyStart
+    let bodyLen = verdict.bodyLen
+    if bodyStart == 0 and bodyLen == dataEntry.bytesReceived:
+      # Move a full body directly instead of copying it. The moved buffer
+      # becomes the body, leaving recvBuf empty for the next Read.
+      dataEntry.requestState.body = move dataEntry.recvBuf
+      dataEntry.bytesReceived = 0
+    else:
+      dataEntry.requestState.body.setLen(bodyLen)
+      copyMem(
+        dataEntry.requestState.body[0].addr,
+        dataEntry.recvBuf[bodyStart].addr,
+        bodyLen
+      )
+      dataEntry.consumeRecvBuf(bodyStart + bodyLen)
+      # Shrink oversized recvBuf back to initial size when only a small
+      # remainder stays buffered.
+      if dataEntry.recvBuf.len > recvBufReclaimThreshold and
+        dataEntry.bytesReceived <= initialRecvBufLen:
+        var fresh = reactor.acquireRecvBuf()
+        copyMem(fresh[0].addr, dataEntry.recvBuf[0].addr, dataEntry.bytesReceived)
+        dataEntry.recvBuf = move fresh
 
   parsedRequest = reactor.popRequest(clientSocket, dataEntry)
   prDispatched

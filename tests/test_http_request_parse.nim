@@ -63,6 +63,20 @@ block: # valid request
   doAssert state.headersParsed
   echo "  valid request: complete"
 
+block: # fixed body returns offset and length
+  let
+    head = "POST /echo HTTP/1.1\r\nHost: l\r\nContent-Length: 5\r\n\r\n"
+    wire = head & "hello"
+  let (verdict, state) = parseOnce(wire)
+  doAssert verdict.kind == pvComplete
+  doAssert verdict.consumed == wire.len
+  doAssert verdict.bodyStart == head.len
+  doAssert verdict.bodyLen == 5
+  doAssert state.body == ""
+  doAssert wire[verdict.bodyStart ..< verdict.bodyStart + verdict.bodyLen] ==
+    "hello"
+  echo "  fixed body: offset and length returned, bytes left in input"
+
 block: # bad request line
   for (label, wire, status, reasonPart) in [
     ("leading space", " GET / HTTP/1.1\r\nHost: l\r\n\r\n", 400,
@@ -181,8 +195,12 @@ block: # pipelined requests
   let (secondVerdict, secondState) = parseOnce(rest)
   doAssert secondVerdict.kind == pvComplete
   doAssert secondVerdict.consumed == second.len
+  doAssert secondVerdict.bodyStart == second.len - 3
+  doAssert secondVerdict.bodyLen == 3
   doAssert secondState.path == "/b"
-  doAssert secondState.body == "xyz"
+  doAssert secondState.body == ""
+  doAssert rest[secondVerdict.bodyStart ..< secondVerdict.bodyStart +
+    secondVerdict.bodyLen] == "xyz"
   echo "  pipelined requests: first consumed, second complete"
 
 block: # incremental header arrival
