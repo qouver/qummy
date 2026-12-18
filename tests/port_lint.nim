@@ -12,7 +12,8 @@
 ## str semantics so results match the former tests/port_lint.py.
 
 import std/[algorithm, os, sets, strutils, tables, unicode]
-from ./quality_gate import pyIsSpace, pyIsWord, pyReadText, pySplitLines
+from ./quality_gate import pyIsSpace, pyIsWord, pyReadText
+from ./nim_lexer import isCh, parseNimLines, stripNimLine
 
 const
   Root* = currentSourcePath().parentDir.parentDir
@@ -21,33 +22,7 @@ const
 
 proc stripCode*(line: string): string =
   ## Remove string literals and trailing `#` comments.
-  var i = 0
-  while i < line.len:
-    if line.continuesWith("\"\"\"", i):
-      # Triple-quoted: skip to the closing `"""` plus any trailing quotes;
-      # an unterminated one runs to the end of the line.
-      var j = line.find("\"\"\"", i + 3)
-      result.add "\"\""
-      if j < 0: return
-      j += 3
-      while j < line.len and line[j] == '"': inc j
-      i = j
-      continue
-    if line[i] == '"':
-      # `"(?:[^"\\]|\\.)*"`: an unterminated literal is left as is.
-      var j = i + 1
-      while j < line.len and line[j] != '"':
-        j += (if line[j] == '\\': 2 else: 1)
-      if j < line.len:
-        result.add "\"\""
-        i = j + 1
-        continue
-    if line[i] == '#': return
-    result.add line[i]
-    inc i
-
-proc isCh(rs: seq[Rune], i: int, ch: char): bool =
-  i >= 0 and i < rs.len and int(rs[i]) == ord(ch)
+  stripNimLine(line)
 
 proc isDigitAt(rs: seq[Rune], i: int): bool =
   i < rs.len and int(rs[i]) < 128 and char(int(rs[i])) in Digits
@@ -100,10 +75,10 @@ proc scanPorts*(testsDir = Root / "tests"):
   files.sort(proc (a, b: string): int = cmp(a.extractFilename, b.extractFilename))
   for path in files:
     let name = path.extractFilename
-    for idx, line in pySplitLines(pyReadText(path)):
-      for port in findPorts(stripCode(line)):
+    for line in parseNimLines(pyReadText(path)):
+      for port in findPorts(line.maskedCode):
         if port notin RangeLo..RangeHi:
-          result.outOfRange.add "tests/" & name & ":" & $(idx + 1) & ": " & $port
+          result.outOfRange.add "tests/" & name & ":" & $line.lineno & ": " & $port
           continue
         result.owners.mgetOrPut(port, initHashSet[string]()).incl name
 
