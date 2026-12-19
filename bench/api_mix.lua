@@ -1,15 +1,18 @@
--- Five API-mix scenarios for bench/run_api.sh. The scenario comes from the
+-- Six API-mix scenarios for bench/run_api.sh. The scenario comes from the
 -- SCENARIO env var, which run_api.sh exports: wrk 4.x never sets a global `arg`.
 --
---   hello  GET /            26-byte body, the syscall floor
---   json   GET /json        ~1 KiB fixed JSON body, a typical API read
---   echo   POST /echo       fixed 4 KiB JSON body, request-body framing
---   mix    70/20/10 rotation of hello/json/echo per connection, counter-based
---          (not math.random) so runs are reproducible
---   churn  GET / with Connection: close, one connection per request
+--   hello     GET /            26-byte body, the syscall floor
+--   json      GET /json        ~1 KiB fixed JSON body, a typical API read
+--   echo      POST /echo       fixed 4 KiB JSON body, request-body framing
+--   mix       70/20/10 rotation of hello/json/echo per connection, counter-based
+--             (not math.random) so runs are reproducible
+--   pipeline  16 GET / requests pipelined per connection in one write
+--   churn     GET / with Connection: close, one connection per request
 --
 -- The echo body is generated once here, deterministically, so every run posts
 -- the same 4096 bytes.
+
+local pipeline_depth = 16 -- depth 16: one batch of sixteen GET / requests per connection
 
 local scenario = os.getenv("SCENARIO") or "hello"
 
@@ -29,10 +32,11 @@ local churn_headers = { ["Connection"] = "close" }
 -- state, so this rotates 7x hello, 2x json, 1x echo per connection thread.
 local counter = 0
 
-local valid = { hello = true, json = true, echo = true, mix = true, churn = true }
+local valid = { hello = true, json = true, echo = true, mix = true,
+                pipeline = true, churn = true }
 if not valid[scenario] then
   error("api_mix.lua: unknown scenario '" .. scenario ..
-        "' (expected hello, json, echo, mix or churn)")
+        "' (expected hello, json, echo, mix, pipeline or churn)")
 end
 
 -- Request strings are built once per wrk thread in init(), not per request:
@@ -44,6 +48,7 @@ function init(args)
   formatted.json = wrk.format("GET", "/json")
   formatted.echo = wrk.format("POST", "/echo", echo_headers, echo_body)
   formatted.churn = wrk.format("GET", "/", churn_headers)
+  formatted.pipeline = string.rep(formatted.root, pipeline_depth)
 end
 
 function request()
@@ -53,6 +58,8 @@ function request()
     return formatted.json
   elseif scenario == "echo" then
     return formatted.echo
+  elseif scenario == "pipeline" then
+    return formatted.pipeline
   elseif scenario == "churn" then
     return formatted.churn
   end
