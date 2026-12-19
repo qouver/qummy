@@ -77,6 +77,7 @@ proc afterRecv(
   else:
     reactor.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
 
+
 proc headIsSent(dataEntry: DataEntry): bool {.inline.} =
   let outgoingBuffer = addr dataEntry.outgoingBuffers.peekFirst()
   outgoingBuffer.bytesSent == outgoingBuffer.buffer1.len +
@@ -204,12 +205,6 @@ proc afterSend*(reactor: Reactor, clientSocket: SocketHandle,
     reactor.setSocketEvents(
       clientSocket, dataEntry, readableEvents(reactor, dataEntry)
     )
-proc sendQueuedHead(reactor: Reactor, clientSocket: SocketHandle,
-    dataEntry: DataEntry): SendResult {.inline, raises: [], gcsafe.} =
-  if dataEntry.outgoingBuffers.len > 1:
-    reactor.trySendBatch(clientSocket, dataEntry)
-  else:
-    reactor.trySendHead(clientSocket, dataEntry)
 proc writeQueuedNow*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -231,7 +226,7 @@ proc writeQueuedNow*(
       head = addr dataEntry.outgoingBuffers.peekFirst()
       wasFileStep = head.hasFile and
         head.bytesSent == head.buffer1.len + head.buffer2.len
-    case reactor.sendQueuedHead(clientSocket, dataEntry)
+    case reactor.trySendBatch(clientSocket, dataEntry)
     of srSent:
       if wasFileStep and head.fileRemaining > 0:
         # Cap each pass to one 512 KiB file step for connection fairness.
@@ -245,20 +240,12 @@ proc writeQueuedNow*(
     reactor.setSocketEvents(
       clientSocket, dataEntry, readableEvents(reactor, dataEntry) + {Write}
     )
-proc deferResponseForBatch(reactor: Reactor, clientSocket: SocketHandle,
-    dataEntry: DataEntry, isStreamContinuation, closeConnection: bool
-): bool {.inline, raises: [], gcsafe.} =
-  ## Only a response with another request already buffered behind it waits
-  ## for the parse pass's batch; a lone response writes immediately.
-  if deferResponseFlush and dataEntry.bytesReceived > 0 and
-    not isStreamContinuation and not closeConnection:
-    reactor.deferOutgoingFlush(clientSocket, dataEntry)
-    return true
-  false
-proc flushOrDefer(reactor: Reactor, clientSocket: SocketHandle,
-    dataEntry: DataEntry, isStreamContinuation, closeConnection: bool
+proc flushOrDefer(
+  reactor: Reactor, clientSocket: SocketHandle, dataEntry: DataEntry,
+  isStreamContinuation, closeConnection: bool
 ): bool {.inline, raises: [IOSelectorsException], gcsafe.} =
-  if reactor.deferResponseForBatch(clientSocket, dataEntry, isStreamContinuation, closeConnection):
+  if deferResponseFlush and not isStreamContinuation and not closeConnection:
+    reactor.deferOutgoingFlush(clientSocket, dataEntry)
     return false
   reactor.writeQueuedNow(clientSocket, dataEntry)
 proc flushDeferredOutgoing(
@@ -1042,8 +1029,7 @@ proc processSentAndReceived(
     reactor.flushPendingTasks(pendingTasks)
   finally:
     deferResponseFlush = wasDeferring
-  if deferredFlushes.len > 0:
-    reactor.flushDeferredOutgoing(needClosing)
+  reactor.flushDeferredOutgoing(needClosing)
 proc markDrainedIdle(
   reactor: Reactor, needClosing: var HashSet[SocketHandle]
 ) {.inline, raises: [IOSelectorsException], gcsafe.} =
