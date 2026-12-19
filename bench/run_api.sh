@@ -24,7 +24,7 @@ set -eu
 WRK_RUNS=${WRK_RUNS:-3}
 PORT=${PORT:-8090}
 export PORT
-SCENARIOS="hello json echo mix churn"
+SCENARIOS="hello json echo mix pipeline churn"
 # shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/bench/lib.sh"
@@ -418,6 +418,8 @@ loadavg_end=$(loadavg_now)
   echo "  framing and the write path."
   echo "- \`mix\`: counter-based 70/20/10 rotation of hello/json/echo per"
   echo "  connection (no \`math.random\`, so runs are reproducible)."
+  echo "- \`pipeline\`: sixteen \`GET /\` requests pipelined per connection in"
+  echo "  one write, so each wrk batch carries depth 16."
   echo "- \`churn\`: \`GET /\` with \`Connection: close\`. One connection per"
   echo "  request; measures connection setup, not steady-state throughput."
   echo "  On macOS each churn run first waits for the TIME_WAIT table to"
