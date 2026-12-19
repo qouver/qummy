@@ -4,6 +4,24 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.15.0 - 2026-12-20
+
+Minor release. Adds `request.config`, the only public API change. No breaking
+changes. The rest is internal.
+
+- `request.config` (issue #60): read-only view of the `ServerConfig` that the
+  server owning the request runs with.
+- HTTP request parsing is a pure core in `qummy/private/http_request_parse`,
+  and the connection code applies its verdicts (issues #61, #62). Response and
+  stream delivery share one seam (issue #63).
+- Test tooling: one shared Nim lexer for the gates (issue #58), a ratchet on
+  duplicated test lines (issue #59), and the API surface gate covers the
+  private modules (issue #64).
+- Fuzzing: the committed seed corpus replays on every test run, and a scheduled
+  workflow runs longer fuzzing (issue #68).
+- Docs: the benchmark notes describe the optional build flags for applications
+  (issue #72).
+
 ## 0.14.2 - 2026-12-19
 
 Patch release. Adds an opt-in SO_REUSEPORT for overlapping restarts on Linux.
