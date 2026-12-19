@@ -1,20 +1,26 @@
 ## Internal HTTP response encoding, chunked streaming, and WebSocket send I/O.
+
 import common, compression, http_parse, internal, server_types, stream_registry,
   crunchy, std/[atomics, base64, deques, locks, monotimes, nativesockets, os,
   sets, tables], webby/httpheaders
+
 from std/sequtils import keepItIf
 from std/strutils import cmpIgnoreCase, split, strip
+
 export stream_registry.enqueueResponse
+
 when defined(windows):
   from std/winlean import WSAEWOULDBLOCK
 elif defined(posix):
   from std/posix import
     EAGAIN, EWOULDBLOCK, EINTR, IOVec, Tmsghdr, sendmsg, MSG_NOSIGNAL, Off
+
 when defined(posix) and not defined(nimdoc):
   proc closeFd(fd: cint) {.importc: "close", header: "<unistd.h>".}
   when not defined(linux) and not defined(macosx):
     proc preadFd(fd: cint, buf: pointer, count: csize_t, offset: Off): int {.
       importc: "pread", header: "<unistd.h>".}
+
 proc markSendQueued*(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
   ## Caller must hold `reactor.sendQueueLock`. Triggers `sendQueued` only if
   ## this reactor is entering/in `selectInto` and no wakeup token is armed.
@@ -23,6 +29,7 @@ proc markSendQueued*(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
     not reactor.sendEventArmed:
     reactor.sendEventArmed = true
     return true
+
 proc enqueueIncoming*(reactor: Reactor, clientSocket: SocketHandle,
     remoteAddress: sink string) {.inline, raises: [], gcsafe.} =
   ## Internal: hands an accepted socket to `reactor`, waking its select.
@@ -36,6 +43,7 @@ proc enqueueIncoming*(reactor: Reactor, clientSocket: SocketHandle,
       shouldTrigger = true
   if shouldTrigger:
     reactor.server.trigger(reactor.incomingEvent)
+
 proc closeFrame*(
   clientSocket: SocketHandle,
   clientId: uint64,
@@ -54,6 +62,7 @@ proc closeFrame*(
     result.buffer2 = newString(2)
     result.buffer2[0] = char((code shr 8) and 0xFF)
     result.buffer2[1] = char(code and 0xFF)
+
 proc send*(
   websocket: WebSocket,
   data: sink string,
@@ -64,6 +73,7 @@ proc send*(
   ## `maxQueuedBytes` the connection is closed with 1013 (Try Again Later)
   ## and later sends are dropped;
   ## `server.metrics().slowConsumersClosedTotal` counts them.
+
   if kind in {Ping, Pong} and data.len > 125:
     # RFC 6455 5.5: control frames must have a payload length of 125 bytes or less.
     websocket.impl.server.log(
@@ -130,6 +140,7 @@ proc send*(
         "Closed WebSocket, send queue past maxQueuedBytes ", $websocket.impl.server.config.maxQueuedBytes,
         " (", $count, " slow consumers closed so far)"
       )
+
 proc enqueueClose*(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.} =
   ## Queues one Close frame, with `code` when it is non-zero, unless this
   ## connection is already closing. Returns true when the frame was queued.
@@ -158,17 +169,20 @@ proc enqueueClose*(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.}
 
   if result and shouldTrigger:
     websocket.impl.server.trigger(reactor.sendQueued)
+
 proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
   ## Begins the WebSocket closing handshake.
   ## This does not discard previously queued messages before starting the
   ## closing handshake; the handshake begins after they are sent, or the
   ## connection closes when they cannot be written within `webSocketCloseDeadline`.
   discard websocket.enqueueClose(0)
+
 proc findHeader(headers: var HttpHeaders, key: string): int {.raises: [], gcsafe.} =
   for i, (k, _) in headers:
     if cmpIgnoreCase(k, key) == 0:
       return i
   -1
+
 proc mergeResponseHeaders*(
   headers: var HttpHeaders,
   extra: HttpHeaders
@@ -201,10 +215,12 @@ proc mergeResponseHeaders*(
         headers.toBase[idx][1] = headers.toBase[idx][1] & ", " & v
     elif not headers.contains(k):
       headers[k] = v
+
 proc closeRawFd(fd: cint) {.inline, raises: [], gcsafe.} =
   when defined(posix) and not defined(nimdoc):
     if fd >= 0:
       closeFd(fd)
+
 proc closeOutgoingFile*(outgoingBuffer: ptr OutgoingBuffer) {.raises: [].} =
   ## Closes the file descriptor on `outgoingBuffer` at most once. Every path
   ## that drops or finishes an `OutgoingBuffer` calls this; it resets `fileFd`
@@ -215,6 +231,7 @@ proc closeOutgoingFile*(outgoingBuffer: ptr OutgoingBuffer) {.raises: [].} =
     outgoingBuffer.fileFd = -1
     outgoingBuffer.fileRemaining = 0
     closeRawFd(fd)
+
 when defined(linux) and not defined(nimdoc):
   proc sendfile(
     outFd, inFd: cint, offset: ptr Off, count: csize_t
@@ -223,6 +240,7 @@ elif defined(macosx) and not defined(nimdoc):
   proc sendfile(
     inFd, outFd: cint, offset: Off, len: ptr Off, headers: pointer, flags: cint
   ): cint {.importc, header: "<sys/socket.h>".}
+
 proc trySendFile(
   outgoingBuffer: ptr OutgoingBuffer,
   clientSocket: SocketHandle,
@@ -297,6 +315,7 @@ proc trySendFile(
       if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
         return srWouldBlock
       return srError
+
 proc dispatchEncoded*(
   request: Request,
   encodedResponse: sink OutgoingBuffer
@@ -310,6 +329,7 @@ proc dispatchEncoded*(
     return
   if not deliverResponse(request, encodedResponse):
     closeOutgoingFile(addr encodedResponse)
+
 proc finalizeConnectionAndDate(
   request: Request,
   headers: var HttpHeaders,
@@ -326,14 +346,17 @@ proc finalizeConnectionAndDate(
   # RFC 9110 6.6.1: origin servers send Date on 2xx..4xx; caller Date wins.
   if not hasDate and statusCode >= 200 and statusCode < 500:
     headers["Date"] = httpDate()
+
 proc respond*(request: Request, statusCode: int, headers: sink HttpHeaders =
   emptyHttpHeaders(), body: sink string = "") {.raises: [], gcsafe.}
+
 proc refuseResponse(request: Request, problem: string) {.raises: [], gcsafe.} =
   ## Fails closed: a response that cannot be encoded as asked (RFC 9110 5.1,
   ## 15) is replaced by a bare 500 that closes the connection.
   request.impl.server.log(ErrorLevel, "Refused response, answering 500: ", problem)
   request.responseHeaders = emptyHttpHeaders()
   request.respond(500, @[("Connection", "close")].HttpHeaders)
+
 proc respondFileFd*(
   request: Request,
   statusCode: int,
@@ -394,13 +417,16 @@ proc respondFileFd*(
   request.impl.responseState = rsResponded
   request.impl.server.countStatusClass(statusCode)
   request.dispatchEncoded(move encodedResponse)
+
 type RespHeaderScan = object
   respClose, hasDate, hasContentLength, hasTransferEncoding: bool
   blocksCompression: bool ## Content-Encoding/-Length, compressed type, strong ETag.
+
 proc isStrongEtag(v: string): bool {.inline, raises: [], gcsafe.} =
   var s = 0
   while s < v.len and v[s] in whitespace: inc s
   s < v.len and not (s + 1 < v.len and v[s] == 'W' and v[s + 1] == '/')
+
 proc scanResponseHeaders(headers: HttpHeaders): RespHeaderScan {.raises: [], gcsafe.} =
   ## Single pass over caller-supplied response headers instead of repeated scans.
   for (k, v) in headers:
@@ -417,6 +443,7 @@ proc scanResponseHeaders(headers: HttpHeaders): RespHeaderScan {.raises: [], gcs
         (cmpIgnoreCase(k, "Content-Type") == 0 and isAlreadyCompressedContentType(v)) or
         (cmpIgnoreCase(k, "ETag") == 0 and isStrongEtag(v)):
       result.blocksCompression = true
+
 proc logRespondAfter(request: Request) {.raises: [], gcsafe.} =
   ## Logs a respond() call on a request that already left `rsFresh`.
   let msg = case request.impl.responseState
@@ -426,6 +453,7 @@ proc logRespondAfter(request: Request) {.raises: [], gcsafe.} =
     of rsFresh: ""
   if msg.len > 0:
     request.impl.server.log(ErrorLevel, msg)
+
 proc compressResponseBody(
   request: Request, headers: var HttpHeaders, body: var string
 ) {.raises: [], gcsafe.} =
@@ -438,6 +466,7 @@ proc compressResponseBody(
         if encoding == ceGzip: "gzip" else: "deflate"
     except CatchableError as e:
       request.impl.server.log(DebugLevel, "Unexpected compression error: " & e.msg)
+
 proc markResponded(request: Request, statusCode: int) {.inline, raises: [], gcsafe.} =
   ## Records the final status; a non-upgrade 1xx leaves the request fresh.
   if statusCode < 100 or statusCode >= 200:
@@ -448,6 +477,7 @@ proc markResponded(request: Request, statusCode: int) {.inline, raises: [], gcsa
     # 101 Switching Protocols ends the HTTP response cycle for this request
     request.responseStatus = 101
     request.impl.responseState = rsUpgraded
+
 proc respond*(
   request: Request,
   statusCode: int,
@@ -521,10 +551,12 @@ proc respond*(
   encodedResponse.isWebSocketUpgrade = statusCode == 101
   request.markResponded(statusCode)
   request.dispatchEncoded(move encodedResponse)
+
 proc streamSerialFor(request: Request): uint64 {.inline, raises: [], gcsafe.} =
   if request.impl.server == nil:
     return 0
   request.impl.server.owningReactor(request.impl.reactorIdx).nextStreamSerial()
+
 proc dispatchStreamBuffer(
   stream: ResponseStream, encoded: sink OutgoingBuffer, op: StreamOp
 ): bool {.inline, raises: [], gcsafe.} =
@@ -532,6 +564,7 @@ proc dispatchStreamBuffer(
     return deliverResponse(stream.impl.request, encoded, stream, op)
   let reactor = stream.impl.server.owningReactor(stream.impl.reactorIdx)
   reactor.dispatchStream(stream, move encoded, op)
+
 proc startStream*(
   request: Request,
   statusCode: int,
@@ -609,6 +642,7 @@ proc startStream*(
   encoded.buffer1 = encodeResponse(statusCode, cleanedHeaders, "")
   if not result.dispatchStreamBuffer(move encoded, soStart):
     result.implMut.closed = true
+
 proc writeChunk*(
   stream: var ResponseStream,
   data: sink string
@@ -643,6 +677,7 @@ proc writeChunk*(
     body.add("\r\n")
     encoded.buffer2 = move body
   stream.dispatchStreamBuffer(move encoded, soChunk)
+
 proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   ## Terminates the chunked stream (idempotent), releases the in-flight request
   ## slot on the owning reactor, and closes or resumes keep-alive as negotiated.
@@ -668,6 +703,7 @@ proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   if not stream.impl.isHead:
     encoded.buffer1 = "0\r\n\r\n"
   discard stream.dispatchStreamBuffer(move encoded, soFinish)
+
 proc rejectHttp*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -702,12 +738,14 @@ proc rejectHttp*(
 
   reactor.server.countStatusClass(statusCode)
   reactor.enqueueResponse(move encodedResponse)
+
 proc selectedSubprotocol(request: Request): string {.raises: [BadRequestError], gcsafe.} =
   ## The handler's subprotocol; RFC 6455 4.2.2 step 4 requires one the client offered.
   result = request.responseHeaders["Sec-WebSocket-Protocol"]
   if result.len > 0 and (',' in result or
       not request.headers.headerContainsToken("Sec-WebSocket-Protocol", result)):
     raise newException(BadRequestError, "Invalid request to upgrade, subprotocol not offered by the client")
+
 proc upgradeToWebSocket*(
   request: Request
 ): WebSocket {.raises: [QummyError], gcsafe.} =
@@ -775,34 +813,16 @@ proc upgradeToWebSocket*(
 
   request.impl.wsUpgradeAccepted = true
   request.respond(101, headers)
+
 proc syscallLen*(remaining: int): cint {.inline, raises: [], gcsafe.} =
   ## One send/recv syscall length, clamped to `cint.high`: the conversion
   ## wraps negative past 2 GiB, so a larger buffer must go out in steps.
   cint min(remaining, int cint.high)
-when defined(posix) and not defined(nimdoc):
-  const maxBatchIovecs = 64
-    # shortcut: at most 64 iovecs per sendmsg, raise maxBatchIovecs if one parse pass can queue more than 32 two-part responses.
-proc noteSendProgress(
-  reactor: Reactor, dataEntry: DataEntry, bytes: int
-) {.inline, raises: [], gcsafe.} =
-  if bytes > 0:
-    if reactor != nil: # Select-loop only: the reactor's IO thread owns the slot
-      reactor.counters.bytesWritten.bumpOwned(bytes)
-    let now = reactor.loopNow()
-    dataEntry.lastActivityAt = now
-    dataEntry.lastWriteAt = now
-proc sendOutcome(bytesSent: int): SendResult {.inline, raises: [].} =
-  if bytesSent > 0: return srSent
-  if bytesSent == 0: return srError
-  let err = osLastError()
-  when defined(windows):
-    if err.cint == WSAEWOULDBLOCK: return srWouldBlock
-  elif defined(posix):
-    if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
-      return srWouldBlock
-  srError
+
 proc trySendHead*(
-  reactor: Reactor, clientSocket: SocketHandle, dataEntry: DataEntry
+  reactor: Reactor,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
 ): SendResult {.inline, raises: [], gcsafe.} =
   ## Sends from the head outgoing buffer without blocking, advancing its
   ## `bytesSent` by exactly what the kernel accepted. Distinguishes progress
@@ -816,7 +836,12 @@ proc trySendHead*(
       outgoingBuffer.buffer1.len + outgoingBuffer.buffer2.len:
     var fileBytesSent = 0
     let fileResult = outgoingBuffer.trySendFile(clientSocket, fileBytesSent)
-    noteSendProgress(reactor, dataEntry, fileBytesSent)
+    if fileBytesSent > 0:
+      if reactor != nil: # Select-loop only: the reactor's IO thread owns the slot
+        reactor.counters.bytesWritten.bumpOwned(fileBytesSent)
+      let now = reactor.loopNow()
+      dataEntry.lastActivityAt = now
+      dataEntry.lastWriteAt = now
     return fileResult
   let sendFlags =
     when defined(posix) and not defined(nimdoc):
@@ -855,71 +880,20 @@ proc trySendHead*(
     ).int
   if bytesSent > 0:
     outgoingBuffer.bytesSent += bytesSent
-    noteSendProgress(reactor, dataEntry, bytesSent)
-  sendOutcome(bytesSent)
-when defined(posix) and not defined(nimdoc):
-  proc addBatchSeg(
-    iov: var array[maxBatchIovecs, IOVec], count: var int, total: var int,
-    data: string, pos: int
-  ): bool {.inline, raises: [], gcsafe.} =
-    let remaining = data.len - pos
-    if remaining <= 0: return true
-    if count >= maxBatchIovecs: return false
-    let n = min(remaining, cint.high.int - total)
-    if n <= 0: return false
-    iov[count].iov_base = data[pos].addr
-    iov[count].iov_len = n.csize_t
-    inc count
-    total += n
-    n == remaining
-
-  proc buildBatchIov(
-    dataEntry: DataEntry, iov: var array[maxBatchIovecs, IOVec]
-  ): int {.inline, raises: [], gcsafe.} =
-    ## Fills `iov` with remaining in-memory segments from the head outward,
-    ## stopping at `maxBatchIovecs`, the 2 GiB syscall cap, or a file body.
-    var total = 0
-    for buf in dataEntry.outgoingBuffers.mitems:
-      let
-        b1Pos = min(buf.bytesSent, buf.buffer1.len)
-        b2Pos = max(buf.bytesSent - buf.buffer1.len, 0)
-      if not addBatchSeg(iov, result, total, buf.buffer1, b1Pos): break
-      if not addBatchSeg(iov, result, total, buf.buffer2, b2Pos): break
-      if (buf.hasFile and buf.fileRemaining > 0) or result >= maxBatchIovecs: break
-
-  proc advanceBatchSent(dataEntry: DataEntry, bytesSent: int) {.inline, raises: [].} =
-    ## Charges one short write across the buffers in the order they were sent.
-    var remaining = bytesSent
-    for buf in dataEntry.outgoingBuffers.mitems:
-      let available = buf.buffer1.len + buf.buffer2.len - buf.bytesSent
-      if available > 0:
-        let take = min(available, remaining)
-        buf.bytesSent += take
-        remaining -= take
-      if remaining <= 0 or (buf.hasFile and buf.fileRemaining > 0): break
-proc trySendBatch*(
-  reactor: Reactor, clientSocket: SocketHandle, dataEntry: DataEntry
-): SendResult {.inline, raises: [], gcsafe.} =
-  ## Sends the queued outgoing buffers from the head through as many following
-  ## in-memory buffers as one scatter-gather call accepts, so the responses of
-  ## one parse pass leave together. A short write advances each buffer by the
-  ## bytes the kernel took; EAGAIN leaves every buffer untouched.
-  when not defined(posix) or defined(nimdoc):
-    return trySendHead(reactor, clientSocket, dataEntry)
-  else:
-    let head = addr dataEntry.outgoingBuffers.peekFirst()
-    if head.hasFile and head.bytesSent == head.buffer1.len + head.buffer2.len:
-      return trySendHead(reactor, clientSocket, dataEntry)
-    var iov: array[maxBatchIovecs, IOVec]
-    let iovCount = buildBatchIov(dataEntry, iov)
-    if iovCount == 0: return srError
-    let sendFlags = when declared(MSG_NOSIGNAL): MSG_NOSIGNAL else: 0'i32
-    var msg: Tmsghdr
-    msg.msg_iov = iov[0].addr
-    msg.msg_iovlen = when defined(linux): iovCount.csize_t else: iovCount.cint
-    let bytesSent = sendmsg(clientSocket, msg.addr, sendFlags)
-    if bytesSent <= 0: return sendOutcome(bytesSent)
-    advanceBatchSent(dataEntry, bytesSent)
-    noteSendProgress(reactor, dataEntry, bytesSent)
-    srSent
+    if reactor != nil: # Select-loop only: the reactor's IO thread owns the slot
+      reactor.counters.bytesWritten.bumpOwned(bytesSent.int)
+    let now = reactor.loopNow()
+    dataEntry.lastActivityAt = now
+    dataEntry.lastWriteAt = now
+    return srSent
+  if bytesSent == 0:
+    return srError
+  let err = osLastError()
+  when defined(windows):
+    if err.cint == WSAEWOULDBLOCK:
+      return srWouldBlock
+  elif defined(posix):
+    if err.cint == EAGAIN or err.cint == EWOULDBLOCK or err.cint == EINTR:
+      return srWouldBlock
+  srError
 
