@@ -1,0 +1,50 @@
+name: Fuzz (scheduled)
+
+# Weekly longer fuzz run. It is not a required check: it spends a fixed time
+# budget, and each fuzz_recv pass seeds from the current second, so a fail
+# points at a random input rather than a pull request. workflow_dispatch runs
+# the same job on demand.
+on:
+  schedule:
+    - cron: '37 4 * * 6'  # Saturday 04:37 UTC, off the hour to avoid the rush
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-scheduled-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: fuzz (ubuntu, longer pass)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # 9 minutes of fuzzing leaves more than 5 minutes of the 15-minute job
+      # timeout for checkout, setup and the compile steps.
+      FUZZ_SECONDS: '540'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nim-deps
+        with:
+          nim-version: '2.4.2'
+      - name: Build the fuzzers
+        run: |
+          set -euo pipefail
+          nim c -d:qummyNoWorkers -o:/tmp/fuzz_recv tests/fuzz_recv.nim
+          nim c -d:qummyNoWorkers -o:/tmp/fuzz_multipart tests/fuzz_multipart.nim
+      - name: Fuzz within the time budget
+        # fuzz_multipart sweeps every prefix and suffix of its fixture, so one
+        # run covers it. fuzz_recv draws random inputs and seeds from the
+        # current second, so repeated passes explore new inputs.
+        run: |
+          set -euo pipefail
+          /tmp/fuzz_multipart
+          deadline=$(( $(date +%s) + FUZZ_SECONDS ))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            /tmp/fuzz_recv
+          done

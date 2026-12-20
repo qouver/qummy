@@ -261,7 +261,8 @@ suite "complexity ratchet":
       @["QG-COMPLEXITY | src/qummy.nim:1 | busy cognitive 16 vs <= 15 | new"]
 
     check runCli(@["--root", root, "--write-baseline"]).stdout ==
-      "quality_gate: froze 1 procs in tests/complexity_baseline.txt\n"
+      "quality_gate: froze 1 procs in tests/complexity_baseline.txt\n" &
+      "quality_gate: froze 0 test files in tests/duplication_baseline.txt\n"
     let frozen = runGate(root)
     check frozen.passed
     check frozen.procsFrozen == 1
@@ -278,6 +279,56 @@ suite "complexity ratchet":
       "QG-COMPLEXITY | src/qummy.nim:18 | busy cognitive 16 vs <= 15 | new",
       "QG-COMPLEXITY | src/qummy.nim:35 | other cyclomatic 27 vs <= 25 | new",
       "QG-COMPLEXITY | src/qummy.nim:35 | other cognitive 26 vs <= 15 | new"]
+    removeDir(root)
+
+suite "test duplication ratchet":
+  test "per-file tests duplication ratchets against baseline":
+    let root = newTmpRoot()
+    writeFileAt(root, "src/qummy.nim", uniqueLines("entry", 30))
+    writeFileAt(root, "tests/test_a.nim",
+      uniqueLines("t", 30) & "\n" & RepeatedBlock & "\n")
+    var report = runGate(root)
+    check report.passed
+    check report.testDupCounts.len == 0
+
+    # Duplicate the 10-line block in the same test file: 20 duplicated lines.
+    writeFileAt(root, "tests/test_a.nim",
+      uniqueLines("t", 30) & "\n" & RepeatedBlock & "\n" & RepeatedBlock & "\n")
+    report = runGate(root)
+    check not report.passed
+    check report.testDupCounts["tests/test_a.nim"] == 20
+    check report.violations.mapIt(it.format) == @[
+      "QG-TEST-DUPLICATION | tests/test_a.nim:32 | 20 duplicated lines vs <= 0 | new"]
+
+    let wrote = runCli(@["--root", root, "--write-baseline"])
+    check wrote.code == 0
+    check wrote.stdout ==
+      "quality_gate: froze 0 procs in tests/complexity_baseline.txt\n" &
+      "quality_gate: froze 1 test files in tests/duplication_baseline.txt\n"
+    check "tests/test_a.nim 20\n" in readFile(root / DupBaselinePath)
+    report = runGate(root)
+    check report.passed
+
+    # Growing past the frozen count fails as a baseline violation.
+    writeFileAt(root, "tests/test_a.nim",
+      uniqueLines("t", 30) & "\n" & RepeatedBlock & "\n" & RepeatedBlock & "\n" &
+        RepeatedBlock & "\n")
+    report = runGate(root)
+    check not report.passed
+    check report.violations.mapIt(it.format) == @[
+      "QG-TEST-DUPLICATION | tests/test_a.nim:32 | 30 duplicated lines vs <= 20 (baseline) | baseline"]
+    removeDir(root)
+
+  test "tests pool does not share windows with src pool":
+    let root = newTmpRoot()
+    writeFileAt(root, "src/qummy.nim",
+      uniqueLines("entry", 30) & "\n" & RepeatedBlock & "\n")
+    writeFileAt(root, "tests/test_a.nim",
+      uniqueLines("t", 30) & "\n" & RepeatedBlock & "\n")
+    let report = runGate(root)
+    check report.passed
+    check report.duplicatedLines == 0
+    check report.testDupCounts.len == 0
     removeDir(root)
 
 suite "unused import canary":

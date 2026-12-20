@@ -8,6 +8,7 @@
 import ./private/common, ./private/server_types, ./private/response_io, std/[
   os, strutils
 ], webby/httpheaders
+from ../qummy import config
 
 when defined(posix) and not defined(nimdoc):
   import ./private/http_parse, ./private/static_encoding, posix
@@ -343,8 +344,8 @@ when defined(posix) and not defined(nimdoc):
     headers: sink HttpHeaders = emptyHttpHeaders()
   ) {.raises: [], gcsafe.} =
     # Out of descriptors is the server's condition, not a 404.
-    if request.impl.server != nil and request.impl.server.config.overloadRetryAfter > 0:
-      headers["Retry-After"] = $request.impl.server.config.overloadRetryAfter
+    if request.impl.server != nil and request.config.overloadRetryAfter > 0:
+      headers["Retry-After"] = $request.config.overloadRetryAfter
     request.respond(503, headers)
 
   proc serveOpenedFile(

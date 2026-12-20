@@ -54,6 +54,10 @@ proc log*(request: Request, level: LogLevel, args: varargs[string]) {.raises: []
   ## add-ons log the same way the bundled ones do. A nil handler drops it.
   request.impl.server.log(level, args)
 
+proc config*(request: Request): lent ServerConfig {.inline, raises: [], gcsafe.} =
+  ## Read-only view of the configuration the server that owns `request` runs with.
+  request.impl.server.config
+
 proc isDraining*(server: Server): bool {.raises: [], gcsafe.} =
   ## True once `close()` has begun shutting the server down: the flag is
   ## stored before the drain wait starts, so a readiness probe flips to 503

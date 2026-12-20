@@ -5,6 +5,20 @@
 import common, server_types,
   std/[atomics, locks, monotimes, nativesockets, tables]
 
+proc enqueueResponse*(reactor: Reactor,
+    encodedResponse: sink OutgoingBuffer) {.inline, raises: [], gcsafe.} =
+  ## Internal: queues an encoded response for `reactor`, waking its select.
+  var shouldTrigger = false
+  withLock reactor.responseQueueLock:
+    reactor.responseQueue.add(move encodedResponse)
+    reactor.responseQueueNonEmpty.store(true, moSequentiallyConsistent)
+    if reactor.ioInSelect.load(moSequentiallyConsistent) and
+      not reactor.responseEventArmed:
+      reactor.responseEventArmed = true
+      shouldTrigger = true
+  if shouldTrigger:
+    reactor.server.trigger(reactor.responseQueued)
+
 proc registerLocked(
   reactor: Reactor,
   key: tuple[clientSocket: SocketHandle, clientId: uint64],
@@ -66,11 +80,6 @@ proc isStreamRegistered*(
     result = reactor.activeStreamSerials.getOrDefault(
       (stream.impl.clientSocket, stream.impl.clientId), 0) == stream.impl.serial
 
-proc isStreamOpen*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
-  ## Internal: true while the stream can send (open, not HEAD, registered).
-  not (stream.impl.closed or stream.impl.isHead or stream.impl.server == nil) and
-    isStreamRegistered(stream)
-
 proc stampRequest*(
   reactor: Reactor,
   dataEntry: DataEntry,
@@ -129,6 +138,67 @@ proc isRequestLive*(request: Request): bool {.inline, raises: [], gcsafe.} =
       return false
   true
 
+proc routeInline(
+  request: Request,
+  encodedResponse: var OutgoingBuffer,
+  reactor: Reactor,
+  stream: ResponseStream,
+  op: StreamOp
+): bool {.raises: [], gcsafe.} =
+  ## Delivers through the inline path. Returns false when a stream must stop.
+  doAssert reactor.deliverInline != nil
+  var mustClose = false
+  try:
+    mustClose = reactor.deliverInline(
+      reactor, request.impl.clientSocket, request.impl.inlineDataEntry,
+      move encodedResponse
+    )
+    if mustClose and request.impl.inlineNeedsClose != nil:
+      request.impl.inlineNeedsClose[] = true
+  except CatchableError:
+    request.impl.inlineDataEntry.markClose(crSelectorError)
+    if request.impl.inlineNeedsClose != nil:
+      request.impl.inlineNeedsClose[] = true
+    mustClose = true
+    if stream.impl.request == nil:
+      return true
+  if stream.impl.request == nil or not mustClose:
+    return true
+  if op == soStart or op == soChunk:
+    reactor.unregisterStream(stream.impl.clientSocket, stream.impl.clientId)
+  false
+
+proc deliverResponse*(
+  request: Request,
+  encodedResponse: var OutgoingBuffer,
+  stream: ResponseStream = ResponseStream(),
+  op: StreamOp = soChunk
+): bool {.raises: [], gcsafe.} =
+  ## Routes one encoded buffer through the request delivery port first, then
+  ## the inline fast path, then the reactor response queue. Returns false when
+  ## an inline request is closed or an inline stream stops.
+  if request != nil and request.impl.deliverResponse != nil:
+    request.impl.deliverResponse(request, move encodedResponse)
+    return true
+  if request == nil or request.impl.server == nil:
+    return false
+  let reactor = request.impl.server.owningReactor(request.impl.reactorIdx)
+  if request.impl.inlineDataEntry != nil:
+    if request.impl.inlineNeedsClose != nil and request.impl.inlineNeedsClose[]:
+      return false
+    return routeInline(request, encodedResponse, reactor, stream, op)
+  enqueueResponse(reactor, move encodedResponse)
+  true
+
+proc isStreamOpen*(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
+  ## Internal: true while the stream can send (open, not HEAD, live).
+  if stream.impl.closed or stream.impl.isHead:
+    return false
+  if stream.impl.request != nil and
+      stream.impl.request.impl.deliverResponse != nil:
+    return stream.impl.request.isRequestLive()
+  stream.impl.server != nil and isStreamRegistered(stream)
+
 proc inlineStaleOrClosed(stream: ResponseStream): bool {.inline, raises: [], gcsafe.} =
   ## Caller has proven this stream belongs to the active inline handler on the
   ## owning reactor thread, so reading reactor-confined state is sound.
@@ -148,9 +218,7 @@ proc dispatchStream*(
     inline = stream.impl.inlineDataEntry != nil
   if inline and op == soStart and stream.inlineStaleOrClosed():
     return false
-  var
-    refused = false
-    shouldTrigger = false
+  var refused = false
   withLock reactor.responseQueueLock:
     case op
     of soStart:
@@ -194,13 +262,6 @@ proc dispatchStream*(
       if inline and stream.inlineStaleOrClosed():
         return false
       result = true
-    if not inline:
-      reactor.responseQueue.add(move encoded)
-      reactor.responseQueueNonEmpty.store(true, moSequentiallyConsistent)
-      if reactor.ioInSelect.load(moSequentiallyConsistent) and
-        not reactor.responseEventArmed:
-        reactor.responseEventArmed = true
-        shouldTrigger = true
   if refused:
     let count = stream.impl.server.impl.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
     if shouldLogRateLimited(stream.impl.server.impl.lastRejectedLogAt, getMonoTime().ticks):
@@ -208,26 +269,6 @@ proc dispatchStream*(
         DebugLevel, "Closed HTTP stream, queued bytes past maxQueuedBytes ",
         $stream.impl.server.config.maxQueuedBytes, " (", $count, " slow consumers closed)"
       )
-  if not inline:
-    if shouldTrigger:
-      reactor.server.trigger(reactor.responseQueued)
-    return result
-  doAssert reactor.deliverInline != nil
-  try:
-    let mustClose = reactor.deliverInline(
-      reactor, stream.impl.clientSocket, stream.impl.inlineDataEntry, move encoded
-    )
-    if mustClose:
-      if op == soStart or (op == soChunk and not refused):
-        reactor.unregisterStream(stream.impl.clientSocket, stream.impl.clientId)
-      if stream.impl.inlineNeedsClose != nil:
-        stream.impl.inlineNeedsClose[] = true
-      return false
-    return result
-  except CatchableError:
-    stream.impl.inlineDataEntry.markClose(crSelectorError)
-    if stream.impl.inlineNeedsClose != nil:
-      stream.impl.inlineNeedsClose[] = true
-    if op == soStart or (op == soChunk and not refused):
-      reactor.unregisterStream(stream.impl.clientSocket, stream.impl.clientId)
+  if not deliverResponse(stream.impl.request, encoded, stream, op):
     return false
+  return result

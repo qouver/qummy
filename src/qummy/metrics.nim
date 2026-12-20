@@ -9,7 +9,7 @@ import ./private/server_types, ./private/response_io, webby/httpheaders
 
 const metricsVersion* = "0.0.4"
 
-const qummyVersion* = "0.14.2"
+const qummyVersion* = "0.15.0"
   ## The library version, kept in one place. `prometheusMetrics` labels its
   ## build-info gauge from it.
 

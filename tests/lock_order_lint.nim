@@ -21,8 +21,8 @@
 
 import std/[algorithm, options, os, sets, strutils, unicode]
 from ./quality_gate import cmpParts, pyIsSpace, pyIsWord, pyReadText,
-  pySplitLines, pyStrip
-from ./port_lint import stripCode
+  pyStrip
+from ./nim_lexer import parseNimLines
 
 const
   Root* = currentSourcePath().parentDir.parentDir
@@ -122,30 +122,34 @@ proc expectedText(expected: Option[int]): string =
 proc checkLockOrder*(root = Root, expectedSend = some(ExpectedSendSites),
     expectedResponse = some(ExpectedResponseSites)):
     tuple[violations: seq[string], sendSites, responseSites: int] =
-  var perFile: seq[(string, seq[string], seq[LockSite])]
+  var perFile: seq[(string, seq[string], seq[string], seq[LockSite])]
   var found: seq[seq[string]]
   for path in walkDirRec(root / "src", yieldFilter = {pcFile, pcLinkToFile}):
     if path.endsWith(".nim"):
       found.add relativePath(path, root).split(DirSep)
   found.sort(cmpParts)
   for parts in found:
-    let lines = pySplitLines(pyReadText(root / parts.join($DirSep)))
+    let parsed = parseNimLines(pyReadText(root / parts.join($DirSep)))
+    var lines, masked: seq[string]
+    for line in parsed:
+      lines.add line.raw
+      masked.add line.maskedCode
     let sites = blocks(lines)
     if sites.len == 0: continue
-    perFile.add (parts.join("/"), lines, sites)
+    perFile.add (parts.join("/"), lines, masked, sites)
     for site in sites:
       if site.lock == "sendQueueLock": inc result.sendSites
       else: inc result.responseSites
 
   # Procs that acquire each lock, derived from the sites themselves.
   var sendProcs, responseProcs: HashSet[string]
-  for (_, _, sites) in perFile:
+  for (_, _, _, sites) in perFile:
     for site in sites:
       if site.owner.len == 0: continue
       if site.lock == "sendQueueLock": sendProcs.incl site.owner
       else: responseProcs.incl site.owner
 
-  for (rel, lines, sites) in perFile:
+  for (rel, lines, masked, sites) in perFile:
     for siteIdx, site in sites:
       var body: seq[(int, string)]
       for offset, line in lines[site.line ..< site.stop]:
@@ -184,8 +188,8 @@ proc checkLockOrder*(root = Root, expectedSend = some(ExpectedSendSites),
                 if number in lo..hi: inside = true
               if not inside: kept.add (number, line)
             body = kept
-      for (number, line) in body:
-        for name in calls(stripCode(line)):
+      for (number, _) in body:
+        for name in calls(masked[number - 1]):
           if name in forbidden:
             let kind = (if site.lock == "sendQueueLock": "responseQueueLock"
                         else: "sendQueueLock")

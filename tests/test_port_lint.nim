@@ -21,3 +21,18 @@ suite "port lint":
     let line = "let body = \"\"\"{\"a\":\"#\"}\"\"\"; let srv = Port(8123)"
     check findPorts(stripCode(line)) == @[8123]
     check findPorts(stripCode("let s = \"\"\"a\"\"\"\" # Port(8124)")).len == 0
+
+  test "keeps the triple-quoted fixture port when scanning files":
+    let dir = getTempDir() / ("qummy_pl_triple_" & $getCurrentProcessId())
+    removeDir(dir)
+    createDir(dir)
+    writeFile(dir / "a.nim",
+      "let body = \"\"\"{\"a\":\"#\"}\"\"\"; let srv = Port(8123)\n")
+    let (owners, outOfRange) = scanPorts(dir)
+    check outOfRange.len == 0
+    check owners == {8123: ["a.nim"].toHashSet}.toTable
+    removeDir(dir)
+
+  test "ignores raw strings and char literals but keeps later code":
+    let line = "let raw = r\"Port(8125)\"; let ch = '#'; let srv = Port(8126)"
+    check findPorts(stripCode(line)) == @[8126]

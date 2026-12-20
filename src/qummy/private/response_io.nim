@@ -7,6 +7,8 @@ import common, compression, http_parse, internal, server_types, stream_registry,
 from std/sequtils import keepItIf
 from std/strutils import cmpIgnoreCase, split, strip
 
+export stream_registry.enqueueResponse
+
 when defined(windows):
   from std/winlean import WSAEWOULDBLOCK
 elif defined(posix):
@@ -27,20 +29,6 @@ proc markSendQueued*(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
     not reactor.sendEventArmed:
     reactor.sendEventArmed = true
     return true
-
-proc enqueueResponse*(reactor: Reactor,
-    encodedResponse: sink OutgoingBuffer) {.inline, raises: [], gcsafe.} =
-  ## Internal: queues an encoded response for `reactor`, waking its select.
-  var shouldTrigger = false
-  withLock reactor.responseQueueLock:
-    reactor.responseQueue.add(move encodedResponse)
-    reactor.responseQueueNonEmpty.store(true, moSequentiallyConsistent)
-    if reactor.ioInSelect.load(moSequentiallyConsistent) and
-      not reactor.responseEventArmed:
-      reactor.responseEventArmed = true
-      shouldTrigger = true
-  if shouldTrigger:
-    reactor.server.trigger(reactor.responseQueued)
 
 proc enqueueIncoming*(reactor: Reactor, clientSocket: SocketHandle,
     remoteAddress: sink string) {.inline, raises: [], gcsafe.} =
@@ -332,36 +320,15 @@ proc dispatchEncoded*(
   request: Request,
   encodedResponse: sink OutgoingBuffer
 ) {.raises: [], gcsafe.} =
-  ## Hands an encoded response to the owning reactor, either through the inline
-  ## fast path or by queueing it. Shared by `respond` and `respondFileFd` so a
-  ## file body and an in-memory body are dispatched identically.
+  ## Hands an encoded response through the shared delivery routing, or closes
+  ## its file descriptor when an inline request is already closed. Shared by
+  ## `respond` and `respondFileFd` so a file body and an in-memory body are
+  ## dispatched identically.
   if not request.isRequestLive():
     closeOutgoingFile(addr encodedResponse)
     return
-  if request.impl.deliverResponse != nil:
-    request.impl.deliverResponse(request, move encodedResponse)
-    return
-  let reactor = request.impl.server.owningReactor(request.impl.reactorIdx)
-  if request.impl.inlineDataEntry != nil:
-    if request.impl.inlineNeedsClose != nil and request.impl.inlineNeedsClose[]:
-      closeOutgoingFile(addr encodedResponse)
-      return
-    doAssert reactor.deliverInline != nil
-    try:
-      if reactor.deliverInline(
-        reactor,
-        request.impl.clientSocket,
-        request.impl.inlineDataEntry,
-        move encodedResponse
-      ):
-        if request.impl.inlineNeedsClose != nil:
-          request.impl.inlineNeedsClose[] = true
-    except CatchableError:
-      request.impl.inlineDataEntry.markClose(crSelectorError)
-      if request.impl.inlineNeedsClose != nil:
-        request.impl.inlineNeedsClose[] = true
-  else:
-    reactor.enqueueResponse(move encodedResponse)
+  if not deliverResponse(request, encodedResponse):
+    closeOutgoingFile(addr encodedResponse)
 
 proc finalizeConnectionAndDate(
   request: Request,
@@ -585,9 +552,16 @@ proc respond*(
   request.markResponded(statusCode)
   request.dispatchEncoded(move encodedResponse)
 
+proc streamSerialFor(request: Request): uint64 {.inline, raises: [], gcsafe.} =
+  if request.impl.server == nil:
+    return 0
+  request.impl.server.owningReactor(request.impl.reactorIdx).nextStreamSerial()
+
 proc dispatchStreamBuffer(
   stream: ResponseStream, encoded: sink OutgoingBuffer, op: StreamOp
 ): bool {.inline, raises: [], gcsafe.} =
+  if stream.impl.server == nil:
+    return deliverResponse(stream.impl.request, encoded, stream, op)
   let reactor = stream.impl.server.owningReactor(stream.impl.reactorIdx)
   reactor.dispatchStream(stream, move encoded, op)
 
@@ -600,7 +574,7 @@ proc startStream*(
   ## by queuing the status line and headers with `Transfer-Encoding: chunked`.
   ## Write chunks with `writeChunk`, end with `finish`; valid only until the
   ## handler returns (see `ResponseStream`).
-  if not request.isRequestLive() or request.impl.server == nil:
+  if not request.isRequestLive():
     return initResponseStream(ResponseStreamInternalObj(closed: true))
   if request.impl.responseState != rsFresh:
     request.impl.server.log(
@@ -639,8 +613,7 @@ proc startStream*(
 
   let
     isHead = request.httpMethod == "HEAD"
-    reactor = request.impl.server.owningReactor(request.impl.reactorIdx)
-    serial = reactor.nextStreamSerial()
+    serial = streamSerialFor(request)
   request.responseStatus = statusCode
   request.impl.responseState = rsStreaming
   request.impl.streamSerial = serial
@@ -677,7 +650,7 @@ proc writeChunk*(
   ## Encodes `data` as a single HTTP/1.1 chunk and queues it to the owning
   ## reactor. Returns `false` when the stream is closed, is `HEAD`, or the peer
   ## has disconnected.
-  if stream.impl.closed or stream.impl.isHead or stream.impl.server == nil:
+  if stream.impl.closed or stream.impl.isHead:
     return false
   if data.len == 0:
     return stream.isStreamOpen()
@@ -711,7 +684,11 @@ proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   if stream.impl.closed:
     return
   stream.implMut.closed = true
-  if stream.impl.server == nil or not isStreamRegistered(stream):
+  let portOnly = stream.impl.server == nil and
+    stream.impl.request != nil and
+    stream.impl.request.impl.deliverResponse != nil
+  if not portOnly and
+      (stream.impl.server == nil or not isStreamRegistered(stream)):
     # Already terminated (handler returned, connection died, byte cap): the
     # Request is pooled memory that may serve another request; do not touch it.
     return

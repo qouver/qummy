@@ -3,6 +3,8 @@
 ## Enforces SonarQube "Clean as You Code" rules with the Nim stdlib only:
 ##   QG-FILE-LENGTH  : Post-A4 baseline line ceilings and strict <= 600 limit on new modules.
 ##   QG-DUPLICATION  : < 3.0% duplicated normalized lines across >= 10-line sliding windows.
+##   QG-TEST-DUPLICATION : Per-file duplicated lines in tests/ may not exceed
+##                     tests/duplication_baseline.txt (ratchet).
 ##   QG-TODO         : Zero TODO / FIXME / XXX markers in src/.
 ##   QG-BARE-DISCARD : Zero bare `discard` without inline `#` justification in new modules.
 ##   QG-COMPLEXITY   : Per-proc cyclomatic <= 25, cognitive <= 15, nesting <= 4;
@@ -17,6 +19,9 @@
 ## `isspace`) so results match the former tests/quality_gate.py exactly.
 
 import std/[algorithm, os, sequtils, sets, strutils, tables, unicode]
+from ./nim_lexer import ParsedLine, isCh, parseNimLines, pyIsSpace,
+  pySplitLines, pyStrip, startsAt
+export ParsedLine, parseNimLines, pyIsSpace, pySplitLines, pyStrip
 
 const
   NewModuleMaxLines* = 600
@@ -26,6 +31,7 @@ const
   CognitiveLimit* = 15
   NestingLimit* = 4
   ComplexityBaselinePath* = "tests/complexity_baseline.txt"
+  DupBaselinePath* = "tests/duplication_baseline.txt"
 
 # Legacy modules retain "baseline" scope (exempt from QG-BARE-DISCARD).
 # Sub-600 legacy modules are capped at NewModuleMaxLines; the seven larger
@@ -54,11 +60,6 @@ type
   Violation* = object
     ruleId*, location*, actualVsLimit*, scope*: string
 
-  ParsedLine* = object
-    lineno*: int
-    raw*, code*, maskedCode*, inlineComment*: string
-    startedInMultilineStr*: bool
-
   ProcMetrics* = object
     file*, name*, key*: string ## key: "<file> <name>[#n]", n = overload ordinal
     line*, lines*, cyclo*, cognitive*, nesting*: int
@@ -69,6 +70,7 @@ type
     violations*: seq[Violation]
     procs*: seq[ProcMetrics]
     procsFrozen*: int
+    testDupCounts*: Table[string, int]
 
   CliResult* = object
     code*: int
@@ -88,13 +90,6 @@ proc classifyFile*(relPath: string): tuple[scope: string, maxLines: int] =
 
 # Python str helpers -------------------------------------------------------
 
-proc pyIsSpace*(r: Rune): bool =
-  ## Mirrors Python `str.isspace` (and `\s` in a str regex).
-  let c = int(r)
-  c in 9..13 or c in 0x1C..0x20 or c == 0x85 or c == 0xA0 or c == 0x1680 or
-    c in 0x2000..0x200A or c == 0x2028 or c == 0x2029 or c == 0x202F or
-    c == 0x205F or c == 0x3000
-
 proc pyIsWord*(r: Rune): bool =
   ## Mirrors `\w` in a Python str regex closely enough for comment text.
   let c = int(r)
@@ -102,14 +97,6 @@ proc pyIsWord*(r: Rune): bool =
     char(c) in IdentChars
   else:
     r.isAlpha
-
-proc pyStrip*(s: string): string =
-  let rs = s.toRunes
-  var a = 0
-  var b = rs.len
-  while a < b and rs[a].pyIsSpace: inc a
-  while b > a and rs[b - 1].pyIsSpace: dec b
-  for k in a ..< b: result.add rs[k]
 
 proc collapseSpaces(s: string): string =
   ## Python `re.sub(r"\s+", " ", s)`.
@@ -121,29 +108,6 @@ proc collapseSpaces(s: string): string =
     else:
       result.add r
       inSpace = false
-
-proc pySplitLines*(text: string): seq[string] =
-  ## Python `str.splitlines()`: no trailing empty element.
-  var start = 0
-  var i = 0
-  while i < text.len:
-    var brk = 0
-    case text[i]
-    of '\n', '\v', '\f', '\x1c', '\x1d', '\x1e': brk = 1
-    of '\r': brk = (if i + 1 < text.len and text[i + 1] == '\n': 2 else: 1)
-    of '\xC2':
-      if i + 1 < text.len and text[i + 1] == '\x85': brk = 2
-    of '\xE2':
-      if i + 2 < text.len and text[i + 1] == '\x80' and text[i + 2] in {'\xA8', '\xA9'}:
-        brk = 3
-    else: discard # ordinary byte
-    if brk > 0:
-      result.add text[start ..< i]
-      i += brk
-      start = i
-    else:
-      inc i
-  if start < text.len: result.add text[start .. ^1]
 
 proc pyReadText*(path: string): string =
   ## Python `read_text(errors="ignore")`: invalid UTF-8 bytes are dropped.
@@ -157,20 +121,6 @@ proc pyReadText*(path: string): string =
     result.add raw[i ..< i + bad]
     i += bad + 1
 
-proc isCh(s: seq[Rune], i: int, ch: char): bool =
-  i >= 0 and i < s.len and int(s[i]) == ord(ch)
-
-proc startsAt(s: seq[Rune], i: int, pat: string): bool =
-  if i < 0 or i + pat.len > s.len: return false
-  for k, ch in pat:
-    if int(s[i + k]) != ord(ch): return false
-  true
-
-proc isIdentRune(r: Rune): bool = int(r) < 128 and char(int(r)) in IdentChars
-
-proc slice(s: seq[Rune], a, b: int): string =
-  for k in a ..< min(b, s.len): result.add s[k]
-
 # Discovery ----------------------------------------------------------------
 
 proc cmpParts*(a, b: seq[string]): int =
@@ -180,158 +130,28 @@ proc cmpParts*(a, b: seq[string]): int =
     if c != 0: return c
   cmp(a.len, b.len)
 
+proc walkNimFiles(root, subdir, prefix: string): seq[tuple[rel, abs: string]] =
+  ## Sorted (posix_rel_path, abs_path) pairs for *.nim under root/subdir.
+  let base = root / subdir
+  if not dirExists(base): return
+  var found: seq[seq[string]]
+  for path in walkDirRec(base, yieldFilter = {pcFile, pcLinkToFile}):
+    if path.endsWith(".nim") and fileExists(path):
+      found.add relativePath(path, base).split(DirSep)
+  found.sort(cmpParts)
+  for parts in found:
+    result.add (prefix & parts.join("/"), base / parts.join($DirSep))
+
 proc discoverSourceFiles*(root: string): seq[tuple[rel, abs: string]] =
   ## Sorted (posix_rel_path, abs_path) pairs for src/qummy.nim and src/qummy/**/*.nim.
   let entry = root / "src" / "qummy.nim"
   if fileExists(entry):
     result.add ("src/qummy.nim", entry)
-  let pkgDir = root / "src" / "qummy"
-  if dirExists(pkgDir):
-    var found: seq[seq[string]]
-    for path in walkDirRec(pkgDir, yieldFilter = {pcFile, pcLinkToFile}):
-      if path.endsWith(".nim") and fileExists(path):
-        found.add relativePath(path, pkgDir).split(DirSep)
-    found.sort(cmpParts)
-    for parts in found:
-      result.add ("src/qummy/" & parts.join("/"), pkgDir / parts.join($DirSep))
+  result.add walkNimFiles(root, "src/qummy", "src/qummy/")
 
-# Lexer ----------------------------------------------------------------------
-
-proc tryConsumeCharLiteral(line: seq[Rune], idx: int): int =
-  ## If line[idx] starts a Nim char literal, returns the index past the closing
-  ## quote, else -1.
-  if idx > 0 and line[idx - 1].isIdentRune:
-    return -1 # type suffix such as 10'i64 or 0'u8, not a char literal
-  let n = line.len
-  if idx + 2 >= n: return -1
-  if line.isCh(idx + 1, '\\'):
-    var j = idx + 3 # skip the escaped char
-    while j < n and not line.isCh(j, '\''):
-      if line.isCh(j, '\r') or line.isCh(j, '\n'): return -1
-      inc j
-    return (if j < n: j + 1 else: -1)
-  if not line.isCh(idx + 1, '\'') and line.isCh(idx + 2, '\''):
-    return idx + 3
-  -1
-
-proc parseNimLines*(text: string): seq[ParsedLine] =
-  ## Splits Nim source lines into code, string-masked code, and inline comments.
-  ##
-  ## Handles `#` comments, nested `#[ ... ]#` / `##[ ... ]##` block comments,
-  ## regular, raw and triple-quoted strings, and char literals without
-  ## confusing numeric type suffixes (`10'i64`).
-  var blockCommentDepth = 0
-  var inTripleStr = false
-  for lineIdx, rawLine in pySplitLines(text):
-    let raw = rawLine.toRunes
-    let startedInMultilineStr = inTripleStr
-    var code, masked, comment: string
-    var i = 0
-    let n = raw.len
-    while i < n:
-      if inTripleStr:
-        if raw.startsAt(i, "\"\"\""):
-          # Nim allows trailing quotes before the closing triple quote.
-          var j = i
-          while j < n and raw.isCh(j, '"'): inc j
-          code.add raw.slice(i, j)
-          masked.add "\"\""
-          inTripleStr = false
-          i = j
-        else:
-          code.add raw[i]
-          inc i
-        continue
-
-      if blockCommentDepth > 0:
-        if raw.startsAt(i, "##["):
-          inc blockCommentDepth
-          i += 3
-        elif raw.startsAt(i, "#["):
-          inc blockCommentDepth
-          i += 2
-        elif raw.startsAt(i, "]##"):
-          dec blockCommentDepth
-          if blockCommentDepth == 0: comment.add ' '
-          i += 3
-        elif raw.startsAt(i, "]#"):
-          dec blockCommentDepth
-          if blockCommentDepth == 0: comment.add ' '
-          i += 2
-        else:
-          comment.add raw[i]
-          inc i
-        continue
-
-      if raw.startsAt(i, "\"\"\""):
-        inTripleStr = true
-        code.add "\"\"\""
-        masked.add "\"\""
-        i += 3
-        continue
-
-      # Raw string literal: r"..." or R"..." (not preceded by an identifier char).
-      if (raw.isCh(i, 'r') or raw.isCh(i, 'R')) and raw.isCh(i + 1, '"') and
-          (i == 0 or not raw[i - 1].isIdentRune):
-        var j = i + 2
-        while j < n:
-          if raw.isCh(j, '"'):
-            if raw.isCh(j + 1, '"'):
-              j += 2
-              continue
-            inc j
-            break
-          inc j
-        code.add raw.slice(i, j)
-        masked.add "\"\""
-        i = j
-        continue
-
-      if raw.isCh(i, '"'):
-        var j = i + 1
-        while j < n:
-          if raw.isCh(j, '\\') and j + 1 < n:
-            j += 2
-            continue
-          if raw.isCh(j, '"'):
-            inc j
-            break
-          inc j
-        code.add raw.slice(i, j)
-        masked.add "\"\""
-        i = j
-        continue
-
-      if raw.isCh(i, '\''):
-        let endIdx = tryConsumeCharLiteral(raw, i)
-        if endIdx >= 0:
-          code.add raw.slice(i, endIdx)
-          masked.add "''"
-          i = endIdx
-          continue
-
-      if raw.startsAt(i, "##["):
-        inc blockCommentDepth
-        i += 3
-        continue
-      if raw.startsAt(i, "#["):
-        inc blockCommentDepth
-        i += 2
-        continue
-      if raw.isCh(i, '#'):
-        var j = i + 1
-        while raw.isCh(j, '#'): inc j
-        comment.add ' '
-        comment.add raw.slice(j, n)
-        break
-
-      code.add raw[i]
-      masked.add raw[i]
-      inc i
-
-    result.add ParsedLine(lineno: lineIdx + 1, raw: rawLine, code: code,
-      maskedCode: masked, inlineComment: pyStrip(comment),
-      startedInMultilineStr: startedInMultilineStr)
+proc discoverTestFiles*(root: string): seq[tuple[rel, abs: string]] =
+  ## Sorted (posix_rel_path, abs_path) pairs for tests/**/*.nim.
+  result = walkNimFiles(root, "tests", "tests/")
 
 # Rules ----------------------------------------------------------------------
 
@@ -391,16 +211,19 @@ proc checkBareDiscard(relPath: string, lines: seq[ParsedLine]): seq[Violation] =
 
 proc pct(x: float, digits: int): string = formatFloat(x, ffDecimal, digits)
 
-proc checkDuplication(files: seq[(string, seq[ParsedLine])]):
-    tuple[total, duplicated: int, ratio: float, violations: seq[Violation]] =
-  var normByFile: Table[string, seq[(int, string)]]
+type DupScan = object
+  normByFile: Table[string, seq[(int, string)]]
+  dupIdx: Table[string, HashSet[int]]
+  total, duplicated: int
+
+proc scanDuplication(files: seq[(string, seq[ParsedLine])]): DupScan =
   var windows: Table[seq[string], seq[(string, int)]]
   for (relPath, lines) in files:
     var norm: seq[(int, string)]
     for pl in lines:
       let normalized = collapseSpaces(pyStrip(pl.code))
       if normalized.len > 0: norm.add (pl.lineno, normalized)
-    normByFile[relPath] = norm
+    result.normByFile[relPath] = norm
     result.total += norm.len
     if norm.len >= DuplicationWindowLines:
       for startIdx in 0 .. norm.len - DuplicationWindowLines:
@@ -408,25 +231,30 @@ proc checkDuplication(files: seq[(string, seq[ParsedLine])]):
         for k in startIdx ..< startIdx + DuplicationWindowLines: key.add norm[k][1]
         windows.mgetOrPut(key, @[]).add (relPath, startIdx)
 
-  var dupIdx: Table[string, HashSet[int]]
   for locs in windows.values:
     if locs.len >= 2:
       for (relPath, startIdx) in locs:
         for idx in startIdx ..< startIdx + DuplicationWindowLines:
-          dupIdx.mgetOrPut(relPath, initHashSet[int]()).incl idx
+          result.dupIdx.mgetOrPut(relPath, initHashSet[int]()).incl idx
 
-  for idxs in dupIdx.values: result.duplicated += idxs.len
+  for idxs in result.dupIdx.values: result.duplicated += idxs.len
+
+proc checkDuplication(files: seq[(string, seq[ParsedLine])]):
+    tuple[total, duplicated: int, ratio: float, violations: seq[Violation]] =
+  let scan = scanDuplication(files)
+  result.total = scan.total
+  result.duplicated = scan.duplicated
   result.ratio = (if result.total > 0: result.duplicated / result.total * 100.0 else: 0.0)
   if result.ratio < DuplicationMaxPct: return
 
-  var paths = toSeq(dupIdx.keys)
+  var paths = toSeq(scan.dupIdx.keys)
   paths.sort()
   for relPath in paths:
-    var idxs = toSeq(dupIdx[relPath].items)
+    var idxs = toSeq(scan.dupIdx[relPath].items)
     if idxs.len == 0: continue
     idxs.sort()
     let scope = classifyFile(relPath).scope
-    let norm = normByFile[relPath]
+    let norm = scan.normByFile[relPath]
     # Merge contiguous duplicated normalized-line indices into spans.
     var spans: seq[(int, int)]
     var spanStart = idxs[0]
@@ -457,33 +285,6 @@ proc checkDuplication(files: seq[(string, seq[ParsedLine])]):
 const
   defKeywords = ["proc", "func", "method", "iterator", "template", "macro", "converter"]
   nestKeywords = ["if", "when", "case", "for", "while", "try"]
-
-proc cxStripLine(s: string): string =
-  ## Drops string/char literals and trailing comments.
-  var i = 0
-  while i < s.len:
-    let c = s[i]
-    if c == '#': break
-    if c == '"':
-      if i + 2 < s.len and s[i + 1] == '"' and s[i + 2] == '"':
-        let j = s.find("\"\"\"", i + 3)
-        i = (if j < 0: s.len else: j + 3)
-        result.add "\"\""
-        continue
-      inc i
-      while i < s.len and s[i] != '"':
-        if s[i] == '\\': inc i
-        inc i
-      inc i
-      result.add "\"\""
-      continue
-    if c == '\'' and i + 2 < s.len and (s[i + 2] == '\'' or s[i + 1] == '\\'):
-      let j = s.find('\'', i + 2)
-      i = (if j < 0: s.len else: j + 1)
-      result.add "' '"
-      continue
-    result.add c
-    inc i
 
 proc indentOf(s: string): int =
   while result < s.len and s[result] == ' ': inc result
@@ -554,21 +355,9 @@ proc analyzeProc(file: string, src: seq[string], body: seq[int], name: string,
 
 proc scanComplexity*(relPath, text: string): seq[ProcMetrics] =
   ## Per-routine metrics for one file, in source order.
-  var raw = text.splitLines
-  if raw.len > 0 and raw[^1].len == 0: raw.setLen(raw.len - 1)
-  var src = newSeq[string](raw.len)
-  var inBlockComment = 0
-  for i, l in raw:
-    if l.strip.startsWith("#["): inc inBlockComment
-    if inBlockComment > 0:
-      if l.contains("]#"): dec inBlockComment
-      continue
-    src[i] = cxStripLine(l)
-  # Crude triple-quoted multi-line string removal.
-  var inTriple = false
-  for i, l in raw:
-    if inTriple: src[i] = ""
-    if l.count("\"\"\"") mod 2 == 1: inTriple = not inTriple
+  var src: seq[string]
+  for line in parseNimLines(text):
+    src.add line.maskedCode
   var seen: CountTable[string]
   var i = 0
   while i < src.len:
@@ -642,6 +431,62 @@ proc checkComplexity(procs: seq[ProcMetrics],
             (if frozen: " (frozen)" else: ""),
           scope: (if frozen: "baseline" else: "new"))
 
+# Test duplication ratchet -------------------------------------------------
+
+proc countTestDuplication(root: string):
+    tuple[counts, firstLine: Table[string, int]] =
+  let testFiles = discoverTestFiles(root)
+  if testFiles.len == 0: return
+  var parsed: seq[(string, seq[ParsedLine])]
+  for (relPath, absPath) in testFiles:
+    parsed.add (relPath, parseNimLines(readFile(absPath)))
+  let scan = scanDuplication(parsed)
+  for relPath, idxs in scan.dupIdx:
+    if idxs.len == 0: continue
+    result.counts[relPath] = idxs.len
+    var minIdx = high(int)
+    for idx in idxs:
+      if idx < minIdx: minIdx = idx
+    result.firstLine[relPath] = scan.normByFile[relPath][minIdx][0]
+
+proc loadDupBaseline*(path: string): Table[string, int] =
+  ## Parses "<file> <duplicated-lines>" lines.
+  if not fileExists(path): return
+  for line in readFile(path).splitLines:
+    let s = line.strip
+    if s.len == 0 or s.startsWith("#"): continue
+    let f = strutils.splitWhitespace(s)
+    if f.len == 2:
+      result[f[0]] = parseInt(f[1])
+
+proc formatDupBaseline*(counts: Table[string, int]): string =
+  result = "# Test duplication ratchet: duplicated normalized lines per test file\n" &
+    "# over >= " & $DuplicationWindowLines & "-line sliding windows within tests/\n" &
+    "# only. A listed file may not exceed its count; every other file must have 0.\n" &
+    "# Lower or delete rows, never raise them. Written by:\n" &
+    "# nim r tests/quality_gate.nim --write-baseline\n" &
+    "# file duplicated-lines\n"
+  var paths = toSeq(counts.keys)
+  paths.sort()
+  for relPath in paths:
+    if counts[relPath] > 0:
+      result.add relPath & " " & $counts[relPath] & "\n"
+
+proc checkTestDuplication(counts, firstLine: Table[string, int],
+                          baseline: Table[string, int]): seq[Violation] =
+  var paths = toSeq(counts.keys)
+  paths.sort()
+  for relPath in paths:
+    let actual = counts[relPath]
+    let recorded = baseline.getOrDefault(relPath, 0)
+    if actual > recorded:
+      let frozen = relPath in baseline
+      result.add Violation(ruleId: "QG-TEST-DUPLICATION",
+        location: relPath & ":" & $firstLine[relPath],
+        actualVsLimit: $actual & " duplicated lines vs <= " & $recorded &
+          (if frozen: " (baseline)" else: ""),
+        scope: (if frozen: "baseline" else: "new"))
+
 proc runGate*(root: string): GateReport =
   ## Runs all deterministic quality-gate checks against `root`.
   let sources = discoverSourceFiles(root)
@@ -663,6 +508,10 @@ proc runGate*(root: string): GateReport =
   let baseline = loadBaseline(root / ComplexityBaselinePath)
   result.procsFrozen = baseline.len
   result.violations.add checkComplexity(result.procs, baseline)
+  let testDup = countTestDuplication(root)
+  result.testDupCounts = testDup.counts
+  result.violations.add checkTestDuplication(testDup.counts, testDup.firstLine,
+    loadDupBaseline(root / DupBaselinePath))
   result.filesChecked = sources.len
   result.totalCodeLines = dup.total
   result.duplicatedLines = dup.duplicated
@@ -684,8 +533,8 @@ proc runCli*(args: seq[string]): CliResult =
         "\nQummy deterministic quality gate.\n\n" &
         "options:\n  --root ROOT       Repository root directory containing " &
         "src/qummy.nim and src/qummy/*.nim\n" &
-        "  --write-baseline  Freeze today's over-limit procs into " &
-        ComplexityBaselinePath & "\n")
+        "  --write-baseline  Freeze today's over-limit procs and test duplication " &
+        "counts into " & ComplexityBaselinePath & " and " & DupBaselinePath & "\n")
     elif a == "--write-baseline":
       writeBaseline = true
     elif a == "--root" and i + 1 < args.len:
@@ -703,8 +552,13 @@ proc runCli*(args: seq[string]): CliResult =
     let text = formatBaseline(report.procs)
     createDir((root / ComplexityBaselinePath).parentDir)
     writeFile(root / ComplexityBaselinePath, text)
+    let dupText = formatDupBaseline(report.testDupCounts)
+    createDir((root / DupBaselinePath).parentDir)
+    writeFile(root / DupBaselinePath, dupText)
     return CliResult(stdout: "quality_gate: froze " &
-      $report.procs.countIt(it.overLimit) & " procs in " & ComplexityBaselinePath & "\n")
+      $report.procs.countIt(it.overLimit) & " procs in " & ComplexityBaselinePath &
+      "\nquality_gate: froze " & $report.testDupCounts.len &
+      " test files in " & DupBaselinePath & "\n")
   let complexityLine = "quality_gate complexity: " & $report.procs.len &
     " procs scanned, " & $report.procsFrozen & " frozen in " & ComplexityBaselinePath & "\n"
   if report.passed:

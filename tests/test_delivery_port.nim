@@ -199,25 +199,56 @@ block middlewaresAndRouterSocketFree:
 # 5. Nil-server safety for startStream, upgradeToWebSocket, clientIp, and respondFileFd.
 block nilServerSafety:
   captured.setLen(0)
-  let req = newTestRequest(path = "/nil-server")
-  defer: freeTestRequest(req)
-  req.remoteAddress = "198.51.100.7"
-  doAssert req.clientIp() == "198.51.100.7"
+  let bare = newTestRequest(path = "/nil-server")
+  bare.impl.deliverResponse = nil
+  defer: freeTestRequest(bare)
+  bare.remoteAddress = "198.51.100.7"
+  doAssert bare.clientIp() == "198.51.100.7"
 
-  var stream = req.startStream(200)
+  var stream = bare.startStream(200)
   doAssert not stream.isOpen()
   doAssert not stream.writeChunk("ignored")
   stream.finish()
 
   doAssertRaises QummyError:
-    discard req.upgradeToWebSocket()
+    discard bare.upgradeToWebSocket()
 
   # respondFileFd with invalid fd (-1) and zero length must not deref nil server.
+  let req = newTestRequest(path = "/nil-server-file")
+  defer: freeTestRequest(req)
   var h: HttpHeaders
   req.respondFileFd(200, h, -1, 0, 0)
   doAssert captured.len == 1
   let (head, _) = splitWire(captured[0].wire)
   doAssert head.startsWith("HTTP/1.1 200"), head
   echo "  nil-server startStream/upgradeToWebSocket/clientIp/respondFileFd: ok"
+
+# 6. Streamed response driven through the request delivery port, with no sockets.
+block streamedResponseThroughPort:
+  captured.setLen(0)
+  let req = newTestRequest(path = "/stream")
+  defer: freeTestRequest(req)
+
+  var stream = req.startStream(200)
+  doAssert stream.isOpen()
+  doAssert captured.len == 1
+  let (head, _) = splitWire(captured[0].wire)
+  doAssert head.startsWith("HTTP/1.1 200"), head
+  doAssert "Transfer-Encoding: chunked" in head, head
+  doAssert req.isResponded
+
+  doAssert stream.writeChunk("first")
+  doAssert stream.writeChunk("second-chunk")
+  doAssert stream.isOpen()
+  doAssert captured.len == 3
+  doAssert captured[1].wire == "5\r\nfirst\r\n", repr(captured[1].wire)
+  doAssert captured[2].wire == "C\r\nsecond-chunk\r\n", repr(captured[2].wire)
+
+  stream.finish()
+  doAssert not stream.isOpen()
+  doAssert captured.len == 4
+  doAssert captured[3].wire == "0\r\n\r\n", repr(captured[3].wire)
+  doAssert not stream.writeChunk("late")
+  echo "  streamed response through delivery port: ok"
 
 echo "test_delivery_port: OK"
