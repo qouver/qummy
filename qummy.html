@@ -71,6 +71,10 @@
   <li><a class="reference" href="#close%2CServer" title="close(server: Server)">close(server: Server)</a></li>
 
 </ul>
+<ul class="simple nested-toc-section">config
+  <li><a class="reference" href="#config%2CRequest" title="config(request: Request): lent ServerConfig">config(request: Request): lent ServerConfig</a></li>
+
+</ul>
 <ul class="simple nested-toc-section">defaultServerConfig
   <li><a class="reference" href="#defaultServerConfig" title="defaultServerConfig(): ServerConfig">defaultServerConfig(): ServerConfig</a></li>
 
@@ -153,6 +157,18 @@
   <dd>
     
     Cleanly stops and deallocates the server. In-flight request handler calls will be allowed to finish. No additional handler calls will be dispatched even if they are queued. Safe to call concurrently from multiple threads while the server is running. After <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span></span></tt> or <tt class="docutils literal"><span class="pre"><span class="Identifier">serve</span></span></tt> returns, the handle is invalid; do not call <tt class="docutils literal"><span class="pre"><span class="Identifier">close</span></span></tt> on it again.
+    
+  </dd>
+</div>
+
+</div>
+<div id="config-procs-all">
+  <div id="config,Request">
+  <dt><pre><span class="Keyword">proc</span> <a href="#config%2CRequest"><span class="Identifier">config</span></a><span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="server_types.html#Request"><span class="Identifier">Request</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">lent</span> <a href="server_types.html#ServerConfig"><span class="Identifier">ServerConfig</span></a> {.<span class="Identifier">inline</span><span class="Other">,</span> <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+    <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+  <dd>
+    
+    
     
   </dd>
 </div>
@@ -310,7 +326,7 @@
       <div class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-18 17:54:15 UTC</small>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-20 00:31:18 UTC</small>
       </div>
     </div>
   </div>
