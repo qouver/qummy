@@ -16,9 +16,20 @@ block parseSkipsMalformedPairsAndKeepsFirst:
   doAssert parseCookies("") == @[]
   doAssert parseCookies("  a = 1 ;  b = 2 ") == @[("a", "1"), ("b", "2")]
   # A value that is not a cookie-octet is dropped rather than passed through.
-  doAssert parseCookies("a=\"quoted\"") == @[]
   doAssert parseCookies("a=va,lue") == @[]
   doAssert parseCookies("a=b") == @[("a", "b")]
+
+block parseAcceptsQuotedValues:
+  # DQUOTEs around a valid value are stripped and the value is kept.
+  doAssert parseCookies("a=\"quoted\"") == @[("a", "quoted")]
+  doAssert parseCookies("session=\"abc\"; b=2") == @[("session", "abc"), ("b", "2")]
+  doAssert parseCookies("a=\"\"") == @[("a", "")]
+  # Quotes do not widen the value: an inner space or a stray quote drops the pair.
+  doAssert parseCookies("a=\"b c\"") == @[]
+  doAssert parseCookies("a=\"b") == @[]
+  doAssert parseCookies("a=b\"") == @[]
+  # Formatting stays strict and never emits quotes.
+  raisesValueError(formatSetCookie(newCookie("a", "\"abc\"")))
 
 block dedupeChecksEachPairOnce:
   var header: string
