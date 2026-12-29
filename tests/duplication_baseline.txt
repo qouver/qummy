@@ -17,8 +17,7 @@ tests/test_rfc6455_5_2_frame_length.nim 13
 tests/test_rfc6455_5_4_control_frames.nim 10
 tests/test_rfc6455_5_6_utf8.nim 13
 tests/test_rfc6455_7_4_close_frame.nim 13
-tests/test_rfc9112_6_3_body_length.nim 24
-tests/test_routers.nim 20
+tests/test_rfc9112_6_3_body_length.nim 22
 tests/test_websocket_app_close_never_reads.nim 30
 tests/test_websocket_awaiting_dispatch_cap.nim 24
 tests/test_websocket_claim_yield.nim 24

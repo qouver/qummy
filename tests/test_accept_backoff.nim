@@ -17,6 +17,45 @@ when defined(posix):
       if fcntl(fd.cint, F_GETFD) != -1:
         inc result
 
+  proc connectClient(client: SocketHandle, target: var Sockaddr_un) =
+    doAssert posix.connect(
+      client, cast[ptr SockAddr](addr target),
+      sizeof(Sockaddr_un).SockLen
+    ) == 0, osErrorMsg(osLastError())
+
+  proc emfileBackoffPhase(server: Server, clients: array[8, SocketHandle], listenerAddr: var Sockaddr_un) =
+    # Two connections fill the two free descriptors; the server holds one
+    # accepted socket per connection (keep-alive, nothing closed yet).
+    connectClient(clients[0], listenerAddr)
+    connectClient(clients[1], listenerAddr)
+    var waitedMs = 0
+    while server.metrics().activeConnections < 2 and waitedMs < 5000:
+      sleep(25)
+      inc waitedMs, 25
+    doAssert server.metrics().activeConnections == 2,
+      "the two pre-limit connections were not accepted"
+    sendAll(clients[0], "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    doAssert recvFor(clients[0], 3000).contains("HTTP/1.1 200")
+    sendAll(clients[1], "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    doAssert recvFor(clients[1], 3000).contains("HTTP/1.1 200")
+
+    # Every accept while the descriptor table is full fails EMFILE.
+    for i in 2 ..< 8:
+      connectClient(clients[i], listenerAddr)
+    sleep(300)
+    doAssert server.metrics().acceptFailuresTotal > 0,
+      "accept failure counter did not move under EMFILE"
+
+    # With no new arrivals the failure count must stay near-flat: the
+    # backoff retries at 100ms at worst (Linux, where the backlog stays
+    # queued); a spin would retry thousands of times per second.
+    let failuresAtStart = server.metrics().acceptFailuresTotal
+    sleep(1200)
+    let failuresAfter = server.metrics().acceptFailuresTotal
+    doAssert failuresAfter - failuresAtStart <= 30,
+      "accept retried " & $(failuresAfter - failuresAtStart) &
+      " times in 1.2s with no arrivals: backoff missing"
+
   proc main() =
     var cfg = defaultServerConfig()
     cfg.ioThreads = 1
@@ -46,43 +85,7 @@ when defined(posix):
     lim.rlim_cur = openFdCount() + 2
     doAssert setrlimit(RLIMIT_NOFILE, lim) == 0
 
-    proc connectClient(client: SocketHandle) =
-      doAssert posix.connect(
-        client, cast[ptr SockAddr](addr listenerAddr),
-        sizeof(Sockaddr_un).SockLen
-      ) == 0, osErrorMsg(osLastError())
-
-    # Two connections fill the two free descriptors; the server holds one
-    # accepted socket per connection (keep-alive, nothing closed yet).
-    connectClient(clients[0])
-    connectClient(clients[1])
-    var waitedMs = 0
-    while server.metrics().activeConnections < 2 and waitedMs < 5000:
-      sleep(25)
-      inc waitedMs, 25
-    doAssert server.metrics().activeConnections == 2,
-      "the two pre-limit connections were not accepted"
-    sendAll(clients[0], "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-    doAssert recvFor(clients[0], 3000).contains("HTTP/1.1 200")
-    sendAll(clients[1], "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-    doAssert recvFor(clients[1], 3000).contains("HTTP/1.1 200")
-
-    # Every accept while the descriptor table is full fails EMFILE.
-    for i in 2 ..< 8:
-      connectClient(clients[i])
-    sleep(300)
-    doAssert server.metrics().acceptFailuresTotal > 0,
-      "accept failure counter did not move under EMFILE"
-
-    # With no new arrivals the failure count must stay near-flat: the
-    # backoff retries at 100ms at worst (Linux, where the backlog stays
-    # queued); a spin would retry thousands of times per second.
-    let failuresAtStart = server.metrics().acceptFailuresTotal
-    sleep(1200)
-    let failuresAfter = server.metrics().acceptFailuresTotal
-    doAssert failuresAfter - failuresAtStart <= 30,
-      "accept retried " & $(failuresAfter - failuresAtStart) &
-      " times in 1.2s with no arrivals: backoff missing"
+    emfileBackoffPhase(server, clients, listenerAddr)
 
     # Free descriptors: the next connection must be served again, through
     # the re-registered listener or the backoff-expiry probe.
@@ -90,7 +93,7 @@ when defined(posix):
       clients[i].close()
     let recoveredSock = posix.socket(AF_UNIX.cint, SOCK_STREAM.cint, 0.cint)
     doAssert recoveredSock != osInvalidSocket
-    connectClient(recoveredSock)
+    connectClient(recoveredSock, listenerAddr)
     sendAll(
       recoveredSock, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
     )

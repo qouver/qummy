@@ -106,182 +106,220 @@ proc ask(requestLine: string, extra = ""): string =
 
 let server = newServer(buildRouter())
 
+proc corsPreflightIsAnswered() =
+  let raw = ask(
+    "OPTIONS / HTTP/1.1",
+    "Origin: https://app.test\r\nAccess-Control-Request-Method: POST\r\n"
+  )
+  doAssert raw.contains("HTTP/1.1 204"), raw
+  doAssert headerValue(raw, "Access-Control-Allow-Origin") == "https://app.test"
+  doAssert headerValue(raw, "Access-Control-Allow-Methods").contains("GET")
+  doAssert headerValue(raw, "Access-Control-Max-Age") == "600"
+  doAssert headerValues(raw, "Vary") == @["Origin"]
+  # RFC 9110 §8.6: 204 No Content must not carry Content-Length.
+  doAssert headerValues(raw, "Content-Length").len == 0, raw
+
+proc rejectedOriginStillVaries() =
+  let raw = ask(
+    "OPTIONS / HTTP/1.1",
+    "Origin: https://evil.test\r\nAccess-Control-Request-Method: POST\r\n"
+  )
+  doAssert raw.contains("HTTP/1.1 403"), raw
+  doAssert headerValues(raw, "Vary") == @["Origin"]
+  doAssert headerValue(raw, "Access-Control-Allow-Origin") == ""
+
+proc nonCorsOptionsPassesThrough() =
+  # Plain OPTIONS (no Origin) and OPTIONS with Origin but no
+  # Access-Control-Request-Method are not CORS preflights.
+  let plain = ask("OPTIONS /options-ok HTTP/1.1")
+  doAssert plain.contains("HTTP/1.1 200"), plain
+  doAssert bodyOf(plain) == "custom-options", plain
+
+  let noAcrm = ask("OPTIONS /options-ok HTTP/1.1", "Origin: https://app.test\r\n")
+  doAssert noAcrm.contains("HTTP/1.1 200"), noAcrm
+  doAssert bodyOf(noAcrm) == "custom-options", noAcrm
+
+proc multiValueMergeKeepsEveryVaryToken() =
+  let raw = ask(
+    "POST /multi HTTP/1.1",
+    "Origin: https://app.test\r\nContent-Length: 0\r\n"
+  )
+  # DX-2: one Vary line holding both tokens, deduplicated, never two lines.
+  let vary = headerValues(raw, "Vary")
+  doAssert vary.len == 1, raw
+  doAssert vary[0].contains("Accept-Encoding"), raw
+  doAssert vary[0].contains("Origin"), raw
+  doAssert headerValues(raw, "X-Caller") == @["caller-wins"]
+
+proc securityHeadersAndRequestIdAreOnEveryResponse() =
+  let raw = ask("GET / HTTP/1.1")
+  doAssert headerValue(raw, "X-Content-Type-Options") == "nosniff"
+  doAssert headerValue(raw, "X-Frame-Options") == "DENY"
+  doAssert headerValue(raw, "Referrer-Policy") ==
+    "strict-origin-when-cross-origin"
+  doAssert headerValue(raw, "X-Request-Id").len > 0
+
+proc callerRequestIdIsEchoedBack() =
+  let raw = ask("GET /echo-id HTTP/1.1", "X-Request-Id: trace_123.abc-Z\r\n")
+  doAssert headerValue(raw, "X-Request-Id") == "trace_123.abc-Z", raw
+  doAssert bodyOf(raw) == "trace_123.abc-Z", raw
+
+proc invalidRequestIdsAreReplaced() =
+  for bad in ["has space", "semi;colon", "slash/path", "quote\"id",
+              repeat("a", 129)]:
+    let raw = ask("GET /echo-id HTTP/1.1", "X-Request-Id: " & bad & "\r\n")
+    let echoed = headerValue(raw, "X-Request-Id")
+    doAssert echoed.len > 0 and echoed != bad, raw
+    doAssert bodyOf(raw) == echoed, raw
+    for c in echoed:
+      doAssert c in {'0'..'9', 'a'..'z', 'A'..'Z', '-', '_', '.'}, echoed
+
+proc concurrentGeneratedRequestIdsAreUnique() =
+  const
+    numClients = 4
+    perClient = 15
+  var results: array[numClients, array[perClient, string]]
+
+  proc idClient(dst: ptr array[perClient, string]) {.thread.} =
+    for i in 0 ..< perClient:
+      let raw = ask("GET /echo-id HTTP/1.1")
+      let id = headerValue(raw, "X-Request-Id")
+      doAssert id.len > 0, raw
+      dst[][i] = id
+
+  var clients: array[numClients, Thread[ptr array[perClient, string]]]
+  for i in 0 ..< numClients:
+    createThread(clients[i], idClient, addr results[i])
+  for i in 0 ..< numClients:
+    joinThread(clients[i])
+
+  var seenIds: HashSet[string]
+  for i in 0 ..< numClients:
+    for id in results[i]:
+      doAssert id notin seenIds, "duplicate request ID: " & id
+      seenIds.incl(id)
+  doAssert seenIds.len == numClients * perClient, $seenIds.len
+
+proc setCookieIsNeverCommaJoined() =
+  let raw = ask("GET /scoped/x HTTP/1.1")
+  doAssert headerValues(raw, "Set-Cookie") == @["a=1", "b=2"], raw
+
+proc streamedResponseCarriesMiddlewareHeaders() =
+  let raw = ask("GET /stream HTTP/1.1", "Origin: https://app.test\r\n")
+  doAssert headerValue(raw, "Transfer-Encoding") == "chunked"
+  doAssert headerValue(raw, "X-Content-Type-Options") == "nosniff"
+  doAssert headerValue(raw, "Access-Control-Allow-Origin") == "https://app.test"
+  doAssert raw.contains("streamed")
+
+proc recoveryAnswers500BeforeCommit() =
+  let raw = ask("GET /raise HTTP/1.1")
+  doAssert raw.contains("HTTP/1.1 500"), raw
+
+proc recoveryPreservesProtocolErrors() =
+  let badReq = ask("GET /raise-bad-request HTTP/1.1")
+  doAssert badReq.contains("HTTP/1.1 400"), badReq
+  doAssert not badReq.contains("HTTP/1.1 500"), badReq
+
+  let wsVer = ask("GET /raise-ws-version HTTP/1.1")
+  doAssert wsVer.contains("HTTP/1.1 426"), wsVer
+  doAssert headerValue(wsVer, "Sec-WebSocket-Version") == "13", wsVer
+
+proc middlewaresReExportsRateLimit() =
+  let rl = newRateLimiter(defaultRateLimitConfig())
+  doAssert rl != nil
+  rl.close()
+
+proc recoveryDoesNotRewriteACommittedResponse() =
+  let raw = ask("GET /raise-after HTTP/1.1")
+  doAssert raw.contains("HTTP/1.1 200"), raw
+  doAssert not raw.contains("HTTP/1.1 500"), raw
+  doAssert raw.contains("committed")
+
+proc wildcardWithCredentialsIsRejected() =
+  var bad = defaultCorsConfig()
+  bad.allowOrigins = @["*"]
+  bad.allowCredentials = true
+  doAssertRaises QummyError:
+    discard corsMiddleware(bad)
+
+proc wildcardWithoutOriginEmitsStar() =
+  # Wildcard CORS without Origin still emits Access-Control-Allow-Origin: *
+  # and does not emit Vary: Origin (prevents CDN cache poisoning).
+  let raw = ask("GET /wild/item HTTP/1.1")
+  doAssert raw.contains("HTTP/1.1 200"), raw
+  doAssert headerValue(raw, "Access-Control-Allow-Origin") == "*", raw
+  doAssert headerValue(raw, "Access-Control-Expose-Headers") == "X-Exposed", raw
+  doAssert headerValues(raw, "Vary").len == 0, raw
+
+proc preflightOmitsEmptyMethodsNegativeMaxAgeAndExposeHeaders() =
+  # Empty allowMethods, negative maxAge, and exposeHeaders on 204 preflight.
+  let raw = ask(
+    "OPTIONS /wild/item HTTP/1.1",
+    "Origin: https://any.test\r\nAccess-Control-Request-Method: POST\r\n"
+  )
+  doAssert raw.contains("HTTP/1.1 204"), raw
+  doAssert headerValue(raw, "Access-Control-Allow-Origin") == "*", raw
+  doAssert headerValues(raw, "Access-Control-Allow-Methods").len == 0, raw
+  doAssert headerValues(raw, "Access-Control-Max-Age").len == 0, raw
+  doAssert headerValues(raw, "Access-Control-Expose-Headers").len == 0, raw
+
+proc defaultCorsConfigPassesOptionsThrough() =
+  # defaultCorsConfig() (empty allowOrigins) passes OPTIONS through.
+  let raw = ask(
+    "OPTIONS /default/item HTTP/1.1",
+    "Origin: https://any.test\r\nAccess-Control-Request-Method: POST\r\n"
+  )
+  doAssert raw.contains("HTTP/1.1 200"), raw
+  doAssert bodyOf(raw) == "default-options", raw
+  doAssert headerValues(raw, "Access-Control-Allow-Origin").len == 0, raw
+  doAssert headerValues(raw, "Vary").len == 0, raw
+
+proc unusedMethodsAreStill405WithHeaders() =
+  let raw = ask("DELETE /multi HTTP/1.1")
+  doAssert raw.contains("HTTP/1.1 405"), raw
+  doAssert headerValue(raw, "Allow").contains("POST")
+  doAssert headerValue(raw, "X-Content-Type-Options") == "nosniff"
+
 proc clientProc() {.thread.} =
   server.waitUntilReady()
 
-  block corsPreflightIsAnswered:
-    let raw = ask(
-      "OPTIONS / HTTP/1.1",
-      "Origin: https://app.test\r\nAccess-Control-Request-Method: POST\r\n"
-    )
-    doAssert raw.contains("HTTP/1.1 204"), raw
-    doAssert headerValue(raw, "Access-Control-Allow-Origin") == "https://app.test"
-    doAssert headerValue(raw, "Access-Control-Allow-Methods").contains("GET")
-    doAssert headerValue(raw, "Access-Control-Max-Age") == "600"
-    doAssert headerValues(raw, "Vary") == @["Origin"]
-    # RFC 9110 §8.6: 204 No Content must not carry Content-Length.
-    doAssert headerValues(raw, "Content-Length").len == 0, raw
+  corsPreflightIsAnswered()
 
-  block rejectedOriginStillVaries:
-    let raw = ask(
-      "OPTIONS / HTTP/1.1",
-      "Origin: https://evil.test\r\nAccess-Control-Request-Method: POST\r\n"
-    )
-    doAssert raw.contains("HTTP/1.1 403"), raw
-    doAssert headerValues(raw, "Vary") == @["Origin"]
-    doAssert headerValue(raw, "Access-Control-Allow-Origin") == ""
+  rejectedOriginStillVaries()
 
-  block nonCorsOptionsPassesThrough:
-    # Plain OPTIONS (no Origin) and OPTIONS with Origin but no
-    # Access-Control-Request-Method are not CORS preflights.
-    let plain = ask("OPTIONS /options-ok HTTP/1.1")
-    doAssert plain.contains("HTTP/1.1 200"), plain
-    doAssert bodyOf(plain) == "custom-options", plain
+  nonCorsOptionsPassesThrough()
 
-    let noAcrm = ask("OPTIONS /options-ok HTTP/1.1", "Origin: https://app.test\r\n")
-    doAssert noAcrm.contains("HTTP/1.1 200"), noAcrm
-    doAssert bodyOf(noAcrm) == "custom-options", noAcrm
+  multiValueMergeKeepsEveryVaryToken()
 
-  block multiValueMergeKeepsEveryVaryToken:
-    let raw = ask(
-      "POST /multi HTTP/1.1",
-      "Origin: https://app.test\r\nContent-Length: 0\r\n"
-    )
-    # DX-2: one Vary line holding both tokens, deduplicated, never two lines.
-    let vary = headerValues(raw, "Vary")
-    doAssert vary.len == 1, raw
-    doAssert vary[0].contains("Accept-Encoding"), raw
-    doAssert vary[0].contains("Origin"), raw
-    doAssert headerValues(raw, "X-Caller") == @["caller-wins"]
+  securityHeadersAndRequestIdAreOnEveryResponse()
 
-  block securityHeadersAndRequestIdAreOnEveryResponse:
-    let raw = ask("GET / HTTP/1.1")
-    doAssert headerValue(raw, "X-Content-Type-Options") == "nosniff"
-    doAssert headerValue(raw, "X-Frame-Options") == "DENY"
-    doAssert headerValue(raw, "Referrer-Policy") ==
-      "strict-origin-when-cross-origin"
-    doAssert headerValue(raw, "X-Request-Id").len > 0
+  callerRequestIdIsEchoedBack()
 
-  block callerRequestIdIsEchoedBack:
-    let raw = ask("GET /echo-id HTTP/1.1", "X-Request-Id: trace_123.abc-Z\r\n")
-    doAssert headerValue(raw, "X-Request-Id") == "trace_123.abc-Z", raw
-    doAssert bodyOf(raw) == "trace_123.abc-Z", raw
+  invalidRequestIdsAreReplaced()
 
-  block invalidRequestIdsAreReplaced:
-    for bad in ["has space", "semi;colon", "slash/path", "quote\"id",
-                repeat("a", 129)]:
-      let raw = ask("GET /echo-id HTTP/1.1", "X-Request-Id: " & bad & "\r\n")
-      let echoed = headerValue(raw, "X-Request-Id")
-      doAssert echoed.len > 0 and echoed != bad, raw
-      doAssert bodyOf(raw) == echoed, raw
-      for c in echoed:
-        doAssert c in {'0'..'9', 'a'..'z', 'A'..'Z', '-', '_', '.'}, echoed
+  concurrentGeneratedRequestIdsAreUnique()
 
-  block concurrentGeneratedRequestIdsAreUnique:
-    const
-      numClients = 4
-      perClient = 15
-    var results: array[numClients, array[perClient, string]]
+  setCookieIsNeverCommaJoined()
 
-    proc idClient(dst: ptr array[perClient, string]) {.thread.} =
-      for i in 0 ..< perClient:
-        let raw = ask("GET /echo-id HTTP/1.1")
-        let id = headerValue(raw, "X-Request-Id")
-        doAssert id.len > 0, raw
-        dst[][i] = id
+  streamedResponseCarriesMiddlewareHeaders()
 
-    var clients: array[numClients, Thread[ptr array[perClient, string]]]
-    for i in 0 ..< numClients:
-      createThread(clients[i], idClient, addr results[i])
-    for i in 0 ..< numClients:
-      joinThread(clients[i])
+  recoveryAnswers500BeforeCommit()
 
-    var seenIds: HashSet[string]
-    for i in 0 ..< numClients:
-      for id in results[i]:
-        doAssert id notin seenIds, "duplicate request ID: " & id
-        seenIds.incl(id)
-    doAssert seenIds.len == numClients * perClient, $seenIds.len
+  recoveryPreservesProtocolErrors()
 
-  block setCookieIsNeverCommaJoined:
-    let raw = ask("GET /scoped/x HTTP/1.1")
-    doAssert headerValues(raw, "Set-Cookie") == @["a=1", "b=2"], raw
+  middlewaresReExportsRateLimit()
 
-  block streamedResponseCarriesMiddlewareHeaders:
-    let raw = ask("GET /stream HTTP/1.1", "Origin: https://app.test\r\n")
-    doAssert headerValue(raw, "Transfer-Encoding") == "chunked"
-    doAssert headerValue(raw, "X-Content-Type-Options") == "nosniff"
-    doAssert headerValue(raw, "Access-Control-Allow-Origin") == "https://app.test"
-    doAssert raw.contains("streamed")
+  recoveryDoesNotRewriteACommittedResponse()
 
-  block recoveryAnswers500BeforeCommit:
-    let raw = ask("GET /raise HTTP/1.1")
-    doAssert raw.contains("HTTP/1.1 500"), raw
+  wildcardWithCredentialsIsRejected()
 
-  block recoveryPreservesProtocolErrors:
-    let badReq = ask("GET /raise-bad-request HTTP/1.1")
-    doAssert badReq.contains("HTTP/1.1 400"), badReq
-    doAssert not badReq.contains("HTTP/1.1 500"), badReq
+  wildcardWithoutOriginEmitsStar()
 
-    let wsVer = ask("GET /raise-ws-version HTTP/1.1")
-    doAssert wsVer.contains("HTTP/1.1 426"), wsVer
-    doAssert headerValue(wsVer, "Sec-WebSocket-Version") == "13", wsVer
+  preflightOmitsEmptyMethodsNegativeMaxAgeAndExposeHeaders()
 
-  block middlewaresReExportsRateLimit:
-    let rl = newRateLimiter(defaultRateLimitConfig())
-    doAssert rl != nil
-    rl.close()
+  defaultCorsConfigPassesOptionsThrough()
 
-  block recoveryDoesNotRewriteACommittedResponse:
-    let raw = ask("GET /raise-after HTTP/1.1")
-    doAssert raw.contains("HTTP/1.1 200"), raw
-    doAssert not raw.contains("HTTP/1.1 500"), raw
-    doAssert raw.contains("committed")
-
-  block wildcardWithCredentialsIsRejected:
-    var bad = defaultCorsConfig()
-    bad.allowOrigins = @["*"]
-    bad.allowCredentials = true
-    doAssertRaises QummyError:
-      discard corsMiddleware(bad)
-
-  # Wildcard CORS without Origin still emits Access-Control-Allow-Origin: *
-  # and does not emit Vary: Origin (prevents CDN cache poisoning).
-  block wildcardWithoutOriginEmitsStar:
-    let raw = ask("GET /wild/item HTTP/1.1")
-    doAssert raw.contains("HTTP/1.1 200"), raw
-    doAssert headerValue(raw, "Access-Control-Allow-Origin") == "*", raw
-    doAssert headerValue(raw, "Access-Control-Expose-Headers") == "X-Exposed", raw
-    doAssert headerValues(raw, "Vary").len == 0, raw
-
-  # Empty allowMethods, negative maxAge, and exposeHeaders on 204 preflight.
-  block preflightOmitsEmptyMethodsNegativeMaxAgeAndExposeHeaders:
-    let raw = ask(
-      "OPTIONS /wild/item HTTP/1.1",
-      "Origin: https://any.test\r\nAccess-Control-Request-Method: POST\r\n"
-    )
-    doAssert raw.contains("HTTP/1.1 204"), raw
-    doAssert headerValue(raw, "Access-Control-Allow-Origin") == "*", raw
-    doAssert headerValues(raw, "Access-Control-Allow-Methods").len == 0, raw
-    doAssert headerValues(raw, "Access-Control-Max-Age").len == 0, raw
-    doAssert headerValues(raw, "Access-Control-Expose-Headers").len == 0, raw
-
-  # defaultCorsConfig() (empty allowOrigins) passes OPTIONS through.
-  block defaultCorsConfigPassesOptionsThrough:
-    let raw = ask(
-      "OPTIONS /default/item HTTP/1.1",
-      "Origin: https://any.test\r\nAccess-Control-Request-Method: POST\r\n"
-    )
-    doAssert raw.contains("HTTP/1.1 200"), raw
-    doAssert bodyOf(raw) == "default-options", raw
-    doAssert headerValues(raw, "Access-Control-Allow-Origin").len == 0, raw
-    doAssert headerValues(raw, "Vary").len == 0, raw
-
-  block unusedMethodsAreStill405WithHeaders:
-    let raw = ask("DELETE /multi HTTP/1.1")
-    doAssert raw.contains("HTTP/1.1 405"), raw
-    doAssert headerValue(raw, "Allow").contains("POST")
-    doAssert headerValue(raw, "X-Content-Type-Options") == "nosniff"
+  unusedMethodsAreStill405WithHeaders()
 
   server.close()
 
@@ -373,89 +411,103 @@ proc accessLogClientWorker() {.thread.} =
     let raw = askAccessLog("GET / HTTP/1.1")
     doAssert raw.contains("HTTP/1.1 200"), raw
 
+proc textLineHasEveryField() =
+  let raw = askAccessLog(
+    "GET / HTTP/1.1", "X-Request-Id: trace-1\r\nUser-Agent: test-agent\r\n"
+  )
+  doAssert raw.contains("HTTP/1.1 200"), raw
+  let line = waitForLine("method=GET")
+  doAssert line.contains("path=/ status=200"), line
+  doAssert line.contains("latency_ms="), line
+  let latency = line.split("latency_ms=")[1].split(' ')[0]
+  doAssert latency.contains('.') and latency.parseFloat >= 0.0, line
+  doAssert line.contains("client_ip="), line
+  doAssert line.contains("request_id=trace-1"), line
+  doAssert line.contains("user_agent=test-agent"), line
+
+proc skipPathsBypass() =
+  let raw = askAccessLog("GET /healthz HTTP/1.1")
+  doAssert raw.contains("HTTP/1.1 200"), raw
+  sleep(200) # The line would have landed by now if one were written.
+  for line in capturedSnapshot():
+    doAssert not line.contains("path=/healthz"), line
+
+proc exceptionPathIsLogged() =
+  let raw = askAccessLog("GET /raise HTTP/1.1")
+  doAssert raw.contains("HTTP/1.1 500"), raw
+  let line = waitForLine("path=/raise")
+  doAssert line.contains("status=500"), line
+
+proc queryStringIsOffByDefault() =
+  let raw = askAccessLog("GET /?token=secret123 HTTP/1.1")
+  doAssert raw.contains("HTTP/1.1 200"), raw
+  sleep(200)
+  for line in capturedSnapshot():
+    doAssert not line.contains("token"), line
+    doAssert not line.contains("secret123"), line
+
+proc logInjectionIsEscaped() =
+  let raw = askAccessLog("GET /inj%0d%0aX-Forged:%20yes HTTP/1.1")
+  doAssert raw.contains("HTTP/1.1 404"), raw
+  let line = waitForLine("X-Forged")
+  doAssert line.len > 0, "no log line for the injection attempt"
+  doAssert line.contains("\\x0d\\x0a"), line
+  for captured in capturedSnapshot():
+    doAssert '\r' notin captured and '\n' notin captured, repr(captured)
+
+proc c1EscapesAndInvalidUtf8AreEscaped() =
+  # Percent-decoded C1 terminal escapes (CSI/OSC/ST) and overlong UTF-8
+  # must not reach the text log raw; a valid UTF-8 path stays readable.
+  for (payload, escaped) in [
+    ("%c2%9b", "\\xc2\\x9b"),
+    ("%c2%9d", "\\xc2\\x9d"),
+    ("%c2%9c", "\\xc2\\x9c"),
+    ("%c0%8a", "\\xc0\\x8a"),
+  ]:
+    let raw = askAccessLog("GET /inj" & payload & " HTTP/1.1")
+    doAssert raw.contains("HTTP/1.1 404"), raw
+    let line = waitForLine(escaped)
+    doAssert line.len > 0, "no escaped log line for " & payload
+  let raw = askAccessLog("GET /caf%C3%A9 HTTP/1.1")
+  doAssert raw.contains("HTTP/1.1 404"), raw
+  let cafe = waitForLine("path=/café")
+  doAssert cafe.len > 0, "a valid UTF-8 path was not logged readably"
+  for line in capturedSnapshot():
+    doAssert validateUtf8(line) == -1, repr(line)
+    for b in line:
+      doAssert b.uint8 < 0x80 or b.uint8 > 0x9F, repr(line)
+
+proc concurrentWorkersAllLog() =
+  const numClients = 4
+  let before = capturedSnapshot().len
+  var clients: array[numClients, Thread[void]]
+  for i in 0 ..< numClients:
+    createThread(clients[i], accessLogClientWorker)
+  for i in 0 ..< numClients:
+    joinThread(clients[i])
+  let deadline = getMonoTime().ticks + 2_000_000_000'i64
+  while capturedSnapshot().len < before + numClients * 10 and
+    getMonoTime().ticks < deadline:
+    sleep(5)
+  doAssert capturedSnapshot().len >= before + numClients * 10,
+    "missing access log lines: " & $capturedSnapshot().len
+
 proc accessLogClientProc() {.thread.} =
   accessLogServer.waitUntilReady()
 
-  block textLineHasEveryField:
-    let raw = askAccessLog(
-      "GET / HTTP/1.1", "X-Request-Id: trace-1\r\nUser-Agent: test-agent\r\n"
-    )
-    doAssert raw.contains("HTTP/1.1 200"), raw
-    let line = waitForLine("method=GET")
-    doAssert line.contains("path=/ status=200"), line
-    doAssert line.contains("latency_ms="), line
-    let latency = line.split("latency_ms=")[1].split(' ')[0]
-    doAssert latency.contains('.') and latency.parseFloat >= 0.0, line
-    doAssert line.contains("client_ip="), line
-    doAssert line.contains("request_id=trace-1"), line
-    doAssert line.contains("user_agent=test-agent"), line
+  textLineHasEveryField()
 
-  block skipPathsBypass:
-    let raw = askAccessLog("GET /healthz HTTP/1.1")
-    doAssert raw.contains("HTTP/1.1 200"), raw
-    sleep(200) # The line would have landed by now if one were written.
-    for line in capturedSnapshot():
-      doAssert not line.contains("path=/healthz"), line
+  skipPathsBypass()
 
-  block exceptionPathIsLogged:
-    let raw = askAccessLog("GET /raise HTTP/1.1")
-    doAssert raw.contains("HTTP/1.1 500"), raw
-    let line = waitForLine("path=/raise")
-    doAssert line.contains("status=500"), line
+  exceptionPathIsLogged()
 
-  block queryStringIsOffByDefault:
-    let raw = askAccessLog("GET /?token=secret123 HTTP/1.1")
-    doAssert raw.contains("HTTP/1.1 200"), raw
-    sleep(200)
-    for line in capturedSnapshot():
-      doAssert not line.contains("token"), line
-      doAssert not line.contains("secret123"), line
+  queryStringIsOffByDefault()
 
-  block logInjectionIsEscaped:
-    let raw = askAccessLog("GET /inj%0d%0aX-Forged:%20yes HTTP/1.1")
-    doAssert raw.contains("HTTP/1.1 404"), raw
-    let line = waitForLine("X-Forged")
-    doAssert line.len > 0, "no log line for the injection attempt"
-    doAssert line.contains("\\x0d\\x0a"), line
-    for captured in capturedSnapshot():
-      doAssert '\r' notin captured and '\n' notin captured, repr(captured)
+  logInjectionIsEscaped()
 
-  block c1EscapesAndInvalidUtf8AreEscaped:
-    # Percent-decoded C1 terminal escapes (CSI/OSC/ST) and overlong UTF-8
-    # must not reach the text log raw; a valid UTF-8 path stays readable.
-    for (payload, escaped) in [
-      ("%c2%9b", "\\xc2\\x9b"),
-      ("%c2%9d", "\\xc2\\x9d"),
-      ("%c2%9c", "\\xc2\\x9c"),
-      ("%c0%8a", "\\xc0\\x8a"),
-    ]:
-      let raw = askAccessLog("GET /inj" & payload & " HTTP/1.1")
-      doAssert raw.contains("HTTP/1.1 404"), raw
-      let line = waitForLine(escaped)
-      doAssert line.len > 0, "no escaped log line for " & payload
-    let raw = askAccessLog("GET /caf%C3%A9 HTTP/1.1")
-    doAssert raw.contains("HTTP/1.1 404"), raw
-    let cafe = waitForLine("path=/café")
-    doAssert cafe.len > 0, "a valid UTF-8 path was not logged readably"
-    for line in capturedSnapshot():
-      doAssert validateUtf8(line) == -1, repr(line)
-      for b in line:
-        doAssert b.uint8 < 0x80 or b.uint8 > 0x9F, repr(line)
+  c1EscapesAndInvalidUtf8AreEscaped()
 
-  block concurrentWorkersAllLog:
-    const numClients = 4
-    let before = capturedSnapshot().len
-    var clients: array[numClients, Thread[void]]
-    for i in 0 ..< numClients:
-      createThread(clients[i], accessLogClientWorker)
-    for i in 0 ..< numClients:
-      joinThread(clients[i])
-    let deadline = getMonoTime().ticks + 2_000_000_000'i64
-    while capturedSnapshot().len < before + numClients * 10 and
-      getMonoTime().ticks < deadline:
-      sleep(5)
-    doAssert capturedSnapshot().len >= before + numClients * 10,
-      "missing access log lines: " & $capturedSnapshot().len
+  concurrentWorkersAllLog()
 
   accessLogServer.close()
 
