@@ -31,15 +31,6 @@ jobs:
         with:
           nim-version: '2.4.2'
           with-test-deps: 'true'
-      - name: Typecheck src/
-        # Compile-time proof for every module. Runtime proof is the test step
-        # below; CI's `nim check --os:windows` stays the required gate.
-        shell: bash
-        run: |
-          set -euo pipefail
-          for f in src/qummy.nim src/qummy/*.nim; do
-            nim check --hints:off "$f"
-          done
       - name: Portable runtime tests
         # The suites that run on any OS: real sockets on 127.0.0.1, no
         # sendfile, AF_UNIX, fork or signal assumptions. `nimble test` is not
