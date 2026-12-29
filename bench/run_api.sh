@@ -40,14 +40,6 @@ SERVER_PID=
 RSS_SAMPLER_PID=
 LOG=
 
-cleanup() {
-  stop_rss_sampler
-  if [ -n "$SERVER_PID" ]; then
-    kill "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-  fi
-  rm -rf "$BIN"
-}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
@@ -225,19 +217,9 @@ measure_server() {
   done
 }
 
-build_nim() {
-  src=$1
-  name=$2
-  # Same flags as bench/run.sh: every benchmark build opts out of
-  # -d:useMalloc explicitly so it measures Nim's per-thread TLSF allocator
-  # (see the allocator notes in docs/benchmarks.md).
-  nim c --hints:off -d:release --undef:useMalloc --mm:orc \
-    --threads:on -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
-}
-
 dir=$ROOT/bench/servers
 
-if ! build_nim "$dir/srv_api_qummy.nim" api_qummy; then
+if ! build_nim "$dir/srv_api_qummy.nim" api_qummy orc on; then
   cat "$BIN/build.log" >&2 || true
   die "qummy api server failed to build; it is the subject of this suite"
 fi
@@ -323,13 +305,13 @@ else
   skip "may_minihttp" "no working cargo toolchain here"
 fi
 
-if build_nim "$dir/srv_api_mummy.nim" api_mummy; then
+if build_nim "$dir/srv_api_mummy.nim" api_mummy orc on; then
   measure_server "mummy" "$BIN/api_mummy"
 else
   skip "mummy" "mummy did not build; needs nimble install mummy 0.4.8"
 fi
 
-if build_nim "$dir/srv_api_httpbeast.nim" api_httpbeast; then
+if build_nim "$dir/srv_api_httpbeast.nim" api_httpbeast orc on; then
   measure_server "httpbeast" "$BIN/api_httpbeast"
 else
   skip "httpbeast" "httpbeast did not build; needs nimble install httpbeast 0.4.1"
@@ -347,17 +329,10 @@ fi
 
 # --- record the machine, then the tables -----------------------------------
 
-cpu=
-if [ "$(uname -s)" = Darwin ]; then
-  cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
-else
-  cpu=$(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
-fi
-[ -n "$cpu" ] || cpu=unknown
-nproc=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo unknown)
 subject=$(git -C "$ROOT" log -1 --format=%s "$SHA")
-tree=clean
-[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble bench/servers bench/api_mix.lua bench/lib.sh)" ] || tree=dirty
+cpu=$(cpu_model)
+nproc=$(cpu_count)
+tree=$(worktree_state)
 
 go_version=$(go version 2>/dev/null || echo "not installed")
 node_version=$(node --version 2>/dev/null || echo "not installed")
