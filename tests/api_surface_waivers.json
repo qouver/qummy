@@ -220,7 +220,24 @@
     "note": "0.16.0: approved removal of test-only overloads and un-export of private procs",
     "allow": [
       "src/qummy/private/http_conn.nim: signature changed afterRecvHttp\n    OLD proc afterrecvhttp*( server: Server, clientsocket: Sockethandle, dataentry: Dataentry ): bool {.raises: [].}",
-      "src/qummy/private/ws_conn.nim: signature changed afterRecvWebSocket\n    OLD proc afterrecvwebsocket*( server: Server, clientsocket: Sockethandle, dataentry: Dataentry ): bool {.raises: [Ioselectorsexception].}"
+      "src/qummy/private/ws_conn.nim: signature changed afterRecvWebSocket\n    OLD proc afterrecvwebsocket*( server: Server, clientsocket: Sockethandle, dataentry: Dataentry ): bool {.raises: [Ioselectorsexception].}",
+      "src/qummy/private/http_conn.nim: removed routine popRequest",
+      "src/qummy/private/http_parse.nim: removed routine parseQValue",
+      "src/qummy/private/http_request_parse.nim: removed routine parseHeaderField",
+      "src/qummy/private/http_request_parse.nim: removed routine parseRequestBody",
+      "src/qummy/private/http_request_parse.nim: removed routine parseRequestHead",
+      "src/qummy/private/http_request_parse.nim: removed routine parseRequestLine",
+      "src/qummy/private/http_request_parse.nim: removed routine scanHeadersEnd",
+      "src/qummy/private/http_request_parse.nim: removed routine validateRequestHead",
+      "src/qummy/private/reactor.nim: removed routine forgetQueuedBytes",
+      "src/qummy/private/reactor.nim: removed routine registerAcceptedClient",
+      "src/qummy/private/reactor.nim: removed routine schedulePipelinedParse",
+      "src/qummy/private/reactor.nim: removed routine writeQueuedNow",
+      "src/qummy/private/response_io.nim: removed routine markSendQueued",
+      "src/qummy/private/server_types.nim: removed routine activeWebSocketsTotal",
+      "src/qummy/private/workers.nim: removed routine rejectTaskRequest",
+      "src/qummy/private/workers.nim: removed routine reserveQueuedTask",
+      "src/qummy/private/workers.nim: removed routine subtractQueuedEventBytes"
     ]
   }
 }
