@@ -19,9 +19,14 @@ initLock(lock)
 
 proc indexHandler(request: Request) =
   var headers: HttpHeaders
-  headers["Content-Type"] = "text/html"
+  headers["Content-Type"] = "text/html; charset=utf-8"
   request.respond(200, headers, """
   <!DOCTYPE html>
+  <html lang="en">
+  <head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Qummy chat example</title>
   <script>
     var ws = new WebSocket("ws://localhost:8080/chat")
     ws.onmessage = function(event) {
@@ -38,9 +43,13 @@ proc indexHandler(request: Request) =
       ws.send(document.getElementById('msg').value)
     }
   </script>
-  <input id="msg" type="text">
+  </head>
+  <body>
+  <label>Message <input id="msg" type="text"></label>
   <input type="button" onclick="send()" value="Send">
   <div>Messages received:</div>
+  </body>
+  </html>
   """)
 
 proc upgradeHandler(request: Request) =
