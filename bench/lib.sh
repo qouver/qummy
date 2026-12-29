@@ -1,12 +1,23 @@
 #!/bin/sh
 # Shared plumbing for bench/run.sh, bench/run_api.sh and bench/paired_ab.sh.
 #
-# Sourced, never executed. Callers set PORT, SERVER_PID, RSS_SAMPLER_PID and
-# SKIPPED, and may set BENCH_TAG to prefix die() messages.
+# Sourced, never executed. Callers set BIN, PORT, SERVER_PID, RSS_SAMPLER_PID
+# and SKIPPED, and may set BENCH_TAG to prefix die() messages.
 
 die() {
   echo "${BENCH_TAG:-bench}: $*" >&2
   exit 1
+}
+
+# cleanup: EXIT trap body. Stops the server and the RSS sampler, then removes
+# the scratch directory.
+cleanup() {
+  stop_rss_sampler
+  if [ -n "$SERVER_PID" ]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  rm -rf "$BIN"
 }
 
 stop_rss_sampler() {

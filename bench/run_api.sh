@@ -40,14 +40,6 @@ SERVER_PID=
 RSS_SAMPLER_PID=
 LOG=
 
-cleanup() {
-  stop_rss_sampler
-  if [ -n "$SERVER_PID" ]; then
-    kill "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-  fi
-  rm -rf "$BIN"
-}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
