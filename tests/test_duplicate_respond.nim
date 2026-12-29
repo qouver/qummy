@@ -70,6 +70,98 @@ proc checkFreshPoolState(request: Request) {.gcsafe.} =
     request.isResponded:
     discard poolLeakCount.fetchAdd(1, moRelaxed)
 
+proc duplicateRespondIsIgnored(request: Request) {.gcsafe.} =
+  request.respond(200, body = "first")
+  if request.responseStatus != 200 or not request.isResponded:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+  request.respond(500, body = "second")
+  if request.responseStatus != 200:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+
+proc informationalThenFinalIsKept(request: Request) {.gcsafe.} =
+  request.respond(100)
+  if request.isResponded:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+  request.respond(200, body = "after-100")
+  if request.responseStatus != 200 or not request.isResponded:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+  request.respond(400, body = "ignored-third")
+
+proc respondThenStreamIsIgnored(request: Request) {.gcsafe.} =
+  request.respond(200, body = "plain")
+  var s = request.startStream(201)
+  s.writeChunk("must-not-write")
+  s.finish()
+  if request.responseStatus != 200:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+
+proc streamThenRespondIsIgnored(request: Request) {.gcsafe.} =
+  var s = request.startStream(200)
+  if request.responseStatus != 200 or not request.isResponded:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+  request.respond(500, body = "ignored-during-stream")
+  var s2 = request.startStream(201)
+  s2.writeChunk("ignored-second-stream")
+  s2.finish()
+  s.writeChunk("stream-ok")
+  s.finish()
+  request.respond(502, body = "ignored-after-finish")
+  if request.responseStatus != 200:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+
+proc respondThenUpgradeIsRefused(request: Request) {.gcsafe.} =
+  request.respond(200, body = "no-upgrade")
+  var raised = false
+  try:
+    discard request.upgradeToWebSocket()
+  except QummyError:
+    raised = true
+  if not raised:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+
+proc streamThenUpgradeIsRefused(request: Request) {.gcsafe.} =
+  var s = request.startStream(200)
+  s.writeChunk("chunk")
+  var raised = false
+  try:
+    discard request.upgradeToWebSocket()
+  except QummyError:
+    raised = true
+  if not raised:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+  s.finish()
+
+proc upgradeThenRespondIsIgnored(request: Request) {.gcsafe.} =
+  discard request.upgradeToWebSocket()
+  if request.responseStatus != 101 or request.isResponded:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+  request.respond(200, body = "ignored-after-ws")
+  var s = request.startStream(200)
+  s.writeChunk("ignored-after-ws")
+  s.finish()
+  var raised = false
+  try:
+    discard request.upgradeToWebSocket()
+  except QummyError:
+    raised = true
+  if not raised:
+    discard handlerErrors.fetchAdd(1, moRelaxed)
+
+proc respondThenRaiseKeepsResponse(request: Request) {.gcsafe.} =
+  request.respond(200, body = "sent-before-raise")
+  raise newException(ValueError, "boom after respond")
+
+proc raiseBeforeRespondIsError(request: Request) {.gcsafe.} =
+  raise newException(ValueError, "boom before respond")
+
+proc slowHandlerAfterDisconnect(request: Request) {.gcsafe.} =
+  disconnectStarted.store(true, moRelease)
+  sleep(150)
+  request.respond(200, body = "late")
+
+proc defaultResponse(request: Request) {.gcsafe.} =
+  request.respond(200, body = "ok")
+
 proc httpHandler(request: Request) {.gcsafe.} =
   checkFreshPoolState(request)
   request.locals["secret"] = "req-only-" & request.path
@@ -77,86 +169,28 @@ proc httpHandler(request: Request) {.gcsafe.} =
 
   case request.path
   of "/dup":
-    request.respond(200, body = "first")
-    if request.responseStatus != 200 or not request.isResponded:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
-    request.respond(500, body = "second")
-    if request.responseStatus != 200:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
+    duplicateRespondIsIgnored(request)
   of "/100-then-200":
-    request.respond(100)
-    if request.isResponded:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
-    request.respond(200, body = "after-100")
-    if request.responseStatus != 200 or not request.isResponded:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
-    request.respond(400, body = "ignored-third")
+    informationalThenFinalIsKept(request)
   of "/respond-then-stream":
-    request.respond(200, body = "plain")
-    var s = request.startStream(201)
-    s.writeChunk("must-not-write")
-    s.finish()
-    if request.responseStatus != 200:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
+    respondThenStreamIsIgnored(request)
   of "/stream-then-respond":
-    var s = request.startStream(200)
-    if request.responseStatus != 200 or not request.isResponded:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
-    request.respond(500, body = "ignored-during-stream")
-    var s2 = request.startStream(201)
-    s2.writeChunk("ignored-second-stream")
-    s2.finish()
-    s.writeChunk("stream-ok")
-    s.finish()
-    request.respond(502, body = "ignored-after-finish")
-    if request.responseStatus != 200:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
+    streamThenRespondIsIgnored(request)
   of "/respond-then-upgrade":
-    request.respond(200, body = "no-upgrade")
-    var raised = false
-    try:
-      discard request.upgradeToWebSocket()
-    except QummyError:
-      raised = true
-    if not raised:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
+    respondThenUpgradeIsRefused(request)
   of "/stream-then-upgrade":
-    var s = request.startStream(200)
-    s.writeChunk("chunk")
-    var raised = false
-    try:
-      discard request.upgradeToWebSocket()
-    except QummyError:
-      raised = true
-    if not raised:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
-    s.finish()
+    streamThenUpgradeIsRefused(request)
   of "/upgrade-then-respond":
-    discard request.upgradeToWebSocket()
-    if request.responseStatus != 101 or request.isResponded:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
-    request.respond(200, body = "ignored-after-ws")
-    var s = request.startStream(200)
-    s.writeChunk("ignored-after-ws")
-    s.finish()
-    var raised = false
-    try:
-      discard request.upgradeToWebSocket()
-    except QummyError:
-      raised = true
-    if not raised:
-      discard handlerErrors.fetchAdd(1, moRelaxed)
+    upgradeThenRespondIsIgnored(request)
   of "/respond-then-raise":
-    request.respond(200, body = "sent-before-raise")
-    raise newException(ValueError, "boom after respond")
+    respondThenRaiseKeepsResponse(request)
   of "/raise-before-respond":
-    raise newException(ValueError, "boom before respond")
+    raiseBeforeRespondIsError(request)
   of "/disconnect-slow":
-    disconnectStarted.store(true, moRelease)
-    sleep(150)
-    request.respond(200, body = "late")
+    slowHandlerAfterDisconnect(request)
   else:
-    request.respond(200, body = "ok")
+    defaultResponse(request)
+
 
 proc wsHandler(
   websocket: WebSocket,
