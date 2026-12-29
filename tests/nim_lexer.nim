@@ -1,4 +1,5 @@
-## Shared Nim source lexer for the lint and gate tools.
+## Shared Nim source lexer and Python-compatible text helpers for the lint and
+## gate tools.
 ##
 ## Handles `#` and nested `#[ ... ]#` / `##[ ... ]##` comments, regular, raw
 ## and triple-quoted strings, and char literals without confusing numeric type
@@ -15,6 +16,14 @@ proc pyIsSpace*(r: Rune): bool =
     c in 0x2000..0x200A or c == 0x2028 or c == 0x2029 or c == 0x202F or
     c == 0x205F or c == 0x3000
 
+proc pyIsWord*(r: Rune): bool =
+  ## Mirrors `\w` in a Python str regex closely enough for comment text.
+  let c = int(r)
+  if c < 128:
+    char(c) in IdentChars
+  else:
+    r.isAlpha
+
 proc pyStrip*(s: string): string =
   let rs = s.toRunes
   var a = 0
@@ -22,6 +31,12 @@ proc pyStrip*(s: string): string =
   while a < b and rs[a].pyIsSpace: inc a
   while b > a and rs[b - 1].pyIsSpace: dec b
   for k in a ..< b: result.add rs[k]
+
+proc pyLStrip*(s: string): string =
+  ## Python `str.lstrip()`: drops leading code points that `pyIsSpace` accepts.
+  var i = 0
+  while i < s.len and s.runeAt(i).pyIsSpace: i += s.runeLenAt(i)
+  s[i .. ^1]
 
 proc pySplitLines*(text: string): seq[string] =
   ## Python `str.splitlines()`: no trailing empty element.
@@ -45,6 +60,25 @@ proc pySplitLines*(text: string): seq[string] =
     else:
       inc i
   if start < text.len: result.add text[start .. ^1]
+
+proc pyReadText*(path: string): string =
+  ## Python `read_text(errors="ignore")`: invalid UTF-8 bytes are dropped.
+  let raw = readFile(path)
+  var i = 0
+  while i < raw.len:
+    let bad = validateUtf8(raw.toOpenArray(i, raw.high))
+    if bad < 0:
+      result.add raw[i .. ^1]
+      break
+    result.add raw[i ..< i + bad]
+    i += bad + 1
+
+proc cmpParts*(a, b: seq[string]): int =
+  ## Python Path ordering: element-wise comparison of path parts.
+  for k in 0 ..< min(a.len, b.len):
+    let c = cmp(a[k], b[k])
+    if c != 0: return c
+  cmp(a.len, b.len)
 
 # Line lexer ---------------------------------------------------------------
 

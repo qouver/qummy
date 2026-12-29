@@ -2,6 +2,7 @@
 
 import std/[os, osproc, sequtils, strutils, tables, unittest]
 import ./quality_gate
+from ./nim_lexer import parseNimLines, pySplitLines
 
 var tmpCounter = 0
 

@@ -19,7 +19,7 @@
 ## Python str semantics so results match the former tests/requirements_lint.py.
 
 import std/[algorithm, os, sequtils, sets, strutils, tables, unicode]
-from ./quality_gate import pyReadText, pySplitLines, pyStrip
+from ./nim_lexer import pyReadText, pySplitLines, pyStrip
 
 const
   Root* = currentSourcePath().parentDir.parentDir
