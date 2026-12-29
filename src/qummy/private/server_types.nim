@@ -218,7 +218,6 @@ type
       ## 0 = no worker pool; valid only with `inlineHandler`.
     ioThreads*: int
       ## Default `max(countProcessors(), 1)`, set by `defaultServerConfig`
-      ## (a field default cannot call `countProcessors()`: compile-time only).
       ## 0 is invalid (`validate` requires 1..65535).
     inlineHandler*: bool = false
       ## Runs handlers on the reactor threads instead of the worker pool.
@@ -704,8 +703,7 @@ proc countStatusClass*(server: Server, statusCode: int) {.inline, raises: [].} =
 proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].} =
   ## Internal: calls the configured log handler; a raising handler is
   ## reported once to stderr. A nil server or handler drops the line.
-  if server == nil or server.priv.logHandler == nil:
-    return
+  if server == nil or server.priv.logHandler == nil: return
   try:
     server.priv.logHandler(level, args)
   except Exception as e:
@@ -859,8 +857,7 @@ proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
 proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.
   for r in server.priv.reactors:
-    if r == nil:
-      continue
+    if r == nil: continue
     result += r.activeWebSocketsLen.load(moAcquire)
 
 proc addSlot(m: var ServerMetrics, c: var HotCountersObj) {.inline, raises: [], gcsafe.} =
