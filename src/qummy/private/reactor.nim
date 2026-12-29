@@ -79,7 +79,7 @@ proc headIsSent(dataEntry: DataEntry): bool {.inline.} =
   outgoingBuffer.bytesSent == outgoingBuffer.buffer1.len +
     outgoingBuffer.buffer2.len and outgoingBuffer.fileRemaining <= 0
 
-proc schedulePipelinedParse*(
+proc schedulePipelinedParse(
   reactor: Reactor,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
@@ -145,7 +145,7 @@ proc releaseQueuedBytes(
     else:
       reactor.queuedBytes.del(key)
 
-proc forgetQueuedBytes*(reactor: Reactor, frame: OutgoingBuffer) {.inline, raises: [], gcsafe.} =
+proc forgetQueuedBytes(reactor: Reactor, frame: OutgoingBuffer) {.inline, raises: [], gcsafe.} =
   ## The frame left the queue unwritten: its bytes no longer count toward
   ## the connection's `maxQueuedBytes`.
   reactor.releaseQueuedBytes(frame.clientSocket, frame.clientId, frame.countedBytes)
@@ -208,7 +208,7 @@ proc afterSend*(reactor: Reactor, clientSocket: SocketHandle,
       clientSocket, dataEntry, readableEvents(reactor, dataEntry)
     )
 
-proc writeQueuedNow*(
+proc writeQueuedNow(
   reactor: Reactor,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
@@ -244,7 +244,7 @@ proc writeQueuedNow*(
       clientSocket, dataEntry, readableEvents(reactor, dataEntry) + {Write}
     )
 
-proc schedulePipelinedParse*(
+proc schedulePipelinedParse(
   reactor: Reactor,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
@@ -518,7 +518,7 @@ proc beginShutdownDrain*(reactor: Reactor) {.raises: [], gcsafe.} =
     except CatchableError:
       server.log(DebugLevel, "Error updating draining client socket")
 
-proc registerAcceptedClient*(reactor: Reactor, clientSocket: SocketHandle,
+proc registerAcceptedClient(reactor: Reactor, clientSocket: SocketHandle,
     remoteAddress: sink string, countedInActive: bool,
     countedInPeerTable = false): DataEntry {.raises: [IOSelectorsException], gcsafe.} =
   ## Internal: registers an accepted socket with this reactor's selector.

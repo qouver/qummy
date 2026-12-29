@@ -852,7 +852,7 @@ proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
     let err = osLastError()
     server.log(ErrorLevel, "Error triggering event ", $err, " ", osErrorMsg(err))
 
-proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
+proc activeWebSocketsTotal(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.
   for r in server.priv.reactors:
     if r == nil: continue

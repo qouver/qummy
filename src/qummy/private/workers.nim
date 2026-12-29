@@ -120,7 +120,7 @@ proc dropQueuedEvents*(
   )
   server.impl.websocketGoneSince.del(websocket)
 
-proc subtractQueuedEventBytes*(
+proc subtractQueuedEventBytes(
   server: Server,
   websocket: WebSocket,
   bytes: int
@@ -435,7 +435,7 @@ proc workerProc*(server: Server) {.raises: [].} =
     if slot != nil: slot.busy.bumpOwned(-1)
     else: discard server.impl.busyWorkers.fetchSub(1, moRelaxed)
 
-proc reserveQueuedTask*(server: Server): bool {.inline, raises: [].} =
+proc reserveQueuedTask(server: Server): bool {.inline, raises: [].} =
   ## Atomically reserves one slot against `maxQueuedTasks` across all lanes,
   ## keeping the 503 bound exact now that no single lock covers every queue.
   ## The reservation is released by the worker's `fetchSub` when it pops.
@@ -658,7 +658,7 @@ proc executeInlineRequest*(
   needsClose
 
 
-proc rejectTaskRequest*(
+proc rejectTaskRequest(
   reactor: Reactor,
   clientSocket: SocketHandle,
   dataEntry: DataEntry,
