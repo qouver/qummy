@@ -3,7 +3,8 @@
 ## unless a `Router` registers it, and routes without middlewares keep their
 ## zero-wrapper dispatch.
 
-import ./private/[common, server_types, response_io, log_escape], ./ratelimit,
+import ./private/[common, request_log, server_types, response_io, log_escape],
+  ./ratelimit,
   ./trusted_proxy, std/[
   atomics, monotimes, strutils
 ], webby/httpheaders
@@ -213,10 +214,10 @@ proc recoveryMiddleware*(
         if onError != nil:
           onError(request, e)
         else:
-          request.impl.server.log(ErrorLevel, "Recovered handler error: " & e.msg)
+          request.log(ErrorLevel, "Recovered handler error: " & e.msg)
           request.respond(500)
       else:
-        request.impl.server.log(
+        request.log(
           ErrorLevel,
           "Handler error after the response was committed: " & e.msg
         )
@@ -273,7 +274,7 @@ proc accessLogMiddleware*(
           if config.includeUserAgent:
             line.add " user_agent="
             line.add escapeControlChars(request.headers["User-Agent"])
-          request.impl.server.log(config.level, line)
+          request.log(config.level, line)
         of alfJson:
           var line = newStringOfCap(160 + target.len)
           line.add "{\"method\":\""
@@ -296,7 +297,7 @@ proc accessLogMiddleware*(
             line.add jsonEscape(request.headers["User-Agent"])
             line.add '\"'
           line.add '}'
-          request.impl.server.log(config.level, line)
+          request.log(config.level, line)
 
 proc bodyLimitMiddleware*(
   maxBytes: int
