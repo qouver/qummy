@@ -84,46 +84,7 @@ when defined(posix):
     doAssert raw.contains("HTTP/1.1 200"), raw
     doAssert raw.contains("text/html"), raw
 
-  proc etagProduces304AndRangeProduces206() =
-    let first = exchange(port,
-      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    let etag = first.split("\r\n").filterIt(it.startsWith("ETag: "))[0][6 .. ^1]
-    doAssert etag.startsWith("W/\""), "weak ETag must carry W/ prefix: " & etag
-    let lastMod =
-      first.split("\r\n").filterIt(it.startsWith("Last-Modified: "))[0][15 .. ^1]
-    # IMF-fixdate is always 29 chars: "Thu, 01 Jan 1970 00:00:00 GMT"
-    doAssert lastMod.len == 29 and lastMod.endsWith(" GMT"),
-      "bad IMF-fixdate Last-Modified: " & lastMod
-    let notModified = exchange(port,
-      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
-      "If-None-Match: " & etag & "\r\n\r\n")
-    doAssert notModified.contains("HTTP/1.1 304"), notModified
-    doAssert bodyOf(notModified) == ""
-
-    let notModifiedSince = exchange(port,
-      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
-      "If-Modified-Since: " & lastMod & "\r\n\r\n")
-    doAssert notModifiedSince.contains("HTTP/1.1 304"), notModifiedSince
-    doAssert bodyOf(notModifiedSince) == ""
-
-    let weakIfRange = exchange(port,
-      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
-      "Range: bytes=0-4\r\nIf-Range: " & etag & "\r\n\r\n")
-    doAssert weakIfRange.startsWith("HTTP/1.1 200"), weakIfRange
-    doAssert bodyOf(weakIfRange) == "hello static"
-
-    let dateIfRangeMatch = exchange(port,
-      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
-      "Range: bytes=0-4\r\nIf-Range: " & lastMod & "\r\n\r\n")
-    doAssert dateIfRangeMatch.startsWith("HTTP/1.1 206"), dateIfRangeMatch
-    doAssert bodyOf(dateIfRangeMatch) == "hello"
-
-    let dateIfRangeMismatch = exchange(port,
-      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
-      "Range: bytes=0-4\r\nIf-Range: Thu, 01 Jan 1970 00:00:00 GMT\r\n\r\n")
-    doAssert dateIfRangeMismatch.startsWith("HTTP/1.1 200"), dateIfRangeMismatch
-    doAssert bodyOf(dateIfRangeMismatch) == "hello static"
-
+  proc rangeAndRequestErrorsOnSmallFile() =
     let plusFile = exchange(port,
       "GET /static/a+b.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     doAssert plusFile.startsWith("HTTP/1.1 200"), plusFile
@@ -175,6 +136,47 @@ when defined(posix):
       "Range: bytes=0-99999999999999999999999\r\n\r\n")
     # An overflowing bound is ignored like a malformed one: the whole file, 200.
     doAssert overflow.contains("HTTP/1.1 200"), overflow
+
+  proc etagProduces304AndRangeProduces206() =
+    let first = exchange(port,
+      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    let etag = first.split("\r\n").filterIt(it.startsWith("ETag: "))[0][6 .. ^1]
+    doAssert etag.startsWith("W/\""), "weak ETag must carry W/ prefix: " & etag
+    let lastMod =
+      first.split("\r\n").filterIt(it.startsWith("Last-Modified: "))[0][15 .. ^1]
+    # IMF-fixdate is always 29 chars: "Thu, 01 Jan 1970 00:00:00 GMT"
+    doAssert lastMod.len == 29 and lastMod.endsWith(" GMT"),
+      "bad IMF-fixdate Last-Modified: " & lastMod
+    let notModified = exchange(port,
+      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "If-None-Match: " & etag & "\r\n\r\n")
+    doAssert notModified.contains("HTTP/1.1 304"), notModified
+    doAssert bodyOf(notModified) == ""
+
+    let notModifiedSince = exchange(port,
+      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "If-Modified-Since: " & lastMod & "\r\n\r\n")
+    doAssert notModifiedSince.contains("HTTP/1.1 304"), notModifiedSince
+    doAssert bodyOf(notModifiedSince) == ""
+
+    let weakIfRange = exchange(port,
+      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "Range: bytes=0-4\r\nIf-Range: " & etag & "\r\n\r\n")
+    doAssert weakIfRange.startsWith("HTTP/1.1 200"), weakIfRange
+    doAssert bodyOf(weakIfRange) == "hello static"
+
+    let dateIfRangeMatch = exchange(port,
+      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "Range: bytes=0-4\r\nIf-Range: " & lastMod & "\r\n\r\n")
+    doAssert dateIfRangeMatch.startsWith("HTTP/1.1 206"), dateIfRangeMatch
+    doAssert bodyOf(dateIfRangeMatch) == "hello"
+
+    let dateIfRangeMismatch = exchange(port,
+      "GET /static/small.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &
+      "Range: bytes=0-4\r\nIf-Range: Thu, 01 Jan 1970 00:00:00 GMT\r\n\r\n")
+    doAssert dateIfRangeMismatch.startsWith("HTTP/1.1 200"), dateIfRangeMismatch
+    doAssert bodyOf(dateIfRangeMismatch) == "hello static"
+    rangeAndRequestErrorsOnSmallFile()
 
   proc pathContainmentRejectsEscapes() =
     for attack in ["/static/../static/small.txt", "/static/%2e%2e/static/small.txt",
