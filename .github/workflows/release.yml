@@ -16,11 +16,14 @@ concurrency:
 
 jobs:
   verify:
-    # The tag is only published after this job has rebuilt it and re-proved the
-    # overlap fix, so a broken tag never reaches downstream consumers.
+    # The tag is only published after this job confirms the overlap gates passed
+    # on the tagged commit, so a broken tag never reaches downstream consumers.
     name: verify ${{ github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,24 +103,26 @@ jobs:
             echo "gh-pages has no 'rebuild API reference for $GITHUB_REF_NAME' commit" >&2
             exit 1
           fi
-      - uses: ./.github/actions/setup-nim-deps
-        with:
-          nim-version: '2.4.2'
-      - name: Run the regression tests under ASan
+      - name: Required CI checks must have passed on the tagged commit
+        # The ASan and mutation gates run in ci.yml on this commit, so read their
+        # results instead of repeating them. Keep these names equal to the asan
+        # and mutation job names in ci.yml. A missing or unfinished check fails closed.
         env:
-          ASAN_OPTIONS: detect_leaks=0
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          nim c -r -d:useMalloc \
-            --passC:-fsanitize=address --passL:-fsanitize=address \
-            -o:/tmp/test_overlappingrecv tests/test_overlappingrecv.nim
-          nim c -r -d:useMalloc \
-            --passC:-fsanitize=address --passL:-fsanitize=address \
-            -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
-      - name: Every overlapping shift must still abort under ASan with copyMem
-        env:
-          ASAN_OPTIONS: detect_leaks=0
-        run: bash tests/mutation_overlappingrecv.sh
+          for name in "asan (overlapping receive buffer)" \
+              "mutation (copyMem at every overlapping shift must abort)"; do
+            conclusion=$(gh api -X GET "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
+              -f check_name="$name" -f filter=latest \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion] | last // "missing"')
+            if [ "$conclusion" != "success" ]; then
+              echo "check '$name' on $GITHUB_SHA is '$conclusion'; re-run ci.yml on main first" >&2
+              exit 1
+            fi
+            echo "check '$name' is success"
+          done
 
   publish:
     # Nothing is built here: this job only needs a token that can create the
