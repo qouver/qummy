@@ -177,6 +177,26 @@ Keep a response uncompressed in either of these ways:
 
 Qummy has no per-response flag for this.
 
+## WebSocket origin checks
+
+Qummy does not check the `Origin` header on a WebSocket upgrade unless the
+handler does. An app that authenticates with a token in the URL or a header
+accepts connections from any site unless its upgrade route checks the origin.
+Cookie-authenticated sockets also depend on the cookie's `SameSite` attribute.
+
+Check the origin in the route that upgrades the request:
+
+```nim
+if validateOrigin(request, ["https://app.example.com"]):
+  let websocket = request.upgradeToWebSocket()
+else:
+  request.respond(403)
+```
+
+`validateOrigin` returns true only when the request has one `Origin` header
+and it matches an allowed value. Qummy does not reject unknown origins by
+default.
+
 ## Known gaps (deferred metrics and diagnostics)
 
 Tracked for a future release; none are implemented yet, and each entry is
