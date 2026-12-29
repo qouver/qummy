@@ -84,7 +84,6 @@ reconstructed from the 0.10.0 changelog and the proving files.
 | QW-5 | | Typed request helpers: `paramInt`, `queryInt`, `bearerToken`, `respondProblem`, `respondNoContent`. | 0.10.0 changelog (reconstructed) | `tests/test_helpers.nim` |
 | QW-6 | | `router.mount` with composed middleware and opt-in `autoHead`. | Test citation, 0.10.0 changelog | `tests/test_routers.nim`, `tests/test_router_middleware.nim` |
 | QW-7 | | Cross-language benchmark rows (`axum`, `fastify`) as optional comparison servers. Exact QW-7/QW-8 split reconstructed. | 0.10.0 changelog (reconstructed) | `bench/servers/` |
-| QW-8 | | Cross-language benchmark rows (`axum`, `fastify`) as optional comparison servers. Exact QW-7/QW-8 split reconstructed. | 0.10.0 changelog (reconstructed) | `bench/servers/` |
 
 ### QUM (server quality)
 
