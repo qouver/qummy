@@ -28,10 +28,8 @@ const
   # counted every time and logged at most once per interval, so a client that
   # retries in a loop cannot fill the log.
   rejectionLogInterval* = 5.0 # Seconds
-  # Smallest body worth compressing. Measured at BestSpeed on real project text
-  # (docs/benchmarks.md, "Gzip threshold"): a 2 KB body costs about the same as
-  # a 860 B one (2.9-3.3 us gzip, 2.6-3.1 us deflate) but shrinks to 58% instead
-  # of 86%, while past 3 KB the cost jumps to 39-58 us for a 30-48% result.
+  # Smallest body worth compressing: gzip CPU cost rises sharply past this size.
+  # See "Compression threshold" in docs/benchmarks.md.
   responseCompressionThreshold* = 2048
   # RFC 6455 7.4.1: 1001 Going Away, 1013 Try Again Later.
   webSocketGoingAwayCloseCode* = 1001

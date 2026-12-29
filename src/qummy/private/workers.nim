@@ -455,7 +455,7 @@ proc postTask*(server: Server, task: WorkerTask): bool {.raises: [].} =
   ## Queues a task for a worker thread on the lane of the reactor that owns
   ## the connection. Returns false, and queues nothing, when the queues
   ## already hold `maxQueuedTasks`, so the caller can answer 503 instead of
-  ## growing the queue: 5,000 queued requests held 94MB.
+  ## growing the queue, since every queued request stays in memory.
   if server.impl.lanes.len == 0:
     return false
   if not server.reserveQueuedTask():
@@ -496,7 +496,7 @@ proc postWebSocketUpdate*(websocket: WebSocket, update: sink WebSocketUpdate) {.
         server.config.maxQueuedEventBytes:
       # This connection does not get a worker, so its events are not going to
       # leave the queue by themselves, and the peer keeps sending. Holding all
-      # of it is what grew the server to 160 MB and kept it there. The events
+      # of it grows the server's memory and keeps it there. The events
       # are dropped and the connection is closed with a close frame instead;
       # the terminal Error/Close then has nowhere to go, which is the same
       # trade `maxAwaitingDispatch` already makes.
