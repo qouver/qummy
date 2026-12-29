@@ -19,7 +19,7 @@ initLock(lock)
 
 proc indexHandler(request: Request) =
   var headers: HttpHeaders
-  headers["Content-Type"] = "text/html"
+  headers["Content-Type"] = "text/html; charset=utf-8"
   request.respond(200, headers, """
   <!DOCTYPE html>
   <html lang="en">
