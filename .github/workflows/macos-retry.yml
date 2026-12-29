@@ -34,12 +34,27 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
           set -euo pipefail
           steps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
             --jq '[.jobs[].steps | length] | add // 0')
           if [ "$steps" != "0" ]; then
             echo "run $RUN_ID executed $steps steps before cancellation; leaving it cancelled"
+            exit 0
+          fi
+          # A rerun joins the shared macOS group and would cancel a newer push,
+          # so only the current head of a same-repository branch is retried.
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "run $RUN_ID comes from fork $HEAD_REPO; not retried"
+            exit 0
+          fi
+          current=$(gh api "repos/$GITHUB_REPOSITORY/branches/$HEAD_BRANCH" \
+            --jq '.commit.sha' 2>/dev/null || true)
+          if [ "$current" != "$HEAD_SHA" ]; then
+            echo "run $RUN_ID is for $HEAD_SHA, not the head of $HEAD_BRANCH ($current); not retried"
             exit 0
           fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
