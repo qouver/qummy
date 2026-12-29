@@ -117,7 +117,9 @@ proc serve*(
   ## another thread. On POSIX, SIGTERM and SIGHUP run the full
   ## `shutdownDrainTimeout` drain via `close()`, unless `installSignalHandlers`
   ## is false; the previous handlers are restored when `serve` returns.
-  ## There is no config reload.
+  ## There is no config reload. A reactor failure makes `serve` raise
+  ## `QummyError`; a failed `serve` must not be retried in the same process,
+  ## because a worker still running a handler may keep the server allocated.
 
   server.beginServing()
 
