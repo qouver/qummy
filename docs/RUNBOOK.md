@@ -160,6 +160,23 @@ it on an internal listener only). The first-read signals:
 - Set `QUMMY_CLOSE_REASONS=1` to get a per-reactor close-reason tally on
   stderr at exit.
 
+## Response compression
+
+Responses larger than `ServerConfig.compressionThreshold` (2048 bytes by
+default) are compressed when the client accepts gzip or deflate. The
+compressed size depends on the body, so a response that mixes a secret, such
+as a CSRF token, with text an attacker can influence can leak the secret
+through its length (the BREACH attack).
+
+Keep a response uncompressed in either of these ways:
+
+- Set a `Content-Length` header on that response. The compressor skips a
+  response that already carries one.
+- Set `compressionThreshold` to `0` in `ServerConfig` to turn compression off
+  for the whole server.
+
+Qummy has no per-response flag for this.
+
 ## Known gaps (deferred metrics and diagnostics)
 
 Tracked for a future release; none are implemented yet, and each entry is
