@@ -210,14 +210,3 @@ proc afterRecvHttp*(
   of prWaitForData, prRejected:
     false
 
-proc afterRecvHttp*(
-  server: Server,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry
-): bool {.raises: [].} =
-  ## Direct-test overload used by `tests/fuzz_recv.nim`.
-  let reactor = server.impl.reactors[0]
-  var pendingTasks: seq[PendingRequest]
-  result = reactor.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
-  reactor.flushPendingTasks(pendingTasks)
-

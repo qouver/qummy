@@ -19,6 +19,25 @@ proc popLaneTask(server: Server): WorkerTask =
   ## queue by hand. Single-threaded here, so no lane lock is needed.
   server.impl.lanes[0].queue.popFirst()
 
+proc afterRecvHttp(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+): bool {.raises: [].} =
+  ## Drives reactor 0, the reactor this harness runs against.
+  let reactor = server.impl.reactors[0]
+  var pendingTasks: seq[PendingRequest]
+  result = reactor.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
+  reactor.flushPendingTasks(pendingTasks)
+
+proc afterRecvWebSocket(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+): bool {.raises: [IOSelectorsException].} =
+  ## Drives reactor 0, the reactor this harness runs against.
+  server.impl.reactors[0].afterRecvWebSocket(clientSocket, dataEntry)
+
 proc replayHandler(request: Request) =
   discard
 

@@ -310,14 +310,6 @@ proc afterRecvWebSocket*(
       of rsWait: return false
       of rsDrop: return true
 
-proc afterRecvWebSocket*(
-  server: Server,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry
-): bool {.raises: [IOSelectorsException].} =
-  ## Direct-test overload used by `tests/fuzz_recv.nim`.
-  server.impl.reactors[0].afterRecvWebSocket(clientSocket, dataEntry)
-
 proc liveWebSocket*(reactor: Reactor, websocket: WebSocket): bool {.raises: [], gcsafe.} =
   ## True when this exact connection (descriptor and clientId) is still
   ## registered on this reactor. Owning reactor loop only.
