@@ -3,7 +3,7 @@
 ## alignment and every length, or WebSocket text frames would change meaning
 ## depending on where in the buffer they start.
 
-import qummy/private/internal
+import qummy/private/ws_frames
 import std/strutils
 from std/unicode import Rune, toUTF8, validateUtf8
 
