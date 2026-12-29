@@ -1,5 +1,6 @@
 import common, ws_frames, std/nativesockets, webby/httpheaders, std/endians
-from http_parse import tchar, copyHttpDate, httpDateLen
+from http_date import copyHttpDate, httpDateLen
+from http_parse import tchar
 export unmaskPayload
 
 template currentExceptionAsQummyError*(): untyped =
