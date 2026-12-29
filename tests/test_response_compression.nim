@@ -64,221 +64,241 @@ let server = newServer(handler)
 
 var requesterThread: Thread[void]
 
+proc callerLengthBodyWrittenAsIs() =
+  # The caller stated the length, so the body goes out as written.
+  let response = exchange(port,
+    "GET /caller HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+  doAssert headerValue(response, "Content-Encoding") == "", repr(response)
+  doAssert headerValue(response, "Content-Length") == $body.len, repr(response)
+  doAssert bodyOf(response) == body, repr(response)
+  echo "  caller-set Content-Length: body uncompressed, length intact"
+
+proc preEncodedBodyNotCompressed() =
+  # The caller already encoded the body, so the server does not compress it.
+  let response = exchange(port,
+    "GET /caller-encoding HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+  doAssert headerValue(response, "Content-Encoding") == "br", repr(response)
+  doAssert headerValue(response, "Vary") == "", repr(response)
+  doAssert headerValue(response, "Content-Length") == $body.len, repr(response)
+  doAssert bodyOf(response) == body, repr(response)
+  echo "  caller-set Content-Encoding: body sent as written"
+
+proc noCallerLengthIsComputedByServer() =
+  # No caller length: compression and the length are the server's to set.
+  let response = exchange(port,
+    "GET /server HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+  doAssert headerValue(response, "Content-Encoding") == "gzip", repr(response)
+  let declared = headerValue(response, "Content-Length")
+  doAssert declared != $body.len, repr(response)
+  let received = bodyOf(response)
+  doAssert received.len == parseInt(declared),
+    "received " & $received.len & " bytes, header said " & declared
+  echo "  no caller Content-Length: gzipped, length matches the wire"
+
+proc belowCompressionThresholdNotCompressed() =
+  # Below `responseCompressionThreshold`: the cost of compressing is not worth
+  # the saving, so the body goes out whole even though the client accepts
+  # gzip. This is the number docs/benchmarks.md measured; changing it without
+  # a run is what this case stops.
+  let small = repeat("A", 1024)
+  let socket = openTcpSocket(port)
+  defer: socket.close()
+  sendAll(socket,
+    "GET /small HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  let response = recvUntilClose(socket)
+  doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+  doAssert headerValue(response, "Content-Encoding") == "", repr(response)
+  doAssert headerValue(response, "Content-Length") == "1024", repr(response)
+  doAssert bodyOf(response) == small, repr(response)
+  echo "  below the threshold: whole body, no Content-Encoding"
+
+proc headKeepsGetHeadersNoBody() =
+  # HEAD keeps the GET's headers and sends no body.
+  let response = exchange(port,
+    "HEAD /server HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+  doAssert headerValue(response, "Vary") == "Accept-Encoding", repr(response)
+  doAssert bodyOf(response) == "", repr(response)
+  echo "  HEAD: headers only, no body"
+
+proc qValueNegotiation() =
+  # q-value negotiation (RFC 9110 12.5.3).
+  for (ae, expectEnc) in [
+    ("gzip;q=0", ""),
+    ("gzip;q=0.000", ""),
+    ("gzip;q=1.5", ""),
+    ("*;q=0", ""),
+    ("gzip;q=0, deflate;q=0, *;q=1", ""),
+    ("gzip;q=0, deflate;q=0.5", "deflate"),
+    ("gzip;q=0.5, deflate;q=0.8", "deflate"),
+    ("gzip;q=0.8, deflate;q=0.5", "gzip"),
+    ("gzip;q=0.5, deflate;q=0.5", "gzip"),
+    ("*", "gzip"),
+    ("gzip;q=0, *;q=1", "deflate"),
+    ("identity;q=1, gzip;q=0.5", ""),
+    ("identity, gzip;q=0.8, deflate;q=0.9", ""),
+    ("identity;q=0.5, gzip;q=0.5", "gzip"),
+    ("identity;q=0.5, deflate;q=0.8", "deflate")
+  ]:
+    let response = exchange(port,
+      "GET /server HTTP/1.1\r\nHost: localhost\r\n" &
+        "Accept-Encoding: " & ae & "\r\nConnection: close\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert headerValue(response, "Content-Encoding") == expectEnc,
+      "Accept-Encoding: " & ae & " -> got " &
+      repr(headerValue(response, "Content-Encoding")) & ", want " & repr(expectEnc)
+    # RFC 9110 12.5.5: Vary: Accept-Encoding is emitted whenever a response is
+    # compression-eligible, even when negotiated to identity (ceNone).
+    doAssert headerValue(response, "Vary") == "Accept-Encoding", repr(response)
+    if expectEnc == "":
+      doAssert bodyOf(response) == body
+    elif expectEnc == "deflate":
+      # Content-Encoding: deflate must be RFC 1950 zlib (dfZlib).
+      doAssert uncompress(bodyOf(response), dfZlib) == body
+    else:
+      doAssert uncompress(bodyOf(response), dfGzip) == body
+  echo "  q-values, identity, zlib deflate and wildcard negotiation: PASS"
+
+proc strongEtagSkipsCompression() =
+  # Strong ETag skips automatic compression; weak ETag still compresses.
+  let rStrong = exchange(port,
+    "GET /strong-etag HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  doAssert rStrong.startsWith("HTTP/1.1 200"), repr(rStrong)
+  doAssert headerValue(rStrong, "Content-Encoding") == "", repr(rStrong)
+  doAssert headerValue(rStrong, "Vary") == "", repr(rStrong)
+  doAssert bodyOf(rStrong) == body
+
+  let rWeak = exchange(port,
+    "GET /weak-etag HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  doAssert rWeak.startsWith("HTTP/1.1 200"), repr(rWeak)
+  doAssert headerValue(rWeak, "Content-Encoding") == "gzip", repr(rWeak)
+  doAssert headerValue(rWeak, "Vary") == "Accept-Encoding", repr(rWeak)
+  doAssert uncompress(bodyOf(rWeak), dfGzip) == body
+  echo "  strong ETag skips compression, weak ETag compresses: PASS"
+
+proc expectContinueAndUnknownExpectation() =
+  # Expect: 100-continue emits 100 Continue before body, unknown Expect -> 417.
+  let sock = openTcpSocket(port)
+  try:
+    sock.sendAll(
+      "POST /echo HTTP/1.1\r\nHost: localhost\r\n" &
+      "Expect: 100-continue\r\nContent-Length: 11\r\nConnection: close\r\n\r\n"
+    )
+    let interim = sock.readUntil("\r\n\r\n")
+    doAssert interim == "HTTP/1.1 100 Continue\r\n\r\n", repr(interim)
+    sock.sendAll("hello-world")
+    let finalResp = sock.recvUntilClose()
+    doAssert finalResp.startsWith("HTTP/1.1 200"), repr(finalResp)
+    doAssert bodyOf(finalResp) == "hello-world", repr(finalResp)
+  finally:
+    sock.close()
+
+  let sockChunked = openTcpSocket(port)
+  try:
+    sockChunked.sendAll(
+      "POST /echo HTTP/1.1\r\nHost: localhost\r\n" &
+      "Expect: 100-Continue\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    )
+    let interim = sockChunked.readUntil("\r\n\r\n")
+    doAssert interim == "HTTP/1.1 100 Continue\r\n\r\n", repr(interim)
+    sockChunked.sendAll("5\r\nchunk\r\n0\r\n\r\n")
+    let finalResp = sockChunked.recvUntilClose()
+    doAssert finalResp.startsWith("HTTP/1.1 200"), repr(finalResp)
+    doAssert bodyOf(finalResp) == "chunk", repr(finalResp)
+  finally:
+    sockChunked.close()
+
+  let badExpect = exchange(port,
+    "POST /echo HTTP/1.1\r\nHost: localhost\r\n" &
+    "Expect: unknown-token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+  )
+  doAssert badExpect.startsWith("HTTP/1.1 417"), repr(badExpect)
+  echo "  Expect: 100-continue and 417 Expectation Failed: PASS"
+
+proc varyHeaderMerging() =
+  # Vary header merging rules.
+  let rOrigin = exchange(port,
+    "GET /vary-origin HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  doAssert headerValue(rOrigin, "Content-Encoding") == "gzip", repr(rOrigin)
+  doAssert headerValue(rOrigin, "Vary") == "Origin, Accept-Encoding", repr(rOrigin)
+
+  let rExisting = exchange(port,
+    "GET /vary-existing HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  doAssert headerValue(rExisting, "Content-Encoding") == "gzip", repr(rExisting)
+  doAssert headerValue(rExisting, "Vary") == "Origin, Accept-Encoding", repr(rExisting)
+
+  let rStar = exchange(port,
+    "GET /vary-star HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  doAssert headerValue(rStar, "Content-Encoding") == "gzip", repr(rStar)
+  doAssert headerValue(rStar, "Vary") == "*", repr(rStar)
+  echo "  Vary header merge/dedup/wildcard: PASS"
+
+proc compressedContentTypesSkipped() =
+  # skip already-compressed Content-Types, compress image/svg+xml.
+  for path in ["/png", "/mp4", "/mp3", "/zip", "/gzip", "/zstd", "/br", "/woff2"]:
+    let response = exchange(port,
+      "GET " & path & " HTTP/1.1\r\nHost: localhost\r\n" &
+        "Accept-Encoding: gzip, deflate\r\nConnection: close\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
+    doAssert headerValue(response, "Content-Encoding") == "",
+      path & " must not be compressed: " & repr(response)
+    doAssert bodyOf(response) == body, path & " body changed"
+
+  let rSvg = exchange(port,
+    "GET /svg HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+  )
+  doAssert headerValue(rSvg, "Content-Encoding") == "gzip", repr(rSvg)
+  doAssert headerValue(rSvg, "Vary") == "Accept-Encoding", repr(rSvg)
+  echo "  already-compressed Content-Type skip + image/svg+xml compress: PASS"
+
 proc requesterProc() {.thread.} =
   server.waitUntilReady()
 
-  block:
-    # The caller stated the length, so the body goes out as written.
-    let response = exchange(port,
-      "GET /caller HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-    doAssert headerValue(response, "Content-Encoding") == "", repr(response)
-    doAssert headerValue(response, "Content-Length") == $body.len, repr(response)
-    doAssert bodyOf(response) == body, repr(response)
-    echo "  caller-set Content-Length: body uncompressed, length intact"
+  callerLengthBodyWrittenAsIs()
 
-  block:
-    # The caller already encoded the body, so the server does not compress it.
-    let response = exchange(port,
-      "GET /caller-encoding HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-    doAssert headerValue(response, "Content-Encoding") == "br", repr(response)
-    doAssert headerValue(response, "Vary") == "", repr(response)
-    doAssert headerValue(response, "Content-Length") == $body.len, repr(response)
-    doAssert bodyOf(response) == body, repr(response)
-    echo "  caller-set Content-Encoding: body sent as written"
+  preEncodedBodyNotCompressed()
 
-  block:
-    # No caller length: compression and the length are the server's to set.
-    let response = exchange(port,
-      "GET /server HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-    doAssert headerValue(response, "Content-Encoding") == "gzip", repr(response)
-    let declared = headerValue(response, "Content-Length")
-    doAssert declared != $body.len, repr(response)
-    let received = bodyOf(response)
-    doAssert received.len == parseInt(declared),
-      "received " & $received.len & " bytes, header said " & declared
-    echo "  no caller Content-Length: gzipped, length matches the wire"
+  noCallerLengthIsComputedByServer()
 
-  block:
-    # Below `responseCompressionThreshold`: the cost of compressing is not worth
-    # the saving, so the body goes out whole even though the client accepts
-    # gzip. This is the number docs/benchmarks.md measured; changing it without
-    # a run is what this case stops.
-    let small = repeat("A", 1024)
-    let socket = openTcpSocket(port)
-    defer: socket.close()
-    sendAll(socket,
-      "GET /small HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    let response = recvUntilClose(socket)
-    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-    doAssert headerValue(response, "Content-Encoding") == "", repr(response)
-    doAssert headerValue(response, "Content-Length") == "1024", repr(response)
-    doAssert bodyOf(response) == small, repr(response)
-    echo "  below the threshold: whole body, no Content-Encoding"
+  belowCompressionThresholdNotCompressed()
 
-  block:
-    # HEAD keeps the GET's headers and sends no body.
-    let response = exchange(port,
-      "HEAD /server HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-    doAssert headerValue(response, "Vary") == "Accept-Encoding", repr(response)
-    doAssert bodyOf(response) == "", repr(response)
-    echo "  HEAD: headers only, no body"
+  headKeepsGetHeadersNoBody()
 
-  block:
-    # AUD-SEC-12: q-value negotiation (RFC 9110 12.5.3).
-    for (ae, expectEnc) in [
-      ("gzip;q=0", ""),
-      ("gzip;q=0.000", ""),
-      ("gzip;q=1.5", ""),
-      ("*;q=0", ""),
-      ("gzip;q=0, deflate;q=0, *;q=1", ""),
-      ("gzip;q=0, deflate;q=0.5", "deflate"),
-      ("gzip;q=0.5, deflate;q=0.8", "deflate"),
-      ("gzip;q=0.8, deflate;q=0.5", "gzip"),
-      ("gzip;q=0.5, deflate;q=0.5", "gzip"),
-      ("*", "gzip"),
-      ("gzip;q=0, *;q=1", "deflate"),
-      ("identity;q=1, gzip;q=0.5", ""),
-      ("identity, gzip;q=0.8, deflate;q=0.9", ""),
-      ("identity;q=0.5, gzip;q=0.5", "gzip"),
-      ("identity;q=0.5, deflate;q=0.8", "deflate")
-    ]:
-      let response = exchange(port,
-        "GET /server HTTP/1.1\r\nHost: localhost\r\n" &
-          "Accept-Encoding: " & ae & "\r\nConnection: close\r\n\r\n"
-      )
-      doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-      doAssert headerValue(response, "Content-Encoding") == expectEnc,
-        "Accept-Encoding: " & ae & " -> got " &
-        repr(headerValue(response, "Content-Encoding")) & ", want " & repr(expectEnc)
-      # RFC 9110 12.5.5: Vary: Accept-Encoding is emitted whenever a response is
-      # compression-eligible, even when negotiated to identity (ceNone).
-      doAssert headerValue(response, "Vary") == "Accept-Encoding", repr(response)
-      if expectEnc == "":
-        doAssert bodyOf(response) == body
-      elif expectEnc == "deflate":
-        # Content-Encoding: deflate must be RFC 1950 zlib (dfZlib).
-        doAssert uncompress(bodyOf(response), dfZlib) == body
-      else:
-        doAssert uncompress(bodyOf(response), dfGzip) == body
-    echo "  q-values, identity, zlib deflate and wildcard negotiation: PASS"
+  qValueNegotiation()
 
-  block:
-    # Strong ETag skips automatic compression; weak ETag still compresses.
-    let rStrong = exchange(port,
-      "GET /strong-etag HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    doAssert rStrong.startsWith("HTTP/1.1 200"), repr(rStrong)
-    doAssert headerValue(rStrong, "Content-Encoding") == "", repr(rStrong)
-    doAssert headerValue(rStrong, "Vary") == "", repr(rStrong)
-    doAssert bodyOf(rStrong) == body
+  strongEtagSkipsCompression()
 
-    let rWeak = exchange(port,
-      "GET /weak-etag HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    doAssert rWeak.startsWith("HTTP/1.1 200"), repr(rWeak)
-    doAssert headerValue(rWeak, "Content-Encoding") == "gzip", repr(rWeak)
-    doAssert headerValue(rWeak, "Vary") == "Accept-Encoding", repr(rWeak)
-    doAssert uncompress(bodyOf(rWeak), dfGzip) == body
-    echo "  strong ETag skips compression, weak ETag compresses: PASS"
+  expectContinueAndUnknownExpectation()
 
-  block:
-    # Expect: 100-continue emits 100 Continue before body, unknown Expect -> 417.
-    let sock = openTcpSocket(port)
-    try:
-      sock.sendAll(
-        "POST /echo HTTP/1.1\r\nHost: localhost\r\n" &
-        "Expect: 100-continue\r\nContent-Length: 11\r\nConnection: close\r\n\r\n"
-      )
-      let interim = sock.readUntil("\r\n\r\n")
-      doAssert interim == "HTTP/1.1 100 Continue\r\n\r\n", repr(interim)
-      sock.sendAll("hello-world")
-      let finalResp = sock.recvUntilClose()
-      doAssert finalResp.startsWith("HTTP/1.1 200"), repr(finalResp)
-      doAssert bodyOf(finalResp) == "hello-world", repr(finalResp)
-    finally:
-      sock.close()
+  varyHeaderMerging()
 
-    let sockChunked = openTcpSocket(port)
-    try:
-      sockChunked.sendAll(
-        "POST /echo HTTP/1.1\r\nHost: localhost\r\n" &
-        "Expect: 100-Continue\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-      )
-      let interim = sockChunked.readUntil("\r\n\r\n")
-      doAssert interim == "HTTP/1.1 100 Continue\r\n\r\n", repr(interim)
-      sockChunked.sendAll("5\r\nchunk\r\n0\r\n\r\n")
-      let finalResp = sockChunked.recvUntilClose()
-      doAssert finalResp.startsWith("HTTP/1.1 200"), repr(finalResp)
-      doAssert bodyOf(finalResp) == "chunk", repr(finalResp)
-    finally:
-      sockChunked.close()
-
-    let badExpect = exchange(port,
-      "POST /echo HTTP/1.1\r\nHost: localhost\r\n" &
-      "Expect: unknown-token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    )
-    doAssert badExpect.startsWith("HTTP/1.1 417"), repr(badExpect)
-    echo "  Expect: 100-continue and 417 Expectation Failed: PASS"
-
-  block:
-    # AUD-SEC-12: Vary header merging rules.
-    let rOrigin = exchange(port,
-      "GET /vary-origin HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    doAssert headerValue(rOrigin, "Content-Encoding") == "gzip", repr(rOrigin)
-    doAssert headerValue(rOrigin, "Vary") == "Origin, Accept-Encoding", repr(rOrigin)
-
-    let rExisting = exchange(port,
-      "GET /vary-existing HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    doAssert headerValue(rExisting, "Content-Encoding") == "gzip", repr(rExisting)
-    doAssert headerValue(rExisting, "Vary") == "Origin, Accept-Encoding", repr(rExisting)
-
-    let rStar = exchange(port,
-      "GET /vary-star HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    doAssert headerValue(rStar, "Content-Encoding") == "gzip", repr(rStar)
-    doAssert headerValue(rStar, "Vary") == "*", repr(rStar)
-    echo "  Vary header merge/dedup/wildcard: PASS"
-
-  block:
-    # AUD-SEC-12: skip already-compressed Content-Types, compress image/svg+xml.
-    for path in ["/png", "/mp4", "/mp3", "/zip", "/gzip", "/zstd", "/br", "/woff2"]:
-      let response = exchange(port,
-        "GET " & path & " HTTP/1.1\r\nHost: localhost\r\n" &
-          "Accept-Encoding: gzip, deflate\r\nConnection: close\r\n\r\n"
-      )
-      doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-      doAssert headerValue(response, "Content-Encoding") == "",
-        path & " must not be compressed: " & repr(response)
-      doAssert bodyOf(response) == body, path & " body changed"
-
-    let rSvg = exchange(port,
-      "GET /svg HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
-    )
-    doAssert headerValue(rSvg, "Content-Encoding") == "gzip", repr(rSvg)
-    doAssert headerValue(rSvg, "Vary") == "Accept-Encoding", repr(rSvg)
-    echo "  already-compressed Content-Type skip + image/svg+xml compress: PASS"
+  compressedContentTypesSkipped()
 
   echo "Done, shut down the server"
   server.close()
