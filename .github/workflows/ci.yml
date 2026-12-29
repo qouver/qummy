@@ -106,6 +106,8 @@ jobs:
           nim c -r -d:qummyNoWorkers tests/fuzz_recv.nim
           nim c -r -d:qummyNoWorkers tests/fuzz_multipart.nim
           nim c -r -d:qummyNoWorkers tests/smoke_parsers.nim
+      - name: Self-test the workflow guards
+        run: bash tests/test_workflow_guards.sh
 
   asan:
     name: asan (overlapping receive buffer)
