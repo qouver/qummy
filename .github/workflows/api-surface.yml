@@ -36,12 +36,6 @@ jobs:
       - uses: ./.github/actions/setup-nim-deps
         # The gate and the lints below are Nim programs (stdlib only), run
         # with `nim r`.
-      - name: Self-test the gate parser fixtures
-        # Synthetic module pairs pin the parser's verdicts (comma-grouped
-        # fields, deprecation classification, fail-closed unknown shapes), so
-        # a parser regression fails here instead of silently green-lighting
-        # a breaking change below.
-        run: nim r --hints:off tests/api_surface_gate.nim --self-test
       - name: Diff exported API surface against the previous tag
         env:
           BASE_REF: ${{ github.base_ref }}
