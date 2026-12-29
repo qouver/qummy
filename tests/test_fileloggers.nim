@@ -239,7 +239,7 @@ block:
   removeFile(path)
   echo "  JSON RFC 3629 UTF-8 validation (overlong, surrogates, > U+10FFFF)"
 
-# 7b. JSON mode escapes C1 controls and DEL as \u00XX (SEC03-1): a terminal
+# 7b. JSON mode escapes C1 controls and DEL as \u00XX: a terminal
 # tailing the log must never see them raw; valid UTF-8 >= U+00A0 passes.
 block:
   let path = tempPath("json-c1-del")

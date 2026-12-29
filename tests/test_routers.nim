@@ -705,7 +705,7 @@ proc testMultiWildcardAndParamReset() =
 testMultiWildcardAndParamReset()
 
 proc testMultiWildcardBacktracking() =
-  # P1-12: ** backtracking on repeated segments, partial-wildcard suffixes,
+  # ** backtracking on repeated segments, partial-wildcard suffixes,
   # param rollback, static shadowing, and 405 fallback detection.
   var
     router: Router

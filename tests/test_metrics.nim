@@ -58,7 +58,7 @@ block countersExportedSoFarAreSane:
   doAssert "qummy_active_connections 0" in text
 
 block buildInfoLabelComesFromQummyVersion:
-  # API-03: the live-server scrape must carry the exported constant, not a
+  # The live-server scrape must carry the exported constant, not a
   # hand-edited literal, so a stale version fails here instead of shipping.
   let server = newServer(proc(request: Request) =
     request.respond(200, body = "ok")
@@ -129,7 +129,7 @@ proc clientProc() {.thread.} =
   doAssert metricValue("qummy_requests_total") >= 1, scrape
   doAssert metricValue("qummy_responses_2xx_total") == 1, scrape
 
-  # P2-13: HEAD /metrics returns 200 with empty body; POST/DELETE return 405 Allow: GET, HEAD.
+  # HEAD /metrics returns 200 with empty body; POST/DELETE return 405 Allow: GET, HEAD.
   let headResp = exchange(port,
     "HEAD /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   doAssert headResp.startsWith("HTTP/1.1 200"), headResp

@@ -90,7 +90,7 @@ proc clientProc() {.thread.} =
       "GET /redirect301 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     doAssert moved301.startsWith("HTTP/1.1 301"), moved301
 
-    # P2-12: invalid redirect Location (CR/LF/HTAB/non-ASCII) fails safe to 500
+    # Invalid redirect Location (CR/LF/HTAB/non-ASCII) fails safe to 500
     # without emitting a Location header.
     for badPath in ["/redirect-crlf", "/redirect-tab", "/redirect-nonascii"]:
       let bad = exchange(port,
@@ -99,7 +99,7 @@ proc clientProc() {.thread.} =
       doAssert not bad.toLowerAscii().contains("\r\nlocation:"), badPath & ": " & bad
 
   block sseDropsIdContainingNul:
-    # P2-12: SSE id containing NUL must drop the id: field per HTML EventSource spec.
+    # SSE id containing NUL must drop the id: field per HTML EventSource spec.
     let raw = exchange(port,
       "GET /sse-nul-id HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     doAssert raw.startsWith("HTTP/1.1 200"), raw

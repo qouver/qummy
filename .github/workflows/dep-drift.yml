@@ -76,7 +76,7 @@ jobs:
             if [ "$floor" != "$latest" ] && [ "$newest" = "$latest" ]; then
               drift="${drift}- \`$dep\`: floor \`$floor\`, latest \`$latest\` ($repo)"$'\n'
             fi
-            # SEC-009: CI installs the vetted commit from pins.txt; report a
+            # CI installs the vetted commit from pins.txt; report a
             # pinned tag that no longer resolves to it (a re-pointed tag).
             # A commit pin past its tag (qippy) is not the tag's commit.
             pin=$(sed -nE "s/^[a-z]+ $dep@([0-9.]+) ([0-9a-f]{40})\$/\1 \2/p" .github/actions/setup-nim-deps/pins.txt)

@@ -514,7 +514,7 @@ proc postWebSocketUpdate*(websocket: WebSocket, update: sink WebSocketUpdate) {.
           discard server.impl.retainedEventBytes.fetchAdd(bytes, moRelaxed)
         if not server.impl.websocketClaimed[websocket]:
           # Claimed now, not when the task runs: frames landing while it
-          # waits in the queue must not post tasks of their own (REL-008).
+          # waits in the queue must not post tasks of their own.
           server.impl.websocketClaimed[websocket] = true
           needsTask = true
       except KeyError:

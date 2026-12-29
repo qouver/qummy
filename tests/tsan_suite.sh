@@ -37,7 +37,7 @@ tests=(
   # guard and inline stream backpressure under maxQueuedBytes.
   test_request_lifetime
   test_inline_stream_backpressure
-  # Shutdown, signal, accept-backoff and overload paths (REL-005): the
+  # Shutdown, signal, accept-backoff and overload paths: the
   # signal watcher's close(), destroy racing stuck workers, the WS queue
   # caps under websocketQueuesLock, and write/stream timeouts.
   test_accept_backoff

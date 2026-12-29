@@ -1,4 +1,4 @@
-## P1-06, P1-07, P1-08, P1-16, P2-01: chunk extension and trailer validation, HTTP/1.0 Host and
+## Chunk extension and trailer validation, HTTP/1.0 Host and
 ## Transfer-Encoding rejection, absolute-form authority over Host, 101 exempt from
 ## Connection: close, and 304/204/1xx carry no body.
 
@@ -55,7 +55,7 @@ try:
       body
     )
 
-  # 1. P1-06: chunk extension CTL / bare LF / bare CR rejected.
+  # 1. Chunk extension CTL / bare LF / bare CR rejected.
   for (label, wire) in [
     ("bare LF in last-chunk ext", "0;a=\n\r\n\r\n"),
     ("bare CR in last-chunk ext", "0;a=\r\r\n\r\n"),
@@ -70,7 +70,7 @@ try:
   doAssert okExt.startsWith("HTTP/1.1 200") and bodyOf(okExt) == "hello", repr(okExt)
   echo "  chunk-ext bare LF/CR/CTL rejected, HTAB accepted: ok"
 
-  # 2. P1-06: trailer lines must have valid tchar+ ':' field-name (no obs-fold / smuggled lines).
+  # 2. Trailer lines must have valid tchar+ ':' field-name (no obs-fold / smuggled lines).
   for (label, trailer) in [
     ("colon-less line", "GET /smuggled HTTP/1.1"),
     ("obs-fold leading SP", " X-Fold: 1"),
@@ -84,7 +84,7 @@ try:
   doAssert okTrailer.startsWith("HTTP/1.1 200") and bodyOf(okTrailer) == "hello", repr(okTrailer)
   echo "  trailer syntax validation: ok"
 
-  # 3. P1-07: HTTP/1.0 duplicate Host & malformed Host rejected; 0 or 1 valid Host allowed.
+  # 3. HTTP/1.0 duplicate Host & malformed Host rejected; 0 or 1 valid Host allowed.
   block:
     let dup = exchange(port,
       "GET / HTTP/1.0\r\nHost: a\r\nHost: b\r\nConnection: close\r\n\r\n"
@@ -113,7 +113,7 @@ try:
     doAssert userinfo.startsWith("HTTP/1.1 400"), repr(userinfo)
   echo "  absolute-form authority overrides Host: ok"
 
-  # 4. P1-08: Transfer-Encoding on HTTP/1.0 rejected with 400.
+  # 4. Transfer-Encoding on HTTP/1.0 rejected with 400.
   block:
     let te10 = exchange(port,
       "POST /echo HTTP/1.0\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
@@ -121,7 +121,7 @@ try:
     doAssert te10.startsWith("HTTP/1.1 400"), repr(te10)
   echo "  HTTP/1.0 Transfer-Encoding rejected (400): ok"
 
-  # 5. P2-01: 304 and 204 omit auto Content-Length and suppress body/compression.
+  # 5. 304 and 204 omit auto Content-Length and suppress body/compression.
   block:
     let r304 = exchange(port,
       "GET /304-empty HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
@@ -153,7 +153,7 @@ try:
     doAssert bodyOf(r204) == "", repr(r204)
   echo "  304/204 no auto Content-Length & body suppressed: ok"
 
-  # 6. P1-16: 101 Switching Protocols with `Connection: Upgrade, close` keeps Upgrade & stays open.
+  # 6. 101 Switching Protocols with `Connection: Upgrade, close` keeps Upgrade & stays open.
   block:
     let sock = openTcpSocket(port)
     defer: sock.close()

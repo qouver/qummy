@@ -9,7 +9,7 @@ const
   bodyLimit = 64
 
 proc handler(request: Request) =
-  # The body's capacity is the memory the server committed for it (SEC-002).
+  # The body's capacity is the memory the server committed for it.
   request.respond(200, body = $request.body.capacity)
 
 var cfg = defaultServerConfig()

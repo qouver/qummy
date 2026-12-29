@@ -245,7 +245,7 @@ proc clientProc() {.thread.} =
     doAssertRaises QummyError:
       discard corsMiddleware(bad)
 
-  # P1-13: Wildcard CORS without Origin still emits Access-Control-Allow-Origin: *
+  # Wildcard CORS without Origin still emits Access-Control-Allow-Origin: *
   # and does not emit Vary: Origin (prevents CDN cache poisoning).
   block wildcardWithoutOriginEmitsStar:
     let raw = ask("GET /wild/item HTTP/1.1")
@@ -254,7 +254,7 @@ proc clientProc() {.thread.} =
     doAssert headerValue(raw, "Access-Control-Expose-Headers") == "X-Exposed", raw
     doAssert headerValues(raw, "Vary").len == 0, raw
 
-  # P2-10: Empty allowMethods, negative maxAge, and exposeHeaders on 204 preflight.
+  # Empty allowMethods, negative maxAge, and exposeHeaders on 204 preflight.
   block preflightOmitsEmptyMethodsNegativeMaxAgeAndExposeHeaders:
     let raw = ask(
       "OPTIONS /wild/item HTTP/1.1",
@@ -266,7 +266,7 @@ proc clientProc() {.thread.} =
     doAssert headerValues(raw, "Access-Control-Max-Age").len == 0, raw
     doAssert headerValues(raw, "Access-Control-Expose-Headers").len == 0, raw
 
-  # P2-10: defaultCorsConfig() (empty allowOrigins) passes OPTIONS through.
+  # defaultCorsConfig() (empty allowOrigins) passes OPTIONS through.
   block defaultCorsConfigPassesOptionsThrough:
     let raw = ask(
       "OPTIONS /default/item HTTP/1.1",
@@ -290,7 +290,7 @@ createThread(clientThread, clientProc)
 server.serve(port)
 joinThread(clientThread)
 
-# P2-10: recoveryMiddleware with request.server == nil must not crash.
+# recoveryMiddleware with request.server == nil must not crash.
 block recoveryWithNilServerDoesNotCrash:
   let mw = recoveryMiddleware()
   let req = newTestRequest()
@@ -542,7 +542,7 @@ proc accessLogJsonClientProc() {.thread.} =
     doAssert doc2["path"].getStr == "/u\u{FFFD}x", repr(doc2["path"].getStr)
 
   block jsonEscapesC1ControlsAndDel:
-    # SEC03-1: percent-decoded C1 terminal escapes (CSI/OSC/ST) and DEL must
+    # Percent-decoded C1 terminal escapes (CSI/OSC/ST) and DEL must
     # reach the JSON log as \u00XX, never raw for a tailing terminal to
     # execute; a valid UTF-8 path stays readable.
     for (payload, escaped) in [
