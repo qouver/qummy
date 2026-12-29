@@ -1,42 +1,12 @@
-import common, ws_frames, std/nativesockets, webby/httpheaders, std/endians
-from http_parse import tchar, copyHttpDate, httpDateLen
-export unmaskPayload
+import common, ws_frames, webby/httpheaders
+from http_date import copyHttpDate, httpDateLen
+from http_parse import tchar
+export ws_frames # WebSocket helpers keep their old import path
 
 template currentExceptionAsQummyError*(): untyped =
   ## Internal: the current exception wrapped as a QummyError (trace + message).
   let e = getCurrentException()
   newException(QummyError, e.getStackTrace & e.msg, e)
-
-proc encodeFrameHeader*(
-  opcode: uint8,
-  payloadLen: int
-): string {.raises: [], gcsafe.} =
-  ## Internal: encodes a server (unmasked, FIN) WebSocket frame header.
-  assert (opcode and 0b11110000) == 0
-
-  let frameHeaderLen =
-    if payloadLen <= 125: 2
-    elif payloadLen <= uint16.high.int: 4
-    else: 10
-
-  result = newStringOfCap(frameHeaderLen)
-  result.add cast[char](0b10000000 or opcode)
-
-  if payloadLen <= 125:
-    result.add payloadLen.char
-  elif payloadLen <= uint16.high.int:
-    result.add 126.char
-    var l = cast[uint16](payloadLen).htons
-    result.setLen(result.len + 2)
-    copyMem(result[result.len - 2].addr, l.addr, 2)
-  else:
-    result.add 127.char
-    var
-      src = payloadLen.uint64
-      l: uint64
-    bigEndian64(l.addr, src.addr)
-    result.setLen(result.len + 8)
-    copyMem(result[result.len - 8].addr, l.addr, 8)
 
 proc hasCtl(s: string): bool =
   ## True if s holds a control character a field value may not carry. A bare CR
@@ -275,63 +245,3 @@ proc strictParseHex*(s: openArray[char]): int =
     integerOutOfRangeError()
 
   result = bits.int
-
-proc validUtf8*(s: string): bool {.raises: [].} =
-  ## RFC 3629 well-formed UTF-8. `std/unicode.validateUtf8` accepts both
-  ## encoded surrogates and code points past U+10FFFF, so RFC 6455 8.1 cannot
-  ## be served by it: this rejects overlong forms, surrogates and anything
-  ## above U+10FFFF.
-  var i = 0
-  while i < s.len:
-    # Eight ASCII bytes per iteration: a word with no high bit set is all
-    # ASCII, which is the common case for text messages. A word that holds a
-    # non-ASCII byte stops on that byte and falls through to the decoder below.
-    while i + 8 <= s.len:
-      var word: uint64
-      copyMem(addr word, s[i].unsafeAddr, 8)
-      if (word and 0x8080808080808080'u64) != 0:
-        while s[i].uint8 < 0x80:
-          inc i
-        break
-      i += 8
-    if i >= s.len:
-      return true
-    let b = s[i].uint8
-    if b < 0x80:
-      inc i
-      continue
-    var
-      need: int
-      cp: uint32
-    case b shr 4
-    of 0xC, 0xD:
-      need = 1
-      cp = uint32(b and 0x1F)
-    of 0xE:
-      need = 2
-      cp = uint32(b and 0x0F)
-    of 0xF:
-      need = 3
-      cp = uint32(b and 0x07)
-    else:
-      return false # A continuation byte out of place, or 0xF8..0xFF
-    if b >= 0xF5:
-      return false # Above U+10FFFF
-    if i + need >= s.len:
-      return false # Truncated sequence
-    for k in 1 .. need:
-      let c = s[i + k].uint8
-      if (c and 0xC0) != 0x80:
-        return false
-      cp = (cp shl 6) or uint32(c and 0x3F)
-    if (need == 1 and cp < 0x80) or (need == 2 and cp < 0x800) or
-      (need == 3 and cp < 0x10000):
-      return false # Overlong
-    if cp >= 0xD800 and cp <= 0xDFFF:
-      return false # A UTF-16 surrogate is not a character
-    if cp > 0x10FFFF:
-      # 0xF4 with a continuation above 0x8F still encodes past the last code
-      # point (F4 90 80 80 is U+110000). The lead-byte check alone misses it.
-      return false
-    i += need + 1
-  true

@@ -28,7 +28,7 @@ src/qummy/private/http_parse.nim validIpv6Literal 33 43 3
 src/qummy/private/http_parse.nim validHost 27 28 3
 src/qummy/private/internal.nim encodeResponseTail 31 30 3
 src/qummy/private/internal.nim strictParseInt 14 18 3
-src/qummy/private/internal.nim validUtf8 38 43 4
+src/qummy/private/ws_frames.nim validUtf8 38 43 4
 src/qummy/private/lifecycle.nim destroy 15 27 4
 src/qummy/private/listener.nim createUnixListenerSocket 27 45 3
 src/qummy/private/listener.nim createListenerSocket 16 28 4
