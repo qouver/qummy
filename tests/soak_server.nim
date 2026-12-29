@@ -103,7 +103,7 @@ if noTimeouts > 0:
   cfg.headerTimeout = 0.0
   cfg.bodyTimeout = 0.0
   cfg.idleTimeout = 0.0
-# Per-refusal 503 lines are DebugLevel, and the default logger drops them
+# Per-refusal 503 lines are DebugLevel, and the default logger drops them.
 # The accept-cap probe sets QSOAK_DEBUG_LOG=1 to count them.
 proc printAllLevels(level: LogLevel, args: varargs[string]) {.gcsafe.} =
   echo $level, ": ", args.join("")

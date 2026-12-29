@@ -116,7 +116,6 @@ block:
     for i in 0 ..< iterations:
       let dataEntry = DataEntry(kind: ClientSocketEntry)
 
-      # Add request line
       var
         httpMethod = randomAsciiString()
         uri = randomAsciiString()
@@ -135,7 +134,6 @@ block:
         dataEntry.recvBuf.add(randomAsciiString())
       dataEntry.recvBuf.add("\r\n")
 
-      # Add headers
       var headers: seq[string]
       if isHttp11:
         # RFC 9112 3.2: an HTTP/1.1 request carries exactly one Host
@@ -200,7 +198,6 @@ block:
 
       dataEntry.recvBuf.add(encoded)
 
-      # Add some junk the end
       dataEntry.recvBuf.setLen(dataEntry.recvBuf.len + rand(0 ..< 10))
 
       dataEntry.bytesReceived = dataEntry.recvBuf.len
@@ -236,7 +233,6 @@ block:
       dataEntry.recvBuf.add("\r\n")
       dataEntry.recvBuf.add(body)
 
-      # Add some junk the end
       dataEntry.recvBuf.setLen(dataEntry.recvBuf.len + rand(0 ..< 10))
 
       dataEntry.bytesReceived = dataEntry.recvBuf.len
@@ -306,7 +302,6 @@ block:
 
       dataEntry.recvBuf.add(frame)
 
-      # Add some junk the end
       dataEntry.recvBuf.setLen(dataEntry.recvBuf.len + rand(0 ..< 10))
 
       dataEntry.bytesReceived = dataEntry.recvBuf.len
@@ -346,7 +341,6 @@ block:
 
       var combined: string
 
-      # 1 or more continuations
       let numContinuations = rand(2 ..< 10)
       for j in 0 ..< numContinuations:
         var payload = randomAsciiString()
@@ -360,7 +354,6 @@ block:
           rand(0 .. 255).uint8
         ]
 
-        # Mask the payload
         for i in 0 ..< payload.len:
           let j = i mod 4
           payload[i] = (payload[i].uint8 xor mask[j]).char

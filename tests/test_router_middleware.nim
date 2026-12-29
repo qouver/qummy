@@ -5,7 +5,7 @@
 import qummy, qummy/routers, ./raw_tcp
 import std/[atomics, nativesockets, strutils]
 
-# 1. Privacy (BK-03), routeCount(), joinRoutePath(), Middleware identity, and validation.
+# Privacy (BK-03), routeCount(), joinRoutePath(), Middleware identity, and validation.
 block:
   static:
     doAssert qummy.Middleware is routers.Middleware
@@ -69,7 +69,7 @@ block:
   doAssert router.routeCount() == 9
   echo "  privacy, routeCount, joinRoutePath, validation: ok"
 
-# 2. Unit tests (in-process dispatch): ordering, short-circuit, duplicate next(),
+# Unit tests (in-process dispatch): ordering, short-circuit, duplicate next(),
 #    nested group isolation, pathParams visibility, and custom 405 allowedMethods().
 proc testInProcessDispatch() =
   var
@@ -282,7 +282,7 @@ proc testInProcessDispatch() =
 
 testInProcessDispatch()
 
-# 3. End-to-end multi-reactor server test (ioThreads = 2, workerThreads = 4)
+# End-to-end multi-reactor server test (ioThreads = 2, workerThreads = 4)
 #    verifying real HTTP responses, RFC 9110 Allow header on default 405,
 #    global middleware observing real responseStatus on 200/401/404/405,
 #    duplicate next() DebugLevel logging, and Clang TSan cleanliness.
@@ -547,7 +547,7 @@ block:
 
   echo "  multi-reactor live HTTP + RFC 9110 Allow + TSan stress: ok"
 
-# 4. QW-6: mount composes middlewares outer-to-inner as
+# QW-6: mount composes middlewares outer-to-inner as
 #    router.global -> group -> subRouter.global -> subRoute(group), in-process.
 proc testMountMiddlewareOrder() =
   var
@@ -603,7 +603,7 @@ proc testMountMiddlewareOrder() =
 
 testMountMiddlewareOrder()
 
-# 5. QW-6: mounted sub-router and autoHead over live multi-reactor HTTP:
+# QW-6: mounted sub-router and autoHead over live multi-reactor HTTP:
 #    wire routing, 405 Allow on mounted paths, HEAD served by GET with the
 #    body stripped and Content-Length preserved.
 const mountPort = Port(8164)

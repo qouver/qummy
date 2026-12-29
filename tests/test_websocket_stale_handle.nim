@@ -70,7 +70,7 @@ proc requesterProc() =
   # state the old fd-keyed maps got wrong.
   let next = connectWs()
   let liveSocket = next.socket
-  # The server handle's fd is private since 0.13.0, so check the client-side
+  # The server handle's fd is private, so check the client-side
   # number: the lowest-free rule hands out the same descriptor both times.
   doAssert next.socket == first.socket,
     "descriptor not reused; the stale-handle check would pass vacuously"

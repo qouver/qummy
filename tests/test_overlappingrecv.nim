@@ -269,6 +269,5 @@ proc requesterProc() =
 
 createThread(requesterThread, requesterProc)
 
-# Start the server
 server.serve(port)
 joinThread(requesterThread)

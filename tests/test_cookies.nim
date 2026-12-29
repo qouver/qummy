@@ -45,7 +45,7 @@ block formatEmitsOnlyThePartsThatWereSet:
   doAssert not directFormatted.contains("Max-Age=0"), directFormatted
 
 block defaultCookieIsSecure:
-  # 0.14.0: every default cookie carries Secure; opting out is explicit.
+  # Every default cookie carries Secure; opting out is explicit.
   doAssert newCookie("a", "1").secure
   doAssert Cookie(name: "a", value: "1").secure
   doAssert formatSetCookie(newCookie("a", "1")).contains("; Secure")

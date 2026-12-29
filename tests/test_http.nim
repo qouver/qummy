@@ -77,6 +77,5 @@ proc requesterProc() =
 
 createThread(requesterThread, requesterProc)
 
-# Start the server
 server.serve(Port(8081))
 joinThread(requesterThread)

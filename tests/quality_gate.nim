@@ -35,7 +35,7 @@ const
 
 # Legacy modules retain "baseline" scope (exempt from QG-BARE-DISCARD).
 # Sub-600 legacy modules are capped at NewModuleMaxLines; the seven larger
-# legacy modules keep ceilings equal to their size at 0.14.0 (no
+# legacy modules keep ceilings equal to their size when frozen (no
 # growth; trade a line in the same file). Every other module is "new" and
 # capped at NewModuleMaxLines. Never raise a ceiling to fit a change.
 const BaselineFileLimits* = {

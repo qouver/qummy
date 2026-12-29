@@ -61,6 +61,5 @@ proc waitProc() =
 
 createThread(waitingThread, waitProc)
 
-# Start the server
 server.serve(Port(8301))
 joinThread(waitingThread)

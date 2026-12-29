@@ -10,14 +10,14 @@ tests=(
   test_websocket_never_reads
   test_max_connections
   test_router_middleware
-  # The 0.9.0 concurrency surface: the sharded per-peer table (including
+  # The concurrency surface: the sharded per-peer table (including
   # the cross-reactor handoff), the rate limiter's LRU, and the atomic
   # counters that `metrics()` reads without a lock.
   test_per_peer_limit
   test_rate_limit
   test_metrics
   test_read_drain
-  # The 0.11.x lane surface: the steal scan and its enqueue
+  # The lane surface: the steal scan and its enqueue
   # epoch, the per-lane condvar protocol, the batched queue
   # reservation, and the multi-reactor handoff under load.
   test_worker_lanes
@@ -26,14 +26,14 @@ tests=(
   test_max_queued_tasks
   test_multi_reactor
   test_handoff_wakeup_stress
-  # The 0.12.0 protocol surface: stream serial registry and lifetime,
+  # The protocol surface: stream serial registry and lifetime,
   # inline handler execution and WS handoff, WS upgrade/teardown race,
   # and graceful shutdown drain ordering.
   test_stream_lifetime
   test_inline_handler
   test_websocket_upgrade_race
   test_close_drain
-  # The 0.13.0 stream/request guard surface: request generation lifetime
+  # The stream/request guard surface: request generation lifetime
   # guard and inline stream backpressure under maxQueuedBytes.
   test_request_lifetime
   test_inline_stream_backpressure
