@@ -451,18 +451,11 @@ Measured in 4-vCPU arm64 Linux containers (Linux 6.8, `wrk -t4 -c100 -d5s
 runs have no committed result file, so only the qualitative findings are
 kept:
 
-- On musl, `-d:useMalloc` (stock `mallocng`) scaled poorly and showed p99 in
-  the tens of milliseconds; Nim's default TLSF allocator and `mimalloc2` via
-  `LD_PRELOAD` did not.
+- The musl allocator behaviour was observed once and is not measured: stock
+  `mallocng` (`-d:useMalloc`) scaled worse than Nim's default TLSF allocator
+  and `mimalloc2` via `LD_PRELOAD` in those runs.
 - On glibc, `-d:useMalloc` and TLSF were close.
 - Inline handlers were the fastest qummy configuration in every case.
-
-**Alpine/musl production takeaway:** avoid shipping multithreaded Alpine/musl
-binaries with `-d:useMalloc` on stock `mallocng` (lock contention caps scaling
-and pushes p99 up). Leave `-d:useMalloc` off to use
-Nim's per-thread TLSF allocator, or preload `mimalloc2`
-(`LD_PRELOAD=libmimalloc.so.2`). Use `inlineHandler = true` only for fast,
-non-blocking handlers.
 
 ## Compression threshold (`2,048` bytes)
 
