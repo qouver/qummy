@@ -1,7 +1,7 @@
 ## A complete request followed by shutdown(SHUT_WR) still gets its 200 and then a close;
 ## a half-close with an incomplete request closes promptly instead of waiting for the idle deadline.
 
-import qummy, ./raw_tcp
+import qummy, ./raw_tcp, ./harness
 import std/nativesockets
 when defined(posix):
   import std/posix
@@ -20,13 +20,9 @@ when defined(posix):
     else:
       request.respond(200, body = "ok")
 
-  proc serveProc() {.thread.} =
-    server.serve(port)
-
   server = newServer(handler)
-  var serveThread: Thread[void]
-  createThread(serveThread, serveProc)
-  server.waitUntilReady()
+  var serveThread: Thread[ServeThreadArgs]
+  serveInThread(serveThread, server, port)
 
   block: # (a) complete request, then half-close: 20/20 get 200 and a close.
     var answered = 0

@@ -1,14 +1,14 @@
 ## TS-04: with two one-worker lanes, a probe queued behind a parked worker is answered by the
 ## other lane's idle worker while the first handler is still parked.
 
-import qummy, qummy/private/server_types, ./raw_tcp
+import qummy, qummy/private/server_types, ./raw_tcp, ./harness
 import std/[atomics, monotimes, nativesockets, os, times]
 
 const port = Port(8188)
 
 var
   activeServer: Server
-  serveThread: Thread[void]
+  serveThread: Thread[ServeThreadArgs]
   holdEntered: Atomic[int]
   holdRelease: Atomic[bool]
   holdReactor: Atomic[int]
@@ -17,12 +17,6 @@ var
   probeThread: Atomic[uint]
   probeCount: Atomic[int]
   threadMarker {.threadvar.}: int
-
-proc serveProc() {.thread.} =
-  try:
-    activeServer.serve(port)
-  except Exception as e:
-    raise e
 
 proc stealingHandler(request: Request) {.gcsafe.} =
   let id = cast[uint](addr threadMarker)
@@ -46,8 +40,7 @@ cfg.workerThreads = 2
 cfg.ioThreads = 2
 cfg.shutdownDrainTimeout = 3.0
 activeServer = newServer(stealingHandler, config = cfg)
-createThread(serveThread, serveProc)
-activeServer.waitUntilReady()
+serveInThread(serveThread, activeServer, port)
 
 let held = openTcpSocket(port)
 sendAll(held, "GET /hold HTTP/1.1\r\nHost: x\r\n\r\n")

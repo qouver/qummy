@@ -3,14 +3,14 @@
 ## echo and `maxQueuedBytes` slow-consumer protection, graceful `close()` drain,
 ## and `ioThreads = 4, inlineHandler = true`, all TSan-clean with zero leaks.
 
-import qummy, ./raw_ws
+import qummy, ./raw_ws, ./harness
 import std/[atomics, monotimes, nativesockets, os, strutils]
 
 const port = Port(8149)
 
 var
   activeServer: Server
-  serveThread: Thread[void]
+  serveThread: Thread[ServeThreadArgs]
   httpClients: array[8, Thread[int]]
   clientFailures: Atomic[int]
   wsOpens: Atomic[int]
@@ -64,12 +64,6 @@ proc wsHandler(
   of CloseEvent:
     discard wsCloses.fetchAdd(1, moRelaxed)
 
-proc serveProc() {.thread.} =
-  try:
-    activeServer.serve(port)
-  except Exception as e:
-    raise e
-
 proc httpClientWorker(id: int) {.thread.} =
   try:
     let sock = openTcpSocket(port)
@@ -117,8 +111,7 @@ block:
       shutdownDrainTimeout = 3.0
     )
   )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
+  serveInThread(serveThread, activeServer, port)
 
   # Concurrent HTTP keep-alive + pipelining across 8 connections (spread over 4 reactors).
   for i in 0 ..< httpClients.len:
@@ -202,8 +195,7 @@ block:
       shutdownDrainTimeout = 1.0
     )
   )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
+  serveInThread(serveThread, activeServer, port)
 
   var held: seq[SocketHandle]
   try:
@@ -251,8 +243,7 @@ block:
       inlineHandler = true
     )
   )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
+  serveInThread(serveThread, activeServer, port)
 
   for i in 0 ..< httpClients.len:
     createThread(httpClients[i], httpClientWorker, i)

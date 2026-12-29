@@ -2,7 +2,7 @@
 ## Transfer-Encoding rejection, absolute-form authority over Host, 101 exempt from
 ## Connection: close, and 304/204/1xx carry no body.
 
-import qummy, ./raw_ws
+import qummy, ./raw_ws, ./harness
 import std/[nativesockets, strutils]
 
 const port = Port(8317)
@@ -37,13 +37,8 @@ proc wsHandler(
     websocket.send("echo:" & message.data)
 
 let server = newServer(handler, wsHandler)
-var serveThread: Thread[void]
-
-proc serveProc() {.thread.} =
-  server.serve(port)
-
-createThread(serveThread, serveProc)
-server.waitUntilReady()
+var serveThread: Thread[ServeThreadArgs]
+serveInThread(serveThread, server, port)
 
 try:
   proc postChunked(body: string): string =

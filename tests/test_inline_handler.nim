@@ -3,7 +3,7 @@
 ## (426 / 400 / 500), unresponded-handler protection, keep-alive, pipelining,
 ## half-close, WebSocket upgrade handoff, and graceful shutdown drain.
 
-import qummy, ./raw_ws
+import qummy, ./raw_ws, ./harness
 import std/[atomics, monotimes, nativesockets, os, strutils]
 when defined(posix):
   import std/posix
@@ -12,7 +12,7 @@ const port = Port(8148)
 
 var
   activeServer: Server
-  serveThread: Thread[void]
+  serveThread: Thread[ServeThreadArgs]
   unrespondedLogs: Atomic[int]
   wsOpens: Atomic[int]
   wsCloses: Atomic[int]
@@ -56,12 +56,6 @@ proc wsHandler(
   of CloseEvent:
     discard wsCloses.fetchAdd(1, moRelaxed)
 
-proc serveProc() {.thread.} =
-  try:
-    activeServer.serve(port)
-  except Exception as e:
-    raise e
-
 # Part 1: inlineHandler = true with workerThreads = 0 (pure HTTP, zero workers).
 block:
   unrespondedLogs.store(0, moRelease)
@@ -75,8 +69,7 @@ block:
     logHandler = logHandler,
     config = cfg
   )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
+  serveInThread(serveThread, activeServer, port)
 
   # Keep-alive across multiple requests on one connection.
   block:
@@ -210,8 +203,7 @@ block:
     logHandler = logHandler,
     config = cfg
   )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
+  serveInThread(serveThread, activeServer, port)
 
   let sock = openTcpSocket(port)
   try:

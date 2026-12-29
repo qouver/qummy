@@ -3,14 +3,14 @@
 ## HEAD streams, keep-alive follow-up on the same socket, forgotten `finish()`
 ## auto-close (clean return + mid-stream exception), and `ioThreads = 2`, TSan clean.
 
-import qummy, ./raw_tcp
+import qummy, ./raw_tcp, ./harness
 import std/[atomics, monotimes, nativesockets, os, strutils]
 
 const port = Port(8152)
 
 var
   activeServer: Server
-  serveThread: Thread[void]
+  serveThread: Thread[ServeThreadArgs]
   mrClients: array[4, Thread[int]]
   mrFailed: Atomic[bool]
 
@@ -102,12 +102,6 @@ proc handler(request: Request) {.gcsafe.} =
   else:
     request.respond(404)
 
-proc serveProc() {.thread.} =
-  try:
-    activeServer.serve(port)
-  except Exception as e:
-    raise e
-
 proc mrClientProc(id: int) {.thread.} =
   try:
     let sock = openTcpSocket(port)
@@ -144,8 +138,7 @@ block:
     handler,
     config = cfg
   )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
+  serveInThread(serveThread, activeServer, port)
 
   # 1. Multi-chunk response + Content-Length stripped + large chunk + keep-alive follow-up.
   block:
@@ -243,8 +236,7 @@ block:
     handler,
     config = cfg
   )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
+  serveInThread(serveThread, activeServer, port)
 
   for i in 0 ..< mrClients.len:
     createThread(mrClients[i], mrClientProc, i)
