@@ -1,5 +1,6 @@
 ## When the SIGTERM/SIGHUP watch cannot start, `serve` logs one error line
 ## that says SIGTERM will not drain, and keeps serving until `close()`.
+## With `installSignalHandlers` off the watch is never attempted, so no line.
 
 import qummy, ./raw_tcp
 import std/[locks, strutils]
@@ -32,10 +33,15 @@ else:
   proc serveThread(server: Server) {.thread.} =
     server.serve(port)
 
-  block:
+  proc serveWithForcedFailure(installSignalHandlers: bool): seq[string] =
+    ## Serves once with the watch install forced to fail; returns the error
+    ## lines logged while serving.
+    withLock logLock:
+      errorLines.setLen(0)
     var cfg = defaultServerConfig()
     cfg.workerThreads = 2
     cfg.ioThreads = 1
+    cfg.installSignalHandlers = installSignalHandlers
     let server = newServer(handler, nil, captureLog, cfg)
     # Set before the thread starts: serve installs the watch on its own thread.
     forceWatchInstallFailure = true
@@ -47,12 +53,16 @@ else:
       .startsWith("HTTP/1.1 200"), "serve stopped answering without a signal watch"
     server.close()
     joinThread(thread)
-
-    var found = false
+    forceWatchInstallFailure = false
     withLock logLock:
-      for line in errorLines:
-        if "SIGTERM" in line:
-          found = true
-    doAssert found,
-      "no error log line when the signal watch cannot start: " & $errorLines
-    echo "test_signal_watch_failure: OK"
+      result = errorLines
+
+  let failed = serveWithForcedFailure(installSignalHandlers = true)
+  doAssert failed.len == 1 and "SIGTERM" in failed[0],
+    "expected one error line when the signal watch cannot start: " & $failed
+
+  # The watch is never attempted here, so the forced failure is never reached.
+  let skipped = serveWithForcedFailure(installSignalHandlers = false)
+  doAssert skipped.len == 0,
+    "a watch that was never attempted logged: " & $skipped
+  echo "test_signal_watch_failure: OK"
