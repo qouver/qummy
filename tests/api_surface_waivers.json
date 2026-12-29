@@ -215,5 +215,12 @@
       "src/qummy/ws_conn.nim: module removed",
       "src/qummy/ws_frames.nim: module removed"
     ]
+  },
+  "0.15.0": {
+    "note": "0.16.0: approved removal of test-only overloads and un-export of private procs",
+    "allow": [
+      "src/qummy/private/http_conn.nim: signature changed afterRecvHttp\n    OLD proc afterrecvhttp*( server: Server, clientsocket: Sockethandle, dataentry: Dataentry ): bool {.raises: [].}",
+      "src/qummy/private/ws_conn.nim: signature changed afterRecvWebSocket\n    OLD proc afterrecvwebsocket*( server: Server, clientsocket: Sockethandle, dataentry: Dataentry ): bool {.raises: [Ioselectorsexception].}"
+    ]
   }
 }
