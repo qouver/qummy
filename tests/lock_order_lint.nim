@@ -20,9 +20,8 @@
 ## Python str semantics so results match the former tests/lock_order_lint.py.
 
 import std/[algorithm, options, os, sets, strutils, unicode]
-from ./quality_gate import cmpParts, pyIsSpace, pyIsWord, pyReadText,
-  pyStrip
-from ./nim_lexer import parseNimLines
+from ./nim_lexer import cmpParts, parseNimLines, pyIsSpace, pyIsWord,
+  pyReadText, pyStrip
 
 const
   Root* = currentSourcePath().parentDir.parentDir

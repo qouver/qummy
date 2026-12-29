@@ -39,9 +39,8 @@
 ## results match the former tests/api_surface_gate.py byte for byte.
 
 import std/[algorithm, json, os, osproc, sets, strutils, tables, tempfiles, unicode]
-from ./quality_gate import cmpParts, pyIsSpace, pyReadText, pyStrip
-from ./nim_lexer import matchQuoted, skipBlockComment, skipString,
-  stripComments, trySkipChar
+from ./nim_lexer import cmpParts, matchQuoted, pyIsSpace, pyLStrip, pyReadText,
+  pyStrip, skipBlockComment, skipString, stripComments, trySkipChar
 export skipString, trySkipChar, stripComments
 
 const
@@ -93,8 +92,6 @@ proc isSpaceAt(s: string, i: int): bool = i < s.len and runeAt(s, i).pyIsSpace
 proc skipWs(s: string, i: int): int =
   result = i
   while result < s.len and runeAt(s, result).pyIsSpace: result += s.runeLen(result)
-
-proc pyLstrip(s: string): string = s[skipWs(s, 0) .. ^1]
 
 proc pyRstrip(s: string): string =
   var b = s.len
@@ -478,7 +475,7 @@ proc total*(s: Surface): int = s.routines.len + s.values.len + s.types.len
 
 proc parseObjectMembers(lines: seq[string], start, baseIndent: int): Table[string, string] =
   for line in lines[min(start, lines.len) .. ^1]:
-    if line.pyStrip.len == 0 or line.pyLstrip.startsWith("#"): continue
+    if line.pyStrip.len == 0 or line.pyLStrip.startsWith("#"): continue
     if indentOf(line) <= baseIndent: break
     let m = matchObjectField(line)
     if m.ok:
@@ -490,7 +487,7 @@ proc parseObjectMembers(lines: seq[string], start, baseIndent: int): Table[strin
 
 proc parseEnumMembers(lines: seq[string], start, baseIndent: int): Table[string, string] =
   for line in lines[min(start, lines.len) .. ^1]:
-    if line.pyStrip.len == 0 or line.pyLstrip.startsWith("#"): continue
+    if line.pyStrip.len == 0 or line.pyLStrip.startsWith("#"): continue
     if indentOf(line) <= baseIndent: break
     let name = matchEnumMember(line)
     if name.len > 0: result[name] = ""
@@ -626,7 +623,7 @@ proc parseSection(surface: var Surface, lines: seq[string], i: int,
       let indent = indentOf(nxt)
       if indent <= sectionIndent: break
       if indent <= member.indent and matchMember(nxt).ok: break
-      if not nxt.pyLstrip.startsWith("#"): body.add nxt
+      if not nxt.pyLStrip.startsWith("#"): body.add nxt
       inc k
     if member.exported:
       if section == "type":

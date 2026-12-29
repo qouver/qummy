@@ -19,9 +19,8 @@
 ## `isspace`) so results match the former tests/quality_gate.py exactly.
 
 import std/[algorithm, os, sequtils, sets, strutils, tables, unicode]
-from ./nim_lexer import ParsedLine, isCh, parseNimLines, pyIsSpace,
-  pySplitLines, pyStrip, startsAt
-export ParsedLine, parseNimLines, pyIsSpace, pySplitLines, pyStrip
+from ./nim_lexer import ParsedLine, cmpParts, isCh, parseNimLines, pyIsSpace,
+  pyIsWord, pyStrip, startsAt
 
 const
   NewModuleMaxLines* = 600
@@ -90,14 +89,6 @@ proc classifyFile*(relPath: string): tuple[scope: string, maxLines: int] =
 
 # Python str helpers -------------------------------------------------------
 
-proc pyIsWord*(r: Rune): bool =
-  ## Mirrors `\w` in a Python str regex closely enough for comment text.
-  let c = int(r)
-  if c < 128:
-    char(c) in IdentChars
-  else:
-    r.isAlpha
-
 proc collapseSpaces(s: string): string =
   ## Python `re.sub(r"\s+", " ", s)`.
   var inSpace = false
@@ -109,26 +100,7 @@ proc collapseSpaces(s: string): string =
       result.add r
       inSpace = false
 
-proc pyReadText*(path: string): string =
-  ## Python `read_text(errors="ignore")`: invalid UTF-8 bytes are dropped.
-  let raw = readFile(path)
-  var i = 0
-  while i < raw.len:
-    let bad = validateUtf8(raw.toOpenArray(i, raw.high))
-    if bad < 0:
-      result.add raw[i .. ^1]
-      break
-    result.add raw[i ..< i + bad]
-    i += bad + 1
-
 # Discovery ----------------------------------------------------------------
-
-proc cmpParts*(a, b: seq[string]): int =
-  ## Python Path ordering: element-wise comparison of path parts.
-  for k in 0 ..< min(a.len, b.len):
-    let c = cmp(a[k], b[k])
-    if c != 0: return c
-  cmp(a.len, b.len)
 
 proc walkNimFiles(root, subdir, prefix: string): seq[tuple[rel, abs: string]] =
   ## Sorted (posix_rel_path, abs_path) pairs for *.nim under root/subdir.

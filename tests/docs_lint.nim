@@ -18,8 +18,8 @@
 ## str semantics so results match the former tests/docs_lint.py.
 
 import std/[algorithm, os, sequtils, strutils, unicode]
-from ./quality_gate import cmpParts, pyIsSpace, pyIsWord, pyReadText,
-  pySplitLines, pyStrip
+from ./nim_lexer import cmpParts, isCh, pyIsSpace, pyIsWord, pyLStrip,
+  pyReadText, pySplitLines, pyStrip
 
 const
   Root* = currentSourcePath().parentDir.parentDir
@@ -33,21 +33,12 @@ const
   EmDash = 0x2014
   EnDash = 0x2013
 
-proc isCh(rs: seq[Rune], i: int, ch: char): bool =
-  i >= 0 and i < rs.len and int(rs[i]) == ord(ch)
-
 proc isDash(r: Rune): bool = int(r) in [EmDash, EnDash]
 
 proc hasDash*(line: string): bool =
   ## Search for an em dash (U+2014) or an en dash (U+2013).
   for r in line.runes:
     if r.isDash: return true
-
-proc pyLStrip(s: string): string =
-  let rs = s.toRunes
-  var a = 0
-  while a < rs.len and rs[a].pyIsSpace: inc a
-  $rs[a .. ^1]
 
 proc pySuffix(path: string): string =
   ## Python `PurePath.suffix`.
