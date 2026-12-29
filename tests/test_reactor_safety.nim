@@ -1,6 +1,7 @@
 ## Regression tests for reactor safety:
 ## - `afterSend` empty-queue guard & `{Read, Write}` co-occurrence under `inlineHandler = true`
 ## - `reactorFailed` aborts secondary reactor drain immediately instead of waiting for `shutdownDrainTimeout`
+## - a failed `serve` releases the server object
 
 import qummy {.all.}, qummy/private/[listener, reactor, server_types], ./raw_tcp
 import std/[atomics, monotimes, nativesockets, os, strutils]
@@ -8,6 +9,7 @@ import std/[atomics, monotimes, nativesockets, os, strutils]
 const
   inlinePort = Port(8315)
   abortPort = Port(8316)
+  releasePort = Port(8334)
 
 # 1. Direct unit test: `afterSend` on an empty outgoingBuffers returns false (no IndexDefect).
 block:
@@ -129,5 +131,60 @@ block:
   finally:
     sock1.close()
     sock2.close()
+
+# 4. A failed `serve` releases the server object. The log handler's environment
+#    holds the only reference to a probe, so the probe's destructor runs when
+#    the server's fields are destroyed.
+var
+  probesFreed: Atomic[int]
+  releaseSrv: Server
+
+type
+  ReleaseProbeObj = object
+    marker: int
+  ReleaseProbe = ref ReleaseProbeObj
+
+proc `=destroy`(probe: var ReleaseProbeObj) =
+  discard probesFreed.fetchAdd(1, moRelaxed)
+
+proc probedLogger(): LogHandler =
+  let probe = ReleaseProbe(marker: 1)
+  result = proc (level: LogLevel, args: varargs[string]) {.gcsafe.} =
+    inc probe.marker
+
+proc failReactors() {.thread.} =
+  # Runs beside `serve` on the main thread: the server and its closure are
+  # created and freed on one thread, so ORC never frees across threads.
+  releaseSrv.waitUntilReady()
+  releaseSrv.impl.reactorFailed.store(true, moRelease)
+  for r in releaseSrv.impl.reactors:
+    if r != nil and hasSelectEvent(r.shutdown):
+      releaseSrv.trigger(r.shutdown)
+
+proc releaseAnswer(request: Request) {.gcsafe.} =
+  request.respond(200, body = "ok")
+
+proc makeReleaseServer(): Server =
+  # The helper keeps the caller from holding a temporary copy of the log handler.
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.ioThreads = 2
+  result = newServer(releaseAnswer, nil, probedLogger(), cfg)
+
+block:
+  releaseSrv = makeReleaseServer()
+  doAssert probesFreed.load(moAcquire) == 0, "probe freed at server creation"
+  var helper: Thread[void]
+  createThread(helper, failReactors)
+  var raised = false
+  try:
+    releaseSrv.serve(releasePort)
+  except QummyError:
+    raised = true
+  joinThread(helper)
+  doAssert raised, "serve returned instead of raising"
+  doAssert probesFreed.load(moAcquire) == 1,
+    "server object not released after reactor failure: " & $probesFreed.load(moAcquire)
+  echo "  reactor failure releases the server object: ok"
 
 echo "Done"

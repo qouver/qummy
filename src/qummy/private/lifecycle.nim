@@ -131,21 +131,26 @@ proc runReactors*(
       if getMonoTime().ticks >= joinDeadline:
         break
       sleep(5)
-    if server.impl.exitedReactors.load(moAcquire) == server.impl.reactorThreadsStarted:
+    let reactorsJoined =
+      server.impl.exitedReactors.load(moAcquire) == server.impl.reactorThreadsStarted
+    if reactorsJoined:
       for i in 0 ..< server.impl.reactorThreadsStarted:
         joinThread(server.impl.reactorThreads[i])
     server.waitCloseSignaling()
     # Stop (and join) the watcher before destroying the server it would
     # close, or a signal landing in the gap calls into freed memory.
     stopShutdownSignalWatch(signalWatch)
-    server.destroy(false)
-    raise currentExceptionAsQummyError()
+    # Capture the failure first: teardown may run its own try blocks.
+    let failure = currentExceptionAsQummyError()
+    # A reactor still running may use the server, so free it only when all joined.
+    server.destroy(reactorsJoined)
+    raise failure
 
   for i in 0 ..< server.impl.reactorThreadsStarted:
     joinThread(server.impl.reactorThreads[i])
   server.waitCloseSignaling()
   stopShutdownSignalWatch(signalWatch)
-  if server.impl.reactorFailed.load(moAcquire):
-    server.destroy(false)
-    raise newException(QummyError, "Reactor loop failed")
+  let failed = server.impl.reactorFailed.load(moAcquire)
   server.destroy(true)
+  if failed:
+    raise newException(QummyError, "Reactor loop failed")
