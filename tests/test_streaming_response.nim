@@ -218,6 +218,24 @@ block:
     doAssert waitActiveZero(activeServer), "forgotten finish leaked active connection"
   echo "  forgotten finish() + mid-stream exception auto-close: ok"
 
+  # 5. HTTP/1.0 streams carry no Transfer-Encoding (RFC 9112 6.1): the body is
+  #    raw and close-delimited, whether or not the client asked for keep-alive.
+  block:
+    const sseBody = "data: event-1\n\ndata: event-2\n\ndata: event-3\n\n"
+    for (req, expected) in [
+      ("GET /sse HTTP/1.0\r\nHost: localhost\r\n\r\n", sseBody),
+      ("GET /sse HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n", sseBody),
+      ("GET /forgot-finish HTTP/1.0\r\nHost: localhost\r\n\r\n", "auto-closed-payload")
+    ]:
+      let (raw, closed) = exchangeAndClose(port, req)
+      doAssert closed, "an HTTP/1.0 stream must be closed by the server: " & repr(raw)
+      let (head, body) = splitHeadBody(raw)
+      doAssert head.startsWith("HTTP/1.1 200"), repr(head)
+      doAssert "transfer-encoding" notin head.toLowerAscii, repr(head)
+      doAssert "Connection: close" in head, repr(head)
+      doAssert body == expected, repr(body)
+  echo "  HTTP/1.0 streams: no Transfer-Encoding, close-delimited body: ok"
+
   let closeStart = getMonoTime().ticks
   activeServer.close()
   joinThread(serveThread)
