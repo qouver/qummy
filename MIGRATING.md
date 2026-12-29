@@ -62,7 +62,8 @@ or `+Inf` timeout (`0.0` explicitly disables a timeout), invalid bounds, or
 Calling `request.respond(...)` a second time after a non-1xx response (or after
 `startStream` / `upgradeToWebSocket`) now logs at `InfoLevel` and returns
 immediately instead of writing a second response on the wire. This protects
-keep-alive pipelining in middleware chains.
+keep-alive pipelining in middleware chains. The log level became `ErrorLevel`
+in 0.13.0; see [Predictability updates](#predictability-updates-newinlineserver-and-duplicate-response-log-level).
 
 ### 3. `Router.routes` is now private and `405` emits `Allow`
 
