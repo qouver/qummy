@@ -1,11 +1,8 @@
 ## Internal WebSocket frame decoding, close-handshake helpers, and pending
 ## event dispatch.
 
-import common, internal, response_io, server_types, workers, ws_frames, std/[
-  atomics, deques, locks, nativesockets, selectors, sets, tables
-]
-
-from http_conn import consumeRecvBuf, growCapped
+import common, internal, recv_buffer, response_io, server_types, workers,
+  ws_frames, std/[atomics, deques, locks, nativesockets, selectors, sets, tables]
 
 proc noteCloseQueued*(
   reactor: Reactor,
