@@ -21,11 +21,10 @@ proc websocketHandler(
 ) =
   if event != MessageEvent:
     return
+  # The handler never answers a Ping: the library must send the Pong itself.
   case message.kind:
   of qummy.TextMessage:
     websocket.send(message.data)
-  of qummy.Ping:
-    websocket.send(message.data, qummy.Pong)
   else:
     discard
 
@@ -92,7 +91,8 @@ proc requesterProc() =
       socket.close()
 
   block:
-    # Guard: a Ping on an idle connection is answered with one Pong.
+    # RFC 6455 5.5.2: a Ping on an idle connection is answered with one Pong
+    # that carries the Ping payload.
     let socket = openWebSocket(port)
     try:
       socket.sendAll(clientFrame(0x9, "hi"))
