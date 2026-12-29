@@ -4,6 +4,12 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
+## 0.15.1 - 2026-12-29
+
+Adds `ServerConfig.rejectHeaders`: extra response headers that qummy sends on
+its own transport-level rejections (400, 413, 503). The list is empty by
+default, so existing behaviour does not change.
+
 ## 0.15.0 - 2026-12-20
 
 Minor release. Adds `request.config`, the only public API change. No breaking
