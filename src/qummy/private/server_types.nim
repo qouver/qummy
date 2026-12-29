@@ -714,6 +714,10 @@ proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].}
       except CatchableError:
         discard
 
+proc config*(request: Request): lent ServerConfig {.inline, raises: [], gcsafe.} =
+  ## Read-only view of the configuration the server that owns `request` runs with.
+  request.impl.server.config
+
 proc closeReasonName*(reason: CloseReason): string {.raises: [].} =
   ## Internal: the kebab-case label used for `reason` in debug logs.
   case reason
@@ -768,9 +772,7 @@ proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsaf
   while true:
     if cur >= server.config.maxConnections:
       return false
-    if server.priv.activeConnections.compareExchange(
-      cur, cur + 1, moAcquireRelease, moRelaxed
-    ):
+    if server.priv.activeConnections.compareExchange(cur, cur + 1, moAcquireRelease, moRelaxed):
       return true
 
 proc loopNow*(reactor: Reactor): int64 {.inline, raises: [], gcsafe.} =

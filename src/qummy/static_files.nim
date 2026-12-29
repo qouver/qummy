@@ -8,7 +8,6 @@
 import ./private/common, ./private/server_types, ./private/response_io, std/[
   os, strutils
 ], webby/httpheaders
-from ../qummy import config
 
 when defined(posix) and not defined(nimdoc):
   import ./private/http_parse, ./private/static_encoding, posix
