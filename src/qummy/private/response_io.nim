@@ -21,7 +21,7 @@ when defined(posix) and not defined(nimdoc):
     proc preadFd(fd: cint, buf: pointer, count: csize_t, offset: Off): int {.
       importc: "pread", header: "<unistd.h>".}
 
-proc markSendQueued*(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
+proc markSendQueued(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
   ## Caller must hold `reactor.sendQueueLock`. Triggers `sendQueued` only if
   ## this reactor is entering/in `selectInto` and no wakeup token is armed.
   reactor.sendQueueNonEmpty.store(true, moSequentiallyConsistent)

@@ -130,7 +130,7 @@ proc trimOws*(v: string, a, b: var int) {.inline, raises: [], gcsafe.} =
   while b > a and v[b - 1] in whitespace:
     dec b
 
-proc parseQValue*(v: string, start, stop: int): int {.raises: [], gcsafe.} =
+proc parseQValue(v: string, start, stop: int): int {.raises: [], gcsafe.} =
   ## Parses an RFC 9110 qvalue into `0..1000`, or `-1` when invalid.
   var
     a = start

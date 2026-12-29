@@ -6,7 +6,7 @@ import common, http_request_parse as requestParse, recv_buffer, response_io,
 
 export recv_buffer # keeps the helpers reachable under their old module path
 
-proc popRequest*(
+proc popRequest(
   reactor: Reactor,
   clientSocket: SocketHandle,
   dataEntry: DataEntry

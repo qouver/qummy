@@ -111,7 +111,7 @@ proc parseRequestTarget(
       )
   parseRequestVersion(buf, lineStart, lineLen, space2, state)
 
-proc parseRequestLine*(
+proc parseRequestLine(
   buf: string, lineStart, lineLen: int, state: var IncomingRequestState
 ): ParseVerdict {.raises: [], gcsafe.} =
   ## RFC 9112 3: do not trim leading or trailing whitespace on the
@@ -149,7 +149,7 @@ proc fieldValueHasCtl(
     if (c < ' ' and c != '\t') or c == '\x7F':
       return true
 
-proc parseHeaderField*(
+proc parseHeaderField(
   buf: string, rawStart, rawLen: int, state: var IncomingRequestState
 ): ParseVerdict {.raises: [], gcsafe.} =
   let lineStart = rawStart
@@ -266,7 +266,7 @@ proc checkHost(
     state.headers["Host"] = authority
   done()
 
-proc scanHeadersEnd*(
+proc scanHeadersEnd(
   buf: string, bytesReceived: int, state: var IncomingRequestState,
   maxHeadersLen: int
 ): ParseVerdict {.raises: [], gcsafe.} =
@@ -282,7 +282,7 @@ proc scanHeadersEnd*(
     return closeReason() # Empty request line, close the connection
   done(headersEnd + 4)
 
-proc validateRequestHead*(
+proc validateRequestHead(
   state: var IncomingRequestState, bodyBytesAvailable, maxBodyLen: int
 ): ParseVerdict {.raises: [], gcsafe.} =
   ## Applies the parsed header fields, checks Host and framing, and reports
@@ -308,7 +308,7 @@ proc validateRequestHead*(
         bodyBytesAvailable < state.contentLength))
   done(0, wantContinue)
 
-proc parseRequestHead*(
+proc parseRequestHead(
   buf: string, bytesReceived: int, state: var IncomingRequestState,
   maxHeadersLen, maxBodyLen: int
 ): ParseVerdict {.raises: [], gcsafe.} =
@@ -538,7 +538,7 @@ proc parseChunkedBody(
     pos += advance
     remaining -= advance
 
-proc parseRequestBody*(
+proc parseRequestBody(
   buf: string, start, available: int, state: var IncomingRequestState,
   maxHeadersLen, maxBodyLen: int
 ): ParseVerdict {.raises: [], gcsafe.} =
