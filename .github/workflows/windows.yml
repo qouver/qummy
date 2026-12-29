@@ -7,6 +7,14 @@ on:
   push:
     branches: [main]
   pull_request:
+    # Same paths as bsd-check.yml. Docs-only pull requests skip this job.
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'qummy.nimble'
+      - '.github/workflows/windows.yml'
+      - '.github/actions/setup-nim-deps/action.yml'
+      - '.github/actions/setup-nim-deps/pins.txt'
   workflow_dispatch:
   schedule:
     - cron: '37 5 * * 2'  # Tuesday 05:37 UTC, weekly Windows check
