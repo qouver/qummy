@@ -1,4 +1,5 @@
-import ./private/common, ./private/server_types, ./private/response_io,
+import ./private/common, ./private/request_log, ./private/server_types,
+  ./private/response_io,
   std/[strutils, tables, typetraits], webby/[httpheaders, queryparams]
 
 export queryparams, allowedMethods, server_types.Middleware,
@@ -382,7 +383,7 @@ proc dispatchMiddlewareStep(
   let nextProc: RequestHandler = proc(r: Request) {.gcsafe.} =
     if nextCalled:
       if r != nil and r.impl.server != nil:
-        r.impl.server.log(
+        r.log(
           DebugLevel,
           "Ignoring duplicate next() call in middleware"
         )
