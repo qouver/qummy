@@ -16,7 +16,7 @@
 ## only graceful path there.
 
 when defined(posix) and not defined(nimdoc):
-  import ./server_types
+  import ./common, ./server_types
   import std/[atomics, locks, os, posix]
 
   type
@@ -31,6 +31,8 @@ when defined(posix) and not defined(nimdoc):
 
   var
     shutdownSignalSeen {.global.}: Atomic[bool]
+    forceWatchInstallFailure {.global.}: bool
+      ## Test hook: makes the next install fail without touching any signal.
     watchLock: Lock
     activeWatches {.guard: watchLock.}: int
       ## Concurrent `serve` calls share one install: the first saves the
@@ -82,6 +84,9 @@ when defined(posix) and not defined(nimdoc):
         discard sigaction(SIGTERM, savedTerm, nil) # restore is best-effort
         discard sigaction(SIGHUP, savedHup, nil) # restore is best-effort
 
+  const watchStartFailed =
+    "Signal handling is not installed: SIGTERM will not drain"
+
   proc installShutdownSignalWatch*(
     server: Server,
     closeProc: proc (server: Server) {.nimcall, raises: [], gcsafe.}
@@ -89,9 +94,10 @@ when defined(posix) and not defined(nimdoc):
     ## Installs the SIGTERM/SIGHUP handlers and starts the watcher thread
     ## that turns a signal into `closeProc(server)`. `serve` passes the public
     ## `close()`, so a signal runs the full shutdown drain. Returns nil if
-    ## signal installation or watcher thread startup fails; serving then
-    ## proceeds without signal handling.
-    if not acquireHandlers():
+    ## signal installation or watcher thread startup fails, after one error
+    ## log line; serving then proceeds without signal handling.
+    if forceWatchInstallFailure or not acquireHandlers():
+      server.log(ErrorLevel, watchStartFailed)
       return nil
     result = cast[ShutdownSignalWatch](
       allocShared0(sizeof(ShutdownSignalWatchObj))
@@ -103,6 +109,7 @@ when defined(posix) and not defined(nimdoc):
     except ResourceExhaustedError:
       releaseHandlers()
       deallocShared(result)
+      server.log(ErrorLevel, watchStartFailed)
       return nil
 
   proc stopShutdownSignalWatch*(
