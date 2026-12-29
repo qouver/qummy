@@ -38,7 +38,7 @@ let server = newServer(handler)
 
 var requesterThread: Thread[void]
 
-proc requesterProc() =
+proc requesterProc() {.thread.} =
   server.waitUntilReady()
 
   block:
