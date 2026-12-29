@@ -123,8 +123,9 @@ closed unless all of these hold:
 7. One of the 20 most recent `gh-pages` commit subjects contains
    `rebuild API reference for <tag>`.
 
-It then reruns the ASan regression tests and the overlapping-receive mutation
-gate. Only when `verify` passes does `publish` run; it alone holds write
+It then requires the `asan` and mutation check runs that `ci.yml` recorded for
+the tagged commit to have succeeded. If either run was cancelled or never ran,
+re-run `ci.yml` on `main` first. Only when `verify` passes does `publish` run; it alone holds write
 permission and runs `gh release create --verify-tag --generate-notes`. A red
 `verify` means no release exists and the tag is unusable.
 
