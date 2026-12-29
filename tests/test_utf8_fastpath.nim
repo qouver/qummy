@@ -1,51 +1,49 @@
-## PERF-8: `validUtf8` skips eight ASCII bytes at a time. The fast path must
-## accept and reject exactly the same strings as a plain byte-by-byte RFC 3629
-## decoder, at every alignment and every length, or WebSocket text frames would
-## change meaning depending on where in the buffer they start.
+## `validUtf8` skips eight ASCII bytes at a time. The fast path must accept and
+## reject exactly the same strings as the RFC 3629 table below, at every
+## alignment and every length, or WebSocket text frames would change meaning
+## depending on where in the buffer they start.
 
 import qummy/private/internal
 import std/strutils
+from std/unicode import Rune, toUTF8, validateUtf8
+
+# Unicode Table 3-7, the well-formed UTF-8 byte sequences, written out as data.
+# The first pair of each row is the lead byte, the rest are continuation bytes.
+let wellFormed: seq[seq[(uint8, uint8)]] = @[
+  @[(0x00'u8, 0x7F'u8)],
+  @[(0xC2'u8, 0xDF'u8), (0x80'u8, 0xBF'u8)],
+  @[(0xE0'u8, 0xE0'u8), (0xA0'u8, 0xBF'u8), (0x80'u8, 0xBF'u8)],
+  @[(0xE1'u8, 0xEC'u8), (0x80'u8, 0xBF'u8), (0x80'u8, 0xBF'u8)],
+  @[(0xED'u8, 0xED'u8), (0x80'u8, 0x9F'u8), (0x80'u8, 0xBF'u8)],
+  @[(0xEE'u8, 0xEF'u8), (0x80'u8, 0xBF'u8), (0x80'u8, 0xBF'u8)],
+  @[(0xF0'u8, 0xF0'u8), (0x90'u8, 0xBF'u8), (0x80'u8, 0xBF'u8),
+    (0x80'u8, 0xBF'u8)],
+  @[(0xF1'u8, 0xF3'u8), (0x80'u8, 0xBF'u8), (0x80'u8, 0xBF'u8),
+    (0x80'u8, 0xBF'u8)],
+  @[(0xF4'u8, 0xF4'u8), (0x80'u8, 0x8F'u8), (0x80'u8, 0xBF'u8),
+    (0x80'u8, 0xBF'u8)],
+]
 
 proc referenceValidUtf8(s: string): bool =
-  ## Byte-by-byte RFC 3629 decoder used as the differential oracle.
+  ## Matches the byte ranges above, so a bit-arithmetic bug in validUtf8 cannot repeat here.
   var i = 0
   while i < s.len:
-    let b = s[i].uint8
-    if b < 0x80:
-      inc i
-      continue
-    var
-      need: int
-      cp: uint32
-    case b shr 4
-    of 0xC, 0xD:
-      need = 1
-      cp = uint32(b and 0x1F)
-    of 0xE:
-      need = 2
-      cp = uint32(b and 0x0F)
-    of 0xF:
-      need = 3
-      cp = uint32(b and 0x07)
-    else:
+    let lead = s[i].uint8
+    var matched = false
+    for row in wellFormed:
+      if lead < row[0][0] or lead > row[0][1]:
+        continue
+      matched = true
+      if i + row.len > s.len:
+        return false # Truncated sequence
+      for k in 1 ..< row.len:
+        let c = s[i + k].uint8
+        if c < row[k][0] or c > row[k][1]:
+          return false
+      i += row.len
+      break
+    if not matched:
       return false
-    if b >= 0xF5:
-      return false
-    if i + need >= s.len:
-      return false
-    for k in 1 .. need:
-      let c = s[i + k].uint8
-      if (c and 0xC0) != 0x80:
-        return false
-      cp = (cp shl 6) or uint32(c and 0x3F)
-    if (need == 1 and cp < 0x80) or (need == 2 and cp < 0x800) or
-      (need == 3 and cp < 0x10000):
-      return false
-    if cp >= 0xD800 and cp <= 0xDFFF:
-      return false
-    if cp > 0x10FFFF:
-      return false
-    i += need + 1
   true
 
 proc check(s: string) =
@@ -76,45 +74,54 @@ block validMultibyteSequences:
     # Skip the surrogate block: it is never a character.
     if cp >= 0xD800 and cp <= 0xDFFF:
       continue
-    var s: string
-    if cp < 0x800:
-      s.add char(0xC0 or (cp shr 6))
-      s.add char(0x80 or (cp and 0x3F))
-    elif cp < 0x10000:
-      s.add char(0xE0 or (cp shr 12))
-      s.add char(0x80 or ((cp shr 6) and 0x3F))
-      s.add char(0x80 or (cp and 0x3F))
-    else:
-      s.add char(0xF0 or (cp shr 18))
-      s.add char(0x80 or ((cp shr 12) and 0x3F))
-      s.add char(0x80 or ((cp shr 6) and 0x3F))
-      s.add char(0x80 or (cp and 0x3F))
+    let s = toUTF8(Rune(cp))
     doAssert validUtf8(s), "rejected U+" & $cp
+    doAssert validateUtf8(s) == -1, "std/unicode rejected U+" & $cp
     check(s)
     # Padded, so the sequence is reached mid-word.
     check(repeat('a', 5) & s & repeat('a', 5))
 
-block rejectsSurrogatesOverlongsAndOutOfRange:
-  let invalid = [
-    "\xED\xA0\x80",         # U+D800, encoded surrogate
-    "\xED\xBF\xBF",         # U+DFFF
-    "\xC0\x80",             # NUL, overlong
-    "\xC1\xBF",             # U+007F, overlong
-    "\xE0\x80\x80",         # overlong
-    "\xF0\x80\x80\x80",     # overlong
-    "\xF4\x90\x80\x80",     # U+110000
-    "\xF5\x80\x80\x80",     # lead byte past U+10FFFF
-    "\xF8\x88\x80\x80\x80", # five-byte sequence, never valid in UTF-8
-    "\xFF",
-    "\x80",                 # lone continuation byte
-    "\xC2",                 # truncated
-    "\xE2\x82",             # truncated
-    "\xF0\x9F\x92",         # truncated
-    "\xC2\x41",             # continuation byte is ASCII
+block rfc3629Cases:
+  # Expected verdicts are written out here, so neither decoder supplies them.
+  let cases = [
+    ("", true),
+    ("\x00", true),
+    ("\x7F", true),
+    ("\xC2\x80", true),              # U+0080, shortest two-byte form
+    ("\xDF\xBF", true),              # U+07FF
+    ("\xE0\xA0\x80", true),          # U+0800, shortest three-byte form
+    ("\xED\x9F\xBF", true),          # U+D7FF, just below the surrogates
+    ("\xEE\x80\x80", true),          # U+E000, just above the surrogates
+    ("\xEF\xBF\xBF", true),          # U+FFFF
+    ("\xF0\x90\x80\x80", true),      # U+10000, shortest four-byte form
+    ("\xF4\x8F\xBF\xBF", true),      # U+10FFFF, last code point
+    ("\xC0\x80", false),             # NUL, overlong
+    ("\xC1\xBF", false),             # U+007F, overlong
+    ("\xE0\x80\x80", false),         # overlong
+    ("\xE0\x9F\xBF", false),         # U+07FF, overlong
+    ("\xF0\x80\x80\x80", false),     # overlong
+    ("\xF0\x8F\xBF\xBF", false),     # U+FFFF, overlong
+    ("\xED\xA0\x80", false),         # U+D800, encoded surrogate
+    ("\xED\xBF\xBF", false),         # U+DFFF, encoded surrogate
+    ("\xED\xA0\xBD\xED\xB8\x80", false), # U+D83D U+DE00, a CESU-8 pair
+    ("\xF4\x90\x80\x80", false),     # U+110000
+    ("\xF5\x80\x80\x80", false),     # lead byte past U+10FFFF
+    ("\xF7\xBF\xBF\xBF", false),     # U+1FFFFF
+    ("\xF8\x88\x80\x80\x80", false), # five-byte sequence, never valid in UTF-8
+    ("\xFE", false),
+    ("\xFF", false),
+    ("\x80", false),                 # lone continuation byte
+    ("\xC2", false),                 # truncated
+    ("\xE2\x82", false),             # truncated
+    ("\xF0\x9F\x92", false),         # truncated
+    ("\xC2\x41", false),             # continuation byte is ASCII
   ]
-  for s in invalid:
-    doAssert not validUtf8(s), "accepted invalid sequence"
-    doAssert validUtf8(s) == referenceValidUtf8(s)
+  for (s, expected) in cases:
+    # ASCII padding keeps the verdict and moves the sequence into the word scan.
+    for t in [s, repeat('a', 9) & s & repeat('a', 9)]:
+      doAssert referenceValidUtf8(t) == expected, "oracle disagrees with RFC 3629 on case"
+      doAssert validUtf8(t) == expected, "validUtf8 disagrees with RFC 3629 on case"
+      doAssert validUtf8(t) == referenceValidUtf8(t)
 
 block truncatedTailAtEveryAlignment:
   # A truncated sequence that lands in the 8-byte tail must still be rejected.
