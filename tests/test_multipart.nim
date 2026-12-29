@@ -327,7 +327,7 @@ block: # Boundary search and per-part header bounds (AUD-SEC-13)
     doAssertRaises BadRequestError:
       discard request.decodeMultipart()
 
-block: # RFC 2046/7578 Content-Type boundary parameter parsing (P1-11)
+block: # RFC 2046/7578 Content-Type boundary parameter parsing
   let request = newTestRequest()
   defer: freeTestRequest(request)
   request.body = "--abc123\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n--abc123--"

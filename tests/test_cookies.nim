@@ -37,7 +37,7 @@ block formatEmitsOnlyThePartsThatWereSet:
     "a=1; Path=/; HttpOnly; Secure; SameSite=Strict"
   doAssert formatSetCookie(newCookie("a", "1", domain = "example.test")).contains(
     "Domain=example.test")
-  # P1-14: direct Cookie(...) defaults maxAge = -1 (no accidental Max-Age=0).
+  # Direct Cookie(...) defaults maxAge = -1 (no accidental Max-Age=0).
   let direct = Cookie(name: "sid", value: "abc")
   doAssert direct.maxAge == -1
   let directFormatted = formatSetCookie(direct)
@@ -64,7 +64,7 @@ block browserRejectedCombinationsRaise:
     newCookie("__Host-a", "1", secure = false)))
   raisesValueError(formatSetCookie(
     newCookie("__Secure-a", "1", secure = false)))
-  # P2-11: RFC 6265bis ASCII case-insensitive prefix enforcement.
+  # RFC 6265bis ASCII case-insensitive prefix enforcement.
   raisesValueError(formatSetCookie(
     newCookie("__host-a", "1", secure = false)))
   raisesValueError(formatSetCookie(
@@ -113,7 +113,7 @@ block headerInjectionIsRejected:
     newCookie("a", "1", domain = "example.test\x7f")))
   raisesValueError(formatSetCookie(
     newCookie("a", "1", domain = "example.test\t")))
-  # P2-11: Non-ASCII bytes (>= 0x80) in Path/Domain are rejected.
+  # Non-ASCII bytes (>= 0x80) in Path/Domain are rejected.
   raisesValueError(formatSetCookie(
     newCookie("a", "1", path = "/caf\xC3\xA9")))
   raisesValueError(formatSetCookie(
@@ -165,7 +165,7 @@ block deleteCookieExpiresImmediately:
     bad.deleteCookie("__Host-session", domain = "example.test")
   doAssertRaises(ValueError):
     bad.deleteCookie("__Host-session", path = "/sub")
-  # P2-11: Case-insensitive __host- / __SECURE- auto-Secure in deleteCookie.
+  # Case-insensitive __host- / __SECURE- auto-Secure in deleteCookie.
   var lowerHost: HttpHeaders
   lowerHost.deleteCookie("__host-session", secure = false)
   doAssert lowerHost["Set-Cookie"].contains("; Secure")
@@ -209,7 +209,7 @@ proc clientProc() {.thread.} =
       "Cookie: a=1; b=2; c=3\r\n\r\n")
     doAssert bodyOf(raw) == "a=1,b=2,c=3", raw
 
-  # P1-14: Multiple Cookie header lines are all parsed with first-wins dedup.
+  # Multiple Cookie header lines are all parsed with first-wins dedup.
   block multipleCookieHeadersAreAllParsed:
     let raw = exchange(port,
       "GET /all HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &

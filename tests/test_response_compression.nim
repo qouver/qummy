@@ -170,14 +170,14 @@ proc requesterProc() =
       if expectEnc == "":
         doAssert bodyOf(response) == body
       elif expectEnc == "deflate":
-        # P1-09: Content-Encoding: deflate must be RFC 1950 zlib (dfZlib).
+        # Content-Encoding: deflate must be RFC 1950 zlib (dfZlib).
         doAssert uncompress(bodyOf(response), dfZlib) == body
       else:
         doAssert uncompress(bodyOf(response), dfGzip) == body
     echo "  q-values, identity, zlib deflate and wildcard negotiation: PASS"
 
   block:
-    # P2-08: strong ETag skips automatic compression; weak ETag still compresses.
+    # Strong ETag skips automatic compression; weak ETag still compresses.
     let rStrong = exchange(port,
       "GET /strong-etag HTTP/1.1\r\nHost: localhost\r\n" &
         "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n"
@@ -198,7 +198,7 @@ proc requesterProc() =
     echo "  strong ETag skips compression, weak ETag compresses: PASS"
 
   block:
-    # P2-08: Expect: 100-continue emits 100 Continue before body, unknown Expect -> 417.
+    # Expect: 100-continue emits 100 Continue before body, unknown Expect -> 417.
     let sock = openTcpSocket(port)
     try:
       sock.sendAll(

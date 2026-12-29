@@ -1,4 +1,4 @@
-## Regression tests for P0-01: HTTP/1.1 pipelined requests arriving across
+## Regression tests for HTTP/1.1 pipelined requests arriving across
 ## separate TCP segments must remain strictly serialized per connection
 ## (RFC 9112 9.3.2), never race ahead of a slow or streaming first response,
 ## and apply backpressure when buffered bytes reach `maxHeadersLen`.

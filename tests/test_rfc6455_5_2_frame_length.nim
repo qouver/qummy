@@ -26,7 +26,7 @@ proc websocketHandler(
     discard messageEvents.fetchAdd(1, moRelaxed)
     # Echo the decoded length, so a case asserts what the server actually
     # decoded instead of only that the connection is still open. A buffer
-    # whose capacity passed the cap is reported instead (SEC-002).
+    # whose capacity passed the cap is reported instead.
     if message.data.capacity > maxMessageLen:
       websocket.send("capacity " & $message.data.capacity)
     else:

@@ -1,4 +1,4 @@
-# Benchmark opponents: the single list of pinned versions (PERF-005).
+# Benchmark opponents: the single list of pinned versions.
 #
 # One line per opponent or toolchain: <kind> <name> <version> <where it is
 # enforced>. The build files named in the last column are the enforcement;

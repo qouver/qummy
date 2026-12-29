@@ -42,7 +42,7 @@ block:
   cfg.validate()
   echo "  defaultServerConfig(): ok"
 
-# 1b. CONS-002: the zero value carries the declared defaults. Only the two
+# 1b. The zero value carries the declared defaults. Only the two
 # CPU-dependent thread counts stay 0 (Nim evaluates field defaults at compile
 # time), so ServerConfig() alone fails validate on ioThreads.
 block:

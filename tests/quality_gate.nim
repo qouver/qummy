@@ -35,7 +35,7 @@ const
 
 # Legacy modules retain "baseline" scope (exempt from QG-BARE-DISCARD).
 # Sub-600 legacy modules are capped at NewModuleMaxLines; the seven larger
-# legacy modules keep ceilings equal to their size at 0.14.0 (CX-012: no
+# legacy modules keep ceilings equal to their size at 0.14.0 (no
 # growth; trade a line in the same file). Every other module is "new" and
 # capped at NewModuleMaxLines. Never raise a ceiling to fit a change.
 const BaselineFileLimits* = {
@@ -278,7 +278,7 @@ proc checkDuplication(files: seq[(string, seq[ParsedLine])]):
         scope: scope)
 
 # Complexity -----------------------------------------------------------------
-# Port of the audit's cxscan:
+# Port of cxscan:
 # heuristic and indentation-based, not a Nim parser. Keep the numbers stable;
 # the frozen baseline depends on them.
 

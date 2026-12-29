@@ -1,4 +1,4 @@
-## PERF-1..6: kernel-assisted `sendfile` and `staticDirHandler`, including macOS EAGAIN after accepted
+## PERF-1, PERF-2: kernel-assisted `sendfile` and `staticDirHandler`, including macOS EAGAIN after accepted
 ## bytes, truncation under a promised `Content-Length`, trickling readers, and symlinks escaping the root.
 
 import qummy, qummy/static_files, ./raw_tcp
