@@ -91,7 +91,7 @@ the error taxonomy: [docs/RUNBOOK.md](docs/RUNBOOK.md#running-behind-a-reverse-p
   `gitleaks dir . --redact --exit-code 1` over the tree instead.
   `.gitleaksignore` carries fingerprints of known test fixtures, never a whole
   file.
-- `main` requires the six CI checks and signed commits, and rejects
+- `main` requires the five CI checks and signed commits, and rejects
   force-pushes and deletion. No review is required and there is no
   `CODEOWNERS` file, so a change under `.github/workflows/` merges on the checks
   alone: read the workflow diff yourself. Tags under `0.*` are protected
