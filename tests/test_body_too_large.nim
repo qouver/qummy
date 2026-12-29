@@ -14,6 +14,7 @@ proc handler(request: Request) =
 
 var cfg = defaultServerConfig()
 cfg.maxBodyLen = bodyLimit
+cfg.rejectHeaders = @[("X-Content-Type-Options", "nosniff")]
 let server = newServer(handler, config = cfg)
 
 proc clientProc() {.thread.} =
@@ -27,6 +28,18 @@ proc clientProc() {.thread.} =
     )
     doAssert response.startsWith("HTTP/1.1 413"),
       "oversized Content-Length must get 413, got: " & response
+
+  block rejectionCarriesRejectHeaders:
+    let response = exchange(
+      port,
+      "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: " &
+        $(bodyLimit + 1) & "\r\nConnection: close\r\n\r\n"
+    )
+    doAssert response.startsWith("HTTP/1.1 413"), response
+    doAssert "\r\nX-Content-Type-Options: nosniff\r\n" in response,
+      "413 must carry the rejectHeaders entry, got: " & response
+    doAssert "\r\nConnection: close\r\n" in response,
+      "413 must keep Connection: close, got: " & response
 
   block chunkedBodyOverLimit:
     # One chunk that fits, then one that would grow the body past the limit.

@@ -715,6 +715,8 @@ proc rejectHttp*(
   ## bytes on the connection are discarded; the select loop closes the
   ## connection once the response has been sent.
   var headers: HttpHeaders
+  for (name, value) in reactor.server.config.rejectHeaders:
+    headers.add((name, value))
   headers["Content-Length"] = "0"
   headers["Connection"] = "close"
   # RFC 9110 6.6.1: the response carries Date too, so a rejected request is
