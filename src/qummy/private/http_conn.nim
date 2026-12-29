@@ -4,6 +4,8 @@
 import common, http_request_parse as requestParse, recv_buffer, response_io,
   server_types, stream_registry, workers, std/nativesockets
 
+export recv_buffer # keeps the helpers reachable under their old module path
+
 proc popRequest*(
   reactor: Reactor,
   clientSocket: SocketHandle,
