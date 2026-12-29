@@ -230,6 +230,9 @@ type
       ## 0 is invalid.
     maxBodyLen*: int = 1024 * 1024
       ## 0 = no request body accepted (any non-empty body is refused).
+    rejectHeaders*: seq[(string, string)] = @[]
+      ## Sent on every transport-level rejection (400, 413, 503). qummy's own
+      ## Content-Length, Connection, Date and Retry-After replace matching names.
     maxMessageLen*: int = 64 * 1024
       ## 0 is invalid.
     maxConnections*: int = 4096
