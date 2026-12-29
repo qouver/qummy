@@ -1,7 +1,7 @@
 ## Issue #60: `request.config` gives a read-only view of the server's
 ## configuration through the public facade alone.
 
-import qummy
+import qummy, ./harness
 import std/[net, strutils]
 
 const port = Port(8332)
@@ -10,9 +10,6 @@ proc handler(request: Request) {.gcsafe.} =
   doAssert not compiles(request.config.overloadRetryAfter = 9)
   request.respond(200, body = $request.config.overloadRetryAfter)
 
-proc serveProc(server: Server) {.thread.} =
-  server.serve(port, "127.0.0.1")
-
 block:
   var cfg = defaultServerConfig()
   cfg.workerThreads = 1
@@ -20,9 +17,8 @@ block:
   cfg.overloadRetryAfter = 7
   cfg.shutdownDrainTimeout = 1.0
   let server = newServer(handler, config = cfg)
-  var serverThread: Thread[Server]
-  createThread(serverThread, serveProc, server)
-  server.waitUntilReady()
+  var serverThread: Thread[ServeThreadArgs]
+  serveInThread(serverThread, server, port, "127.0.0.1")
   try:
     let client = newSocket()
     defer: client.close()

@@ -1,7 +1,7 @@
 ## Issue #54: `ServerConfig.reusePort` with `ioThreads = 1` lets a second
 ## listener bind the same port for overlapping restarts (Linux).
 
-import qummy
+import qummy, ./harness
 import std/nativesockets
 when defined(linux) and not defined(nimdoc):
   import qummy/private/listener
@@ -11,9 +11,6 @@ const port = Port(8330)
 proc handler(request: Request) {.gcsafe.} =
   request.respond(200, body = "ok")
 
-proc serveProc(server: Server) {.thread.} =
-  server.serve(port, "127.0.0.1")
-
 block:
   var cfg = defaultServerConfig()
   cfg.ioThreads = 1
@@ -21,9 +18,8 @@ block:
   cfg.reusePort = true
   cfg.shutdownDrainTimeout = 1.0
   let server = newServer(handler, config = cfg)
-  var thread: Thread[Server]
-  createThread(thread, serveProc, server)
-  server.waitUntilReady()
+  var thread: Thread[ServeThreadArgs]
+  serveInThread(thread, server, port, "127.0.0.1")
   try:
     when defined(linux) and not defined(nimdoc):
       let second = createListenerSocket("127.0.0.1", port, reusePort = true)
