@@ -52,6 +52,9 @@ proc validCookieAttrValue(value: string): bool {.raises: [].} =
       return false
   true
 
+var cookieNameChecks {.threadvar.}: int
+  ## Counts name comparisons during dedupe, so tests can pin the work to linear.
+
 proc parseCookiesInto(
   cookieHeader: string,
   dst: var seq[(string, string)]
@@ -68,6 +71,7 @@ proc parseCookiesInto(
       continue
     var duplicate = false
     for (existing, _) in dst:
+      inc cookieNameChecks
       if existing == name:
         duplicate = true
         break
