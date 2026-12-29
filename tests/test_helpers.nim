@@ -154,7 +154,7 @@ createThread(clientThread, clientProc)
 server.serve(port)
 joinThread(clientThread)
 
-# 0.10.0 typed request/response helpers: param/paramInt/tryParamInt,
+# Typed request/response helpers: param/paramInt/tryParamInt,
 # query/queryInt/tryQueryInt, bearerToken, respondNoContent, respondProblem.
 const helpersPort = Port(8146)
 

@@ -9,7 +9,7 @@ import qummy, qummy/routers, std/locks, std/sets
 ##
 ## This file includes the HTML being sent to the client as a string. In a real
 ## web app, you'd probably have this in a file or served some other way.
-## I'm just keeping everything in one file and as simple as possible.
+## The example is a single file, so there is no project layout to set up.
 
 var
   lock: Lock

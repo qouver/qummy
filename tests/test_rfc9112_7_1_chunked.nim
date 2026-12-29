@@ -210,7 +210,7 @@ proc requesterProc() =
       socket.close()
 
   block:
-    # A 4087-byte 0-chunk line (the 4 KiB initialRecvBufLen before 0.14.0) that
+    # A 4087-byte 0-chunk line (the earlier 4 KiB initialRecvBufLen) that
     # arrives alone; the 8 KiB maxHeadersLen keeps it below today's buffer.
     let socket = openTcpSocket(port)
     try:
