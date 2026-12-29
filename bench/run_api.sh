@@ -217,19 +217,9 @@ measure_server() {
   done
 }
 
-build_nim() {
-  src=$1
-  name=$2
-  # Same flags as bench/run.sh: every benchmark build opts out of
-  # -d:useMalloc explicitly so it measures Nim's per-thread TLSF allocator
-  # (see the allocator notes in docs/benchmarks.md).
-  nim c --hints:off -d:release --undef:useMalloc --mm:orc \
-    --threads:on -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
-}
-
 dir=$ROOT/bench/servers
 
-if ! build_nim "$dir/srv_api_qummy.nim" api_qummy; then
+if ! build_nim "$dir/srv_api_qummy.nim" api_qummy orc on; then
   cat "$BIN/build.log" >&2 || true
   die "qummy api server failed to build; it is the subject of this suite"
 fi
@@ -315,13 +305,13 @@ else
   skip "may_minihttp" "no working cargo toolchain here"
 fi
 
-if build_nim "$dir/srv_api_mummy.nim" api_mummy; then
+if build_nim "$dir/srv_api_mummy.nim" api_mummy orc on; then
   measure_server "mummy" "$BIN/api_mummy"
 else
   skip "mummy" "mummy did not build; needs nimble install mummy 0.4.8"
 fi
 
-if build_nim "$dir/srv_api_httpbeast.nim" api_httpbeast; then
+if build_nim "$dir/srv_api_httpbeast.nim" api_httpbeast orc on; then
   measure_server "httpbeast" "$BIN/api_httpbeast"
 else
   skip "httpbeast" "httpbeast did not build; needs nimble install httpbeast 0.4.1"

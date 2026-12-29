@@ -234,26 +234,6 @@ measure() {
   stop_server
 }
 
-build_nim() {
-  src=$1
-  name=$2
-  mm=$3
-  threads=$4
-  workload=$5
-  # `-d:sleep10` is the only difference between the two workloads for a given
-  # server: one source, built twice. Nothing else in the build changes.
-  define=
-  if [ "$workload" = sleep10 ]; then
-    define="-d:sleep10"
-  fi
-  # httpbeast 0.4.1 dies with SIGSEGV at startup under -d:useMalloc, so every
-  # benchmark build opts out explicitly. The tests, `nimble test` and the CI
-  # sanitizer jobs keep their own -d:useMalloc from tests/config.nims.
-  # shellcheck disable=SC2086
-  nim c --hints:off -d:release $define --undef:useMalloc --mm:"$mm" \
-    --threads:"$threads" -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
-}
-
 # --- workloads -------------------------------------------------------------
 #
 # sleep10: the upstream benchmark. Every server sleeps 10 ms per request, so
@@ -265,6 +245,12 @@ run_workload() {
   workload=$1
   dir=$ROOT/bench/servers
   echo "bench: workload $workload from $dir" >&2
+  # `-d:sleep10` is the only difference between the two workloads for a given
+  # server: one source, built twice. Nothing else in the build changes.
+  define=
+  if [ "$workload" = sleep10 ]; then
+    define="-d:sleep10"
+  fi
 
   # One source per server, built once per workload; the table label keeps the
   # historical `wrk_` name for the sleep10 rows so old tables still line up.
@@ -282,7 +268,8 @@ run_workload() {
     else
       label="$name"
     fi
-    if ! build_nim "$src" "$bin" "$mm" "$threads" "$workload"; then
+    # shellcheck disable=SC2086 # define is empty or a single -d: word
+    if ! build_nim "$src" "$bin" "$mm" "$threads" $define; then
       skip "$label ($workload)" "build failed on this machine"
       continue
     fi

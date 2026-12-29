@@ -128,6 +128,19 @@ skip() {
   printf '| %s | %s |\n' "$1" "$2" >> "$SKIPPED"
 }
 
+# build_nim <src> <name> <mm> <threads> [define...]: one benchmark build into
+# $BIN. Always opts out of -d:useMalloc so the run measures Nim's per-thread
+# allocator; httpbeast 0.4.1 also dies at startup under it.
+build_nim() {
+  src=$1
+  name=$2
+  mm=$3
+  threads=$4
+  shift 4
+  nim c --hints:off -d:release "$@" --undef:useMalloc --mm:"$mm" \
+    --threads:"$threads" -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
+}
+
 # --- host load guard -------------------------------------------------------
 #
 # AGENTS.md: numbers only count from a quiet machine (1-minute loadavg < 4).
