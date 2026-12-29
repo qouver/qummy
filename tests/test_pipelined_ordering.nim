@@ -3,7 +3,7 @@
 ## (RFC 9112 9.3.2), never race ahead of a slow or streaming first response,
 ## and apply backpressure when buffered bytes reach `maxHeadersLen`.
 
-import qummy, ./raw_tcp
+import qummy, ./raw_tcp, ./harness
 import std/[nativesockets, os, strutils]
 
 const port = Port(8170)
@@ -34,13 +34,8 @@ cfg.maxHeadersLen = 512
 cfg.shutdownDrainTimeout = 1.5
 let server = newServer(handler, config = cfg)
 
-var serveThread: Thread[void]
-
-proc serveProc() {.thread.} =
-  server.serve(port)
-
-createThread(serveThread, serveProc)
-server.waitUntilReady()
+var serveThread: Thread[ServeThreadArgs]
+serveInThread(serveThread, server, port)
 
 try:
   # 1. Slow Request 1 in segment 1, fast Request 2 in segment 2 after 50ms.

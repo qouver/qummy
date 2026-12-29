@@ -1,12 +1,10 @@
 ## QUM-012: verifies IPv6 listener binding (`::1`, `::` dual-stack, `ioThreads = 2`)
 ## with clean `remoteAddress` rendering alongside `127.0.0.1` IPv4 regression.
 
-import qummy, ./raw_tcp
+import qummy, ./raw_tcp, ./harness
 import std/nativesockets
 
 const port = Port(8151)
-
-type ServeArgs = tuple[server: Server, address: string]
 
 proc exchangeOn(host: string, domain: Domain, port: Port, req: string): string =
   let sock = openTcpSocket(port, host = host, domain = domain)
@@ -31,18 +29,11 @@ proc handler(request: Request) {.gcsafe.} =
   else:
     request.respond(405)
 
-proc serveProc(args: ServeArgs) {.thread.} =
-  try:
-    args.server.serve(port, args.address)
-  except Exception as e:
-    raise e
-
 # 1. IPv6 loopback (::1): GET and POST + remoteAddress rendering.
 block:
   let server = newServer(handler, config = testConfig())
-  var t: Thread[ServeArgs]
-  createThread(t, serveProc, (server, "::1"))
-  server.waitUntilReady()
+  var t: Thread[ServeThreadArgs]
+  serveInThread(t, server, port, "::1")
 
   let getResp = exchangeOn(
     "::1", Domain.AF_INET6, port,
@@ -70,9 +61,8 @@ block:
     handler,
     config = testConfig(ioThreads = 2)
   )
-  var t: Thread[ServeArgs]
-  createThread(t, serveProc, (server, "::1"))
-  server.waitUntilReady()
+  var t: Thread[ServeThreadArgs]
+  serveInThread(t, server, port, "::1")
 
   for i in 0 ..< 4:
     let resp = exchangeOn(
@@ -89,9 +79,8 @@ block:
 # 3. IPv6 dual-stack wildcard (::): accepts IPv6 ::1 (and IPv4 127.0.0.1 when OS allows).
 block:
   let server = newServer(handler, config = testConfig())
-  var t: Thread[ServeArgs]
-  createThread(t, serveProc, (server, "::"))
-  server.waitUntilReady()
+  var t: Thread[ServeThreadArgs]
+  serveInThread(t, server, port, "::")
 
   let v6Resp = exchangeOn(
     "::1", Domain.AF_INET6, port,
@@ -115,9 +104,8 @@ block:
 # 4. IPv4 127.0.0.1 regression.
 block:
   let server = newServer(handler, config = testConfig())
-  var t: Thread[ServeArgs]
-  createThread(t, serveProc, (server, "127.0.0.1"))
-  server.waitUntilReady()
+  var t: Thread[ServeThreadArgs]
+  serveInThread(t, server, port, "127.0.0.1")
 
   let resp = exchangeOn(
     "127.0.0.1", Domain.AF_INET, port,

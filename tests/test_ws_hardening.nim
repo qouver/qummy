@@ -3,7 +3,7 @@
 ## - Post-Close frames are never dispatched to handlers
 ## - Non-minimal 16-bit and 64-bit WebSocket payload length encodings are rejected
 
-import qummy, ./raw_ws
+import qummy, ./raw_ws, ./harness
 import std/[atomics, monotimes, nativesockets, os]
 
 const
@@ -64,12 +64,8 @@ proc nonMinimal16Frame(opcode: uint8, payload: string): string =
   for i, c in payload:
     result.add char(c.uint8 xor mask[i and 3])
 
-var serveThread: Thread[void]
-proc serveProc() {.thread.} =
-  server.serve(port)
-
-createThread(serveThread, serveProc)
-server.waitUntilReady()
+var serveThread: Thread[ServeThreadArgs]
+serveInThread(serveThread, server, port)
 
 try:
   # 1. Non-minimal 16-bit and 64-bit payload length encodings rejected.

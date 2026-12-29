@@ -1,7 +1,7 @@
 ## A queued response is written in the same select pass without truncation: the byte count
 ## matches `Content-Length` for bodies written in pieces across many connections.
 
-import qummy, ./raw_tcp
+import qummy, ./raw_tcp, ./harness
 import std/[monotimes, nativesockets, strutils]
 when defined(posix):
   import std/posix
@@ -24,9 +24,6 @@ proc handler(request: Request) {.gcsafe.} =
       request.respond(200, body = body)
   else:
     request.respond(404)
-
-proc serveProc() {.thread.} =
-  server.serve(port)
 
 proc readOneResponse(socket: SocketHandle): string =
   ## Reads until one response with its declared Content-Length has arrived, or
@@ -60,9 +57,8 @@ for i in 0 ..< bodyBytes:
 var cfg = defaultServerConfig()
 cfg.workerThreads = 2 # the loop below is sequential
 server = newServer(handler, config = cfg)
-var serveThread: Thread[void]
-createThread(serveThread, serveProc)
-server.waitUntilReady()
+var serveThread: Thread[ServeThreadArgs]
+serveInThread(serveThread, server, port)
 
 block: # A body larger than one send() arrives whole, on every connection.
   var ok = 0

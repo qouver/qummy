@@ -3,14 +3,14 @@
 ## `shutdownDrainTimeout`. `workerProc` logs an error and answers 500 with
 ## `Connection: close`, while WebSocket upgrades (101) stay unaffected.
 
-import qummy, ./raw_ws
+import qummy, ./raw_ws, ./harness
 import std/atomics, std/monotimes, std/nativesockets, std/strutils
 
 const port = Port(8135)
 
 var
   server: Server
-  serveThread: Thread[void]
+  serveThread: Thread[ServeThreadArgs]
   unrespondedErrorLogs: Atomic[int]
 
 proc logHandler(level: LogLevel, args: varargs[string]) {.gcsafe.} =
@@ -35,12 +35,6 @@ proc wsHandler(
 ) {.gcsafe.} =
   discard
 
-proc serveProc() {.thread.} =
-  try:
-    server.serve(port)
-  except Exception as e:
-    raise e
-
 var cfg = defaultServerConfig()
 cfg.idleTimeout = 1.0
 cfg.shutdownDrainTimeout = 5.0
@@ -51,8 +45,7 @@ server = newServer(
   config = cfg
 )
 
-createThread(serveThread, serveProc)
-server.waitUntilReady()
+serveInThread(serveThread, server, port)
 
 block:
   # Keep-alive request whose handler forgets to respond: must receive 500 with

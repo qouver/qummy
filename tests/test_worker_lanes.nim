@@ -1,23 +1,17 @@
 ## Per-reactor worker lanes: requests spread across lanes, the global `maxQueuedTasks` bound still sheds
 ## with 503, and a queued-but-unstarted request does not run once shutdown is signalled.
 
-import qummy, qummy/private/server_types, ./raw_tcp
+import qummy, qummy/private/server_types, ./raw_tcp, ./harness
 import std/[atomics, monotimes, nativesockets, os, times]
 
 const port = Port(8187)
 
 var
   activeServer: Server
-  serveThread: Thread[void]
+  serveThread: Thread[ServeThreadArgs]
   firstWorkerId: Atomic[uint]
   distinctWorkerSeen: Atomic[bool]
   threadMarker {.threadvar.}: int
-
-proc serveProc() {.thread.} =
-  try:
-    activeServer.serve(port)
-  except Exception as e:
-    raise e
 
 proc recordingHandler(request: Request) {.gcsafe.} =
   let id = cast[uint](addr threadMarker)
@@ -68,8 +62,7 @@ block:
     recordingHandler,
     config = cfg
   )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
+  serveInThread(serveThread, activeServer, port)
 
   for i in 0 ..< 64:
     let resp = exchange(
@@ -99,8 +92,7 @@ block:
     slowHandler,
     config = cfg
   )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
+  serveInThread(serveThread, activeServer, port)
 
   var sockets: seq[SocketHandle]
   try:
@@ -161,8 +153,7 @@ block:
     drainDeadlineHandler,
     config = cfg
   )
-  createThread(serveThread, serveProc)
-  activeServer.waitUntilReady()
+  serveInThread(serveThread, activeServer, port)
 
   let held = openTcpSocket(port)
   sendAll(held, "GET /hold HTTP/1.1\r\nHost: x\r\n\r\n")
