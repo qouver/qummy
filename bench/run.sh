@@ -337,17 +337,10 @@ run_workload plain
 
 # --- record the machine, then the table -----------------------------------
 
-cpu=
-if [ "$(uname -s)" = Darwin ]; then
-  cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
-else
-  cpu=$(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
-fi
-[ -n "$cpu" ] || cpu=unknown
-nproc=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo unknown)
 subject=$(git -C "$ROOT" log -1 --format=%s "$SHA")
-tree=clean
-[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble bench/servers bench/api_mix.lua bench/lib.sh)" ] || tree=dirty
+cpu=$(cpu_model)
+nproc=$(cpu_count)
+tree=$(worktree_state)
 
 loadavg_end=$(loadavg_now)
 
