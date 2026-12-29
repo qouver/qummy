@@ -187,32 +187,32 @@ proc addInProcessRoutes(router: var Router, st: InProcessState) =
   )
   addInProcessGroupRoutes(router, st)
 
-proc checkInProcessMiddlewareExits(h: RequestHandler, req: Request, st: InProcessState) =
-  template resetReq(meth, p: string) =
-    st.trace.setLen(0)
-    st.handlerRuns = 0
-    st.seenAllow = ""
-    st.seenLocalsOn405 = -1
-    req.httpMethod = meth
-    req.path = p
-    req.responseStatus = 0
-    req.pathParams.clear()
-    req.locals.clear()
+template resetReq(st: InProcessState, req: Request, meth, p: string) =
+  st.trace.setLen(0)
+  st.handlerRuns = 0
+  st.seenAllow = ""
+  st.seenLocalsOn405 = -1
+  req.httpMethod = meth
+  req.path = p
+  req.responseStatus = 0
+  req.pathParams.clear()
+  req.locals.clear()
 
+proc checkInProcessMiddlewareExits(h: RequestHandler, req: Request, st: InProcessState) =
   # Duplicate next() in global middleware runs handler only once.
-  resetReq("GET", "/dup-global")
+  resetReq(st, req, "GET", "/dup-global")
   h(req)
   doAssert st.handlerRuns == 1
   doAssert st.trace == @["g1-pre", "g2-pre", "dup-global", "g2-post", "g1-post:200"]
 
   # Global short-circuit: downstream handler never runs.
-  resetReq("GET", "/blocked-global")
+  resetReq(st, req, "GET", "/blocked-global")
   h(req)
   doAssert st.handlerRuns == 0
   doAssert st.trace == @["g1-pre", "g2-pre", "g2-short-circuit", "g1-post:401"]
 
   # Group short-circuit: downstream handler never runs.
-  resetReq("GET", "/api/blocked-group")
+  resetReq(st, req, "GET", "/api/blocked-group")
   h(req)
   doAssert st.handlerRuns == 0
   doAssert st.trace == @[
@@ -220,14 +220,14 @@ proc checkInProcessMiddlewareExits(h: RequestHandler, req: Request, st: InProces
   ]
 
   # 404 runs global middlewares and reports status 404.
-  resetReq("GET", "/does/not/exist")
+  resetReq(st, req, "GET", "/does/not/exist")
   h(req)
   doAssert st.handlerRuns == 0
   doAssert st.trace == @["g1-pre", "g2-pre", "404", "g2-post", "g1-post:404"]
   doAssert req.allowedMethods() == ""
 
   # 405 on dynamic group route: GET, POST in registration order; locals untouched.
-  resetReq("DELETE", "/api/v1/users/42")
+  resetReq(st, req, "DELETE", "/api/v1/users/42")
   h(req)
   doAssert st.handlerRuns == 0
   doAssert st.trace == @["g1-pre", "g2-pre", "405", "g2-post", "g1-post:405"]
@@ -235,46 +235,35 @@ proc checkInProcessMiddlewareExits(h: RequestHandler, req: Request, st: InProces
   doAssert st.seenLocalsOn405 == 0
 
   # 405 on mixed static + dynamic routes: GET, POST, PATCH deduplicated in order.
-  resetReq("DELETE", "/mix")
+  resetReq(st, req, "DELETE", "/mix")
   h(req)
   doAssert st.handlerRuns == 0
   doAssert st.seenAllow == "GET, POST, PATCH"
   doAssert st.seenLocalsOn405 == 0
 
   # Subsequent 200 clears allowMethods.
-  resetReq("GET", "/health")
+  resetReq(st, req, "GET", "/health")
   h(req)
   doAssert req.allowedMethods() == ""
 
   echo "  in-process ordering, short-circuit, dup next, nested groups, 405 Allow: ok"
 
 proc checkInProcess(h: RequestHandler, req: Request, st: InProcessState) =
-  template resetReq(meth, p: string) =
-    st.trace.setLen(0)
-    st.handlerRuns = 0
-    st.seenAllow = ""
-    st.seenLocalsOn405 = -1
-    req.httpMethod = meth
-    req.path = p
-    req.responseStatus = 0
-    req.pathParams.clear()
-    req.locals.clear()
-
   # Ordering on /health (global only, no group middleware).
-  resetReq("GET", "/health")
+  resetReq(st, req, "GET", "/health")
   h(req)
   doAssert st.handlerRuns == 1
   doAssert st.trace == @["g1-pre", "g2-pre", "health", "g2-post", "g1-post:200"]
 
   # Prefix normalization: "/api/" + "/" == "/api", "/api/" + "/items" == "/api/items".
-  resetReq("GET", "/api")
+  resetReq(st, req, "GET", "/api")
   h(req)
   doAssert st.handlerRuns == 1
   doAssert st.trace == @[
     "g1-pre", "g2-pre", "api-pre", "api-root", "api-post", "g2-post", "g1-post:200"
   ]
 
-  resetReq("GET", "/api/items")
+  resetReq(st, req, "GET", "/api/items")
   h(req)
   doAssert st.handlerRuns == 1
   doAssert st.trace == @[
@@ -282,7 +271,7 @@ proc checkInProcess(h: RequestHandler, req: Request, st: InProcessState) =
   ]
 
   # Nested groups, pathParams in group middleware, and duplicate next() in group.
-  resetReq("GET", "/api/v1/users/42")
+  resetReq(st, req, "GET", "/api/v1/users/42")
   h(req)
   doAssert st.handlerRuns == 1
   doAssert req.pathParams["id"] == "42"
