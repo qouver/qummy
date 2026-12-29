@@ -150,7 +150,7 @@ on macOS and the BSDs, `select` on Windows (no IOCP).
 | --- | --- | --- | --- | --- |
 | Linux glibc (amd64) | epoll | `ci.yml` full suite on Nim 2.4.2 | none known | supported |
 | Linux musl (Alpine, amd64) | epoll | `ci.yml` `musl`: overlapping-recv, HTTP, router, helpers, middlewares, cookies suites | production target; WebSocket and static-file paths untested on musl | supported |
-| macOS | kqueue | `macos.yml` (non-required): style, quality gate, `test_sendfile`, `test_unix_socket` | only the sendfile and AF_UNIX suites run on kqueue; the HTTP and WebSocket suites are Linux-only | best-effort |
+| macOS | kqueue | `macos.yml` (non-required): compile check (`--styleCheck:error`), `test_sendfile`, `test_unix_socket` | only the sendfile and AF_UNIX suites run on kqueue; the HTTP and WebSocket suites are Linux-only | best-effort |
 | Windows | `select` | `windows.yml` (non-required): typecheck plus ten portable suites | closing a connection with unread data sends RST, which can discard a queued response | best-effort |
 | FreeBSD, OpenBSD, NetBSD | kqueue | `bsd-check.yml`: FreeBSD compile gate (OpenBSD and NetBSD unchecked); no runtime runner yet | static-file containment never executed on a BSD | compile-gated |
 | Linux arm64 | epoll | benchmarks only | no CI job | not gated |
