@@ -31,6 +31,8 @@ when defined(posix) and not defined(nimdoc):
 
   var
     shutdownSignalSeen {.global.}: Atomic[bool]
+    forceWatchInstallFailure {.global.}: bool
+      ## Test hook: makes the next install fail without touching any signal.
     watchLock: Lock
     activeWatches {.guard: watchLock.}: int
       ## Concurrent `serve` calls share one install: the first saves the
@@ -91,7 +93,7 @@ when defined(posix) and not defined(nimdoc):
     ## `close()`, so a signal runs the full shutdown drain. Returns nil if
     ## signal installation or watcher thread startup fails; serving then
     ## proceeds without signal handling.
-    if not acquireHandlers():
+    if forceWatchInstallFailure or not acquireHandlers():
       return nil
     result = cast[ShutdownSignalWatch](
       allocShared0(sizeof(ShutdownSignalWatchObj))
