@@ -4,6 +4,7 @@ when not defined(qummyNoWorkers):
 include qummy
 import qummy/private/[http_parse, http_conn, ws_conn]
 import std/[algorithm, deques, os, random, tables]
+import fuzz_mutate
 from std/strutils import toLowerAscii
 from std/times import getTime, toUnix
 
@@ -21,24 +22,46 @@ proc popLaneTask(server: Server): WorkerTask =
 proc replayHandler(request: Request) =
   discard
 
+proc corpusPaths(): seq[string] =
+  let dir = currentSourcePath().parentDir / "corpus" / "recv"
+  doAssert dirExists(dir), "missing corpus directory: " & dir
+  for path in walkFiles(dir / "*"):
+    result.add path
+  result.sort()
+  doAssert result.len > 0, "empty corpus directory: " & dir
+
+proc feedRecv(input: string) =
+  ## One receive pass through the HTTP entry point, shared by replay and mutation.
+  let dataEntry = DataEntry(kind: ClientSocketEntry)
+  dataEntry.recvBuf = input
+  dataEntry.bytesReceived = input.len
+  let server = newServer(replayHandler)
+  discard server.afterRecvHttp(1.SocketHandle, dataEntry)
+  server.close()
+
 proc replayCorpus() =
   ## Replay every committed seed before the random loops, so an input that
   ## once found a bug runs again on every CI run.
-  let dir = currentSourcePath().parentDir / "corpus" / "recv"
-  doAssert dirExists(dir), "missing corpus directory: " & dir
-  var paths: seq[string]
-  for path in walkFiles(dir / "*"):
-    paths.add path
-  paths.sort()
-  doAssert paths.len > 0, "empty corpus directory: " & dir
-  for path in paths:
+  for path in corpusPaths():
     echo "Replaying recv corpus seed: ", path.extractFilename
-    let dataEntry = DataEntry(kind: ClientSocketEntry)
-    dataEntry.recvBuf = readFile(path)
-    dataEntry.bytesReceived = dataEntry.recvBuf.len
-    let server = newServer(replayHandler)
-    discard server.afterRecvHttp(1.SocketHandle, dataEntry)
-    server.close()
+    feedRecv(readFile(path))
+
+const
+  MutationSeed = 126'i64 ## Fixed, so a failing mutant reproduces on the next run.
+  MutantsPerSeed = 256
+
+proc mutateCorpus() =
+  ## Feed seeded mutants of every committed seed to the same entry point, so
+  ## inputs a few edits away from a seed run on every CI run.
+  var seeds: seq[string]
+  for path in corpusPaths():
+    seeds.add readFile(path)
+  var rng = initRand(MutationSeed)
+  echo "Mutating recv corpus seeds: ", MutantsPerSeed, " per seed"
+  for input in seeds:
+    for _ in 0 ..< MutantsPerSeed:
+      let donor = seeds[rng.rand(seeds.high)]
+      feedRecv(rng.mutate(input, donor))
 
 proc randomWhitespace(): string =
   let len = rand(0 ..< 10)
@@ -51,6 +74,7 @@ proc randomAsciiString(): string =
     result &= rand(33 .. 126).char
 
 replayCorpus()
+mutateCorpus()
 
 block:
   echo "Fuzzing headerContainsToken"
