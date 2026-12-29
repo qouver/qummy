@@ -6,7 +6,8 @@ when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
 import qummy/private/[common, http_parse, internal, ip_limits, lifecycle,
-    listener, reactor, response_io, server_types, shutdown_signals, workers],
+    listener, reactor, request_log, response_io, server_types, shutdown_signals,
+    workers],
     qummy/health, qummy/metrics, qummy/trusted_proxy, std/[atomics, cpuinfo,
     locks, monotimes, nativesockets, os, selectors, times],
     webby/[httpheaders, queryparams]
@@ -27,7 +28,8 @@ export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.RequestErrorHandler, server_types.WebSocketHandler,
   server_types.Server, server_types.ServerMetrics, server_types.metrics,
   server_types.`$`, server_types.hash, server_types.isResponded,
-  server_types.allowedMethods
+  server_types.allowedMethods, server_types.config
+export request_log.log
 export response_io.send, response_io.close, response_io.respond,
   response_io.startStream, response_io.writeChunk, response_io.finish,
   response_io.upgradeToWebSocket, response_io.mergeResponseHeaders
@@ -48,15 +50,6 @@ proc rawPath*(request: Request): string {.raises: [], gcsafe.} =
   while stop < uri.len and uri[stop] notin {'?', '#'}:
     inc stop
   uri[start ..< stop]
-
-proc log*(request: Request, level: LogLevel, args: varargs[string]) {.raises: [], gcsafe.} =
-  ## Sends a line to the log handler of the server that owns `request`, so
-  ## add-ons log the same way the bundled ones do. A nil handler drops it.
-  request.impl.server.log(level, args)
-
-proc config*(request: Request): lent ServerConfig {.inline, raises: [], gcsafe.} =
-  ## Read-only view of the configuration the server that owns `request` runs with.
-  request.impl.server.config
 
 proc isDraining*(server: Server): bool {.raises: [], gcsafe.} =
   ## True once `close()` has begun shutting the server down: the flag is
