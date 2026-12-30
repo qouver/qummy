@@ -16,7 +16,7 @@ proc enqueueResponse*(reactor: Reactor,
       not reactor.responseEventArmed:
       reactor.responseEventArmed = true
       shouldTrigger = true
-  if shouldTrigger and not reactor.server.trigger(reactor.responseQueued):
+  if shouldTrigger and not reactor.server.wakeReactor(reactor.responseQueued):
     # Clear the flag so the next response retries the wake-up.
     withLock reactor.responseQueueLock:
       reactor.responseEventArmed = false

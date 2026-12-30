@@ -668,10 +668,8 @@ proc shouldLogRateLimited*(stamp: var Atomic[int64], now: int64): bool {.inline,
   ## threads and the select loop.
   var prev = stamp.load(moRelaxed)
   while true:
-    if prev != 0 and float64(now - prev) / 1e9 < rejectionLogInterval:
-      return false
-    if stamp.compareExchange(prev, now, moRelaxed, moRelaxed):
-      return true
+    if prev != 0 and float64(now - prev) / 1e9 < rejectionLogInterval: return false
+    if stamp.compareExchange(prev, now, moRelaxed, moRelaxed): return true
 
 var hotSlot {.threadvar.}: tuple[server: Server, slot: ptr HotCountersObj] # nil = unbound
 
@@ -770,8 +768,7 @@ proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsaf
     return true
   var cur = server.priv.activeConnections.load(moRelaxed)
   while true:
-    if cur >= server.config.maxConnections:
-      return false
+    if cur >= server.config.maxConnections: return false
     if server.priv.activeConnections.compareExchange(cur, cur + 1, moAcquireRelease, moRelaxed):
       return true
 
@@ -843,7 +840,7 @@ proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
 
 var injectTriggerFailure* = false ## Test seam: while set, every trigger fails.
 
-proc trigger*(server: Server, event: SelectEvent): bool {.discardable, raises: [].} =
+proc wakeReactor*(server: Server, event: SelectEvent): bool {.discardable, raises: [].} =
   ## Internal: wakes a reactor via `event`; false when it fails, after logging it.
   try:
     if injectTriggerFailure: raise newException(OSError, "injected trigger failure")
@@ -853,6 +850,9 @@ proc trigger*(server: Server, event: SelectEvent): bool {.discardable, raises: [
     # Catch here so one lost wake-up does not end serve(); defects still propagate.
     let err = osLastError()
     server.log(ErrorLevel, "Error triggering event ", $err, " ", osErrorMsg(err))
+
+## Internal: wakes a reactor via `event`; a failure is logged, not raised.
+proc trigger*(server: Server, event: SelectEvent) {.raises: [].} = discard server.wakeReactor(event)
 
 proc activeWebSocketsTotal(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.
