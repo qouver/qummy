@@ -24,7 +24,7 @@ set -eu
 WRK_RUNS=${WRK_RUNS:-3}
 PORT=${PORT:-8090}
 export PORT
-SCENARIOS="hello json echo mix churn"
+SCENARIOS="hello json echo mix churn pipeline"
 # shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/bench/lib.sh"
@@ -398,6 +398,9 @@ loadavg_end=$(loadavg_now)
   echo "  On macOS each churn run first waits for the TIME_WAIT table to"
   echo "  drain below 2,000 entries, so every run starts with a fresh"
   echo "  ephemeral-port range."
+  echo "- \`pipeline\`: 16 \`GET /\` requests written in one send per connection."
+  echo "  Counts responses per second; the write path sends each queued"
+  echo "  response as its own syscall."
   echo
   if [ -n "${BENCH_VIRT_NOTE:-}" ]; then
     echo "Numbers are loopback inside a container VM ($BENCH_VIRT_NOTE) and"
