@@ -133,8 +133,7 @@ proc releaseQueuedBytes(
   clientId: uint64,
   countedBytes: int
 ) {.raises: [], gcsafe.} =
-  if countedBytes <= 0:
-    return
+  if countedBytes <= 0: return
   withLock reactor.sendQueueLock:
     let
       key = reactor.wsHandle(clientSocket, clientId)
@@ -621,8 +620,9 @@ proc acceptPending(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
 
     when not defined(linux):
       # Not needed on linux: accept4 sets CLOEXEC|NONBLOCK.
-      when declared(setInheritable):
-        discard setInheritable(clientSocket, false)
+      if not clearInheritable(clientSocket):
+        clientSocket.close()
+        continue
       try:
         clientSocket.setBlocking(false)
       except OSError:

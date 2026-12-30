@@ -156,7 +156,8 @@ proc createUnixListenerSocket*(
       # Set after creation rather than through SOCK_CLOEXEC/SOCK_NONBLOCK,
       # which not every POSIX target defines.
       try:
-        discard result.setInheritable(false) # Not inherited by children by design
+        if not clearInheritable(result): # Not inherited by children by design
+          raise newException(OSError, "Unable to clear close-on-exec")
         result.setBlocking(false)
       except OSError:
         result.close()
