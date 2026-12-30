@@ -26,8 +26,7 @@ proc printCloseReasons(server: Server) {.raises: [].} =
   if server.impl.closeReasonsPrinted:
     return
   server.impl.closeReasonsPrinted = true
-  if getEnv("QUMMY_CLOSE_REASONS") == "":
-    return
+  if getEnv("QUMMY_CLOSE_REASONS") == "": return
   var
     reasons: array[CloseReason, int]
     total = 0
@@ -778,6 +777,7 @@ proc drainSendQueue(
       continue
     if clientDataEntry.outgoingBuffers.len == 0:
       clientDataEntry.lastActivityAt = passNow
+      clientDataEntry.lastWriteAt = passNow
     clientDataEntry.outgoingBuffers.addLast(move encodedFrame)
     if isCloseFrame:
       reactor.noteCloseQueued(clientDataEntry)
