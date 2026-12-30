@@ -1,0 +1,39 @@
+name: PR title
+
+# Lints the PR title, which becomes the squash subject on main. It runs on
+# title and body edits, so an edit never repeats the full ci.yml suite on an
+# unchanged head. Not a required check yet: add "PR title (conventional
+# commits)" to branch protection before a bad title can block a merge.
+#
+# Dependabot is exempt by PR author because its grouped titles ("Bump the
+# actions group with N updates") do not use conventional commit syntax. It
+# uses pull_request.user.login instead of github.actor so a human re-run or
+# edit on a bot PR stays exempt.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.ref }}
+  # Only pull requests trigger this workflow, so a superseded run can be cancelled.
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: PR title (conventional commits)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint the PR title (conventional commits)
+        # The title reaches the shell through env, never through interpolation.
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: bash tests/commit_lint.sh --title "$PR_TITLE"
