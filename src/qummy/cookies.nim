@@ -65,9 +65,11 @@ proc parseCookiesInto(
     let eq = pair.find('=')
     if eq <= 0:
       continue
-    let
-      name = pair[0 ..< eq].strip()
-      value = pair[eq + 1 .. ^1].strip()
+    let name = pair[0 ..< eq].strip()
+    var value = pair[eq + 1 .. ^1].strip()
+    # RFC 6265 4.1.1 allows one pair of DQUOTEs around the value.
+    if value.len >= 2 and value[0] == '"' and value[^1] == '"':
+      value = value[1 .. ^2]
     if not validCookieName(name) or not validCookieValue(value):
       continue
     inc cookieNameChecks
@@ -78,6 +80,7 @@ proc parseCookiesInto(
 proc parseCookies*(cookieHeader: string): seq[(string, string)] {.raises: [], gcsafe.} =
   ## Parses an RFC 6265 4.2 `Cookie` request header into name-value pairs.
   ## Skips pairs with no `=`, an invalid name, or a byte outside `cookie-octet`.
+  ## A value wrapped in DQUOTEs is unwrapped before that check.
   ## Keeps the first occurrence of each cookie name.
   var seen = initHashSet[string]()
   parseCookiesInto(cookieHeader, result, seen)
