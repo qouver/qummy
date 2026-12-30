@@ -3,7 +3,19 @@
 ## lifetime guards.
 
 import common, server_types,
-  std/[atomics, locks, monotimes, nativesockets, tables]
+  std/[atomics, locks, monotimes, nativesockets, selectors, tables]
+
+const wakeAttempts = 3
+
+proc wakeQueued*(server: Server, event: SelectEvent, lock: var Lock,
+    armed: var bool) {.raises: [], gcsafe.} =
+  ## Internal: wakes a reactor whose queue sets `armed` under `lock`. A failed
+  ## wake-up is retried; when every attempt fails the flag is cleared, so the
+  ## next enqueue wakes the reactor again instead of finding it armed forever.
+  for _ in 1 .. wakeAttempts:
+    if server.wakeReactor(event): return
+  withLock lock:
+    armed = false
 
 proc enqueueResponse*(reactor: Reactor,
     encodedResponse: sink OutgoingBuffer) {.inline, raises: [], gcsafe.} =

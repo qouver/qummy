@@ -42,7 +42,8 @@ proc enqueueIncoming*(reactor: Reactor, clientSocket: SocketHandle,
       reactor.incomingEventArmed = true
       shouldTrigger = true
   if shouldTrigger:
-    reactor.server.trigger(reactor.incomingEvent)
+    reactor.server.wakeQueued(
+      reactor.incomingEvent, reactor.incomingLock, reactor.incomingEventArmed)
 
 proc closeFrame*(
   clientSocket: SocketHandle,
@@ -129,7 +130,8 @@ proc send*(
       shouldTrigger = reactor.markSendQueued()
 
   if shouldTrigger:
-    websocket.impl.server.trigger(reactor.sendQueued)
+    websocket.impl.server.wakeQueued(
+      reactor.sendQueued, reactor.sendQueueLock, reactor.sendEventArmed)
 
   if refused:
     let count = websocket.impl.server.impl.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
@@ -168,7 +170,8 @@ proc enqueueClose*(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.}
       shouldTrigger = reactor.markSendQueued()
 
   if result and shouldTrigger:
-    websocket.impl.server.trigger(reactor.sendQueued)
+    websocket.impl.server.wakeQueued(
+      reactor.sendQueued, reactor.sendQueueLock, reactor.sendEventArmed)
 
 proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
   ## Begins the WebSocket closing handshake.
