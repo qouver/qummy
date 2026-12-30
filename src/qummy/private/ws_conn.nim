@@ -221,6 +221,16 @@ proc finishMessage(
   websocket.postWebSocketUpdate(update)
   rsContinue
 
+proc answerPing(
+  websocket: WebSocket,
+  dataEntry: DataEntry,
+  message: Message
+) {.inline, raises: [], gcsafe.} =
+  ## RFC 6455 5.5.2: a Ping is answered with a Pong carrying its payload. No
+  ## Pong follows a queued Close (5.5.1). `send` counts it against maxQueuedBytes.
+  if message.kind == Ping and dataEntry.closeFrameQueuedAt == 0:
+    websocket.send(message.data, Pong)
+
 proc afterRecvWebSocket*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -271,12 +281,9 @@ proc afterRecvWebSocket*(
           closeReplyCode(message.data))
         return false
 
-      # RFC 6455 5.5.2: answer a Ping with its payload. Going through `send`
-      # counts the Pong against maxQueuedBytes.
       message.kind = if header.opcode == 0x9: Ping else: Pong
       let websocket = reactor.wsHandle(clientSocket, dataEntry.clientId)
-      if message.kind == Ping and dataEntry.closeFrameQueuedAt == 0:
-        websocket.send(message.data, Pong)
+      websocket.answerPing(dataEntry, message)
       # Ping and Pong reach the handler as their own message.
       websocket.postWebSocketUpdate(WebSocketUpdate(
         event: MessageEvent,
