@@ -2,7 +2,7 @@
 ## server would otherwise emit a silently-ignored cookie for, or a character
 ## that would let a caller-controlled value break out of its header line.
 
-import qummy, qummy/cookies, ./raw_tcp
+import qummy, qummy/cookies {.all.}, ./raw_tcp
 import std/strutils
 
 template raisesValueError(expr: untyped) =
@@ -19,6 +19,21 @@ block parseSkipsMalformedPairsAndKeepsFirst:
   doAssert parseCookies("a=\"quoted\"") == @[]
   doAssert parseCookies("a=va,lue") == @[]
   doAssert parseCookies("a=b") == @[("a", "b")]
+
+block dedupeChecksEachPairOnce:
+  var header: string
+  for i in 0 ..< 1200:
+    header.add "c" & $i & "=" & $i & "; "
+  cookieNameChecks = 0
+  let parsed = parseCookies(header)
+  doAssert parsed.len == 1200
+  doAssert parsed[1199] == ("c1199", "1199")
+  # One check per pair. The nested scan made about 720,000 checks here.
+  doAssert cookieNameChecks <= 1200, $cookieNameChecks
+  # A repeated name later in the header never replaces the first value.
+  let withRepeat = parseCookies(header & "c5=late")
+  doAssert withRepeat.len == 1200
+  doAssert withRepeat[5] == ("c5", "5")
 
 block formatEmitsOnlyThePartsThatWereSet:
   doAssert formatSetCookie(newCookie("a", "1")) ==
