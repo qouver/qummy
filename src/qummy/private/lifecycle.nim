@@ -2,7 +2,7 @@
 ## shutdown handoff, and teardown. Kept below `src/qummy.nim` so the public
 ## facade stays a thin composition root.
 
-import ./common, ./internal, ./ip_limits, ./listener, ./reactor,
+import ./common, ./detach_gate, ./internal, ./ip_limits, ./listener, ./reactor,
   ./server_types, ./shutdown_signals, ./workers,
   std/[atomics, locks, monotimes, os]
 
@@ -23,6 +23,9 @@ proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
     )
   server.signalWorkerLanesShutdown()
   if joinThreads:
+    # Detached answers may still be running on user threads: wait for them first.
+    server.impl.detachGate.closeGate()
+    server.impl.detachGate.releaseDetachGate()
     server.closeReactorResources()
     if server.impl.peerLimiter != nil:
       destroy(server.impl.peerLimiter)

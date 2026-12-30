@@ -197,6 +197,37 @@ else:
 and it matches an allowed value. Qummy does not reject unknown origins by
 default.
 
+## Detached responses
+
+`detach` takes a request out of its handler, so the worker returns to the
+pool while the reply waits. Any thread can then answer it with `answer`, or
+stream it with `answerStream`. `examples/sse_detach.nim` streams
+server-sent events this way: one broadcaster thread writes to every open
+client.
+
+- Call `detach` before the handler returns. It returns nil when the request
+  already has a response, is not live, or the server is closing. A nil handle
+  answers nothing.
+- The first `answer` or `answerStream` wins. A later call returns false (or a
+  closed stream) and writes nothing, so racing answers is safe.
+- A detached request counts as in flight. Shutdown drains it like any other
+  request, up to `shutdownDrainTimeout` (10 s by default).
+- `ServerConfig.detachTimeout` (seconds, default 30.0) bounds the wait for the
+  first answer. At the deadline the request gets a 503 with `Retry-After` taken
+  from `overloadRetryAfter`. Set it to 0.0 only when every path answers the
+  request, because nothing else answers one that is forgotten.
+- The timeout does not cut a stream that has started. A detached stream stays
+  open after the handler returns, until `finish` is called or the peer
+  disconnects. This differs from a stream started by the handler, which the
+  server closes when the handler returns.
+- Keep one writer per stream. Writes from several threads are memory safe,
+  but their chunks can interleave.
+- When `sendEvent` or `writeChunk` returns false, call `finish` to release the
+  request. `finish` is idempotent.
+- An open stream holds shutdown until it finishes. When `isDraining` turns
+  true, finish the streams. Otherwise the server closes them after
+  `shutdownDrainTimeout`.
+
 ## Known gaps (deferred metrics and diagnostics)
 
 Tracked for a future release; none are implemented yet, and each entry is

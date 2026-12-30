@@ -2,7 +2,7 @@
 ## enforcement (dispatched and inline modes), and Request generation-stamp
 ## lifetime guards.
 
-import common, server_types,
+import common, detach_gate, server_types,
   std/[atomics, locks, monotimes, nativesockets, selectors, tables]
 
 const wakeAttempts = 3
@@ -86,6 +86,9 @@ proc isStreamRegistered*(
   ## `startStream` until finish/teardown; a mismatch means an inert copy.
   if stream.impl.server == nil:
     return false
+  if not enterCell(stream.impl.detachCell):
+    return false
+  defer: leaveCell(stream.impl.detachCell)
   let reactor = stream.impl.server.owningReactor(stream.impl.reactorIdx)
   if stream.impl.serial == 0 or reactor.activeStreamsLen.load(moAcquire) == 0:
     return false

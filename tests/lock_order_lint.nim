@@ -6,7 +6,7 @@
 ##
 ## Recorded site counts:
 ##   withLock ...sendQueueLock:        10
-##   withLock ...responseQueueLock:     6
+##   withLock ...responseQueueLock:     8
 ## When a count changes, review docs/CONCURRENCY.md (Lock hierarchy) and update
 ## the constants below in the same commit.
 ##
@@ -26,7 +26,7 @@ from ./nim_lexer import cmpParts, parseNimLines, pyIsSpace, pyIsWord,
 const
   Root* = currentSourcePath().parentDir.parentDir
   ExpectedSendSites* = 10
-  ExpectedResponseSites* = 6
+  ExpectedResponseSites* = 8
   SanctionedProc = "dispatchStream"
   SanctionedFile = "stream_registry.nim"
   LockNames = ["sendQueueLock", "responseQueueLock"]

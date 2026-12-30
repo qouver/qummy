@@ -53,6 +53,10 @@ tests=(
   test_streaming_response
   test_overload_shedding
   test_write_timeout
+  # Detached requests: answers and streams from user threads racing for one
+  # request, then the reactor's 503 timeout and a drain answer.
+  test_detached
+  test_detached_server
 )
 
 work="$(mktemp -d)"
