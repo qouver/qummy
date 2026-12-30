@@ -33,6 +33,7 @@ tests=(
   test_inline_handler
   test_websocket_upgrade_race
   test_close_drain
+  test_websocket_shutdown_events
   # The stream/request guard surface: request generation lifetime
   # guard and inline stream backpressure under maxQueuedBytes.
   test_request_lifetime
@@ -47,6 +48,8 @@ tests=(
   test_websocket_inbound_queue_bound
   test_websocket_awaiting_dispatch_cap
   test_websocket_queue_full_close
+  test_websocket_yield_queue_full
+  test_websocket_overflow_close
   test_streaming_response
   test_overload_shedding
   test_write_timeout

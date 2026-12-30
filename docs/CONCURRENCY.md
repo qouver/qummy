@@ -91,8 +91,9 @@ is idle. This bound depends on three legs in `src/qummy/private/workers.nim`:
    and re-checks `lane.queue.len == 0 and not lane.destroyCalled`.
 
 ### I6. No dispatch after shutdown
-Workers check `lane.destroyCalled` under `lane.lock` before popping and check
-`not victim.destroyCalled` when stealing (`workerProc`). Shutdown across
+Workers check `lane.destroyCalled` under `lane.lock` before popping, check
+`not victim.destroyCalled` when stealing (`workerProc`), and check it before
+each WebSocket event (`runWebSocketClaim`). Shutdown across
 `src/qummy.nim` (`close`) and `src/qummy/private/lifecycle.nim` (`destroy`,
 `waitCloseSignaling`, `runReactors`) follows a strict sequence:
 
@@ -193,8 +194,10 @@ still dispatch to worker threads.
 ### I15. WebSocket event-byte conservation
 Every byte added to `server.queuedEventBytes` and `server.retainedEventBytes`
 under `websocketQueuesLock` is subtracted once on event pop
-(`subtractQueuedEventBytes`), retention drop, or teardown (`dropQueuedEvents`
-in `src/qummy/private/workers.nim`).
+(`subtractQueuedEventBytes`), retention drop, teardown (`dropQueuedEvents`),
+or byte-cap overflow (`clearQueuedEvents`), all in
+`src/qummy/private/workers.nim`. The terminal `CloseEvent` queued on overflow
+carries no bytes.
 
 ## Verification
 
