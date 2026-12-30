@@ -6,10 +6,9 @@ release.
 
 ## 0.16.0 - 2026-12-30
 
-Minor release. Adds detached responses: a handler can hand a request to another
-thread with `detach` and answer it later. The API surface gate reports no
-breaking change. The library now answers WebSocket Ping frames itself, and four
-WebSocket behaviours change, so read "Behaviour changes" before you upgrade.
+Minor release. Adds detached responses, with no breaking API change. Four
+WebSocket behaviours change, and the library now answers Ping frames itself, so
+read "Behaviour changes" before you upgrade.
 
 ### Added
 
@@ -31,21 +30,19 @@ WebSocket behaviours change, so read "Behaviour changes" before you upgrade.
 ### Behaviour changes
 
 - **WebSocket Ping is answered by the library.** Each Ping gets a Pong with the
-  same payload (RFC 6455 5.5.2), and the handler still receives the Ping.
-  Migration: remove the Pong your handler sends for a Ping, or the peer gets
-  two.
+  same payload (RFC 6455 5.5.2), and the handler still receives the Ping. If
+  your handler also sends a Pong, remove it, or each Ping gets two Pongs. See
+  [MIGRATING.md](MIGRATING.md#upgrading-from-015x-to-0160).
 - **The inbound byte cap closes a WebSocket.** The handler gets exactly one
   `onClose`, after the events it already got. No message or `onError` follows.
-  Migration: a handler that frees state in `onClose` now frees it here too
-  (issue #151).
+  A handler that frees state in `onClose` now frees it here too (issue #151).
+  See [MIGRATING.md](MIGRATING.md#upgrading-from-015x-to-0160).
 - **Per-claim event cap with a full task queue.** The WebSocket yields its
   worker and waits on the retry path. If that table is also full, the peer
   gets close 1013 (issue #150).
 - **Handler events stop at shutdown.** No WebSocket handler event runs once the
   worker lanes are signalled to shut down. Migration: messages still queued
   then are not delivered (issue #149).
-- **Watch-install failures are logged.** `serve` and `serveUnix` log at error
-  level when the SIGTERM and SIGHUP watch cannot start (issue #132).
 - **Known limit:** a WebSocket dropped because the awaiting-dispatch table is
   full still gets no `onClose`. The peer still gets close 1013.
 
@@ -56,58 +53,66 @@ WebSocket behaviours change, so read "Behaviour changes" before you upgrade.
   the debug log, C1 control characters included.
 - **Cookie parsing.** Cookie name dedupe is linear, and a quoted value such as
   `name="value"` is accepted on parse. The first occurrence still wins.
+- **WebSocket Ping gets a Pong** that carries the Ping payload. See the
+  migration note under Behaviour changes.
 - **Receive buffers stay within their caps.** HTTP and WebSocket receive
   buffers no longer grow past the configured caps. Before, a connection could
   hold about twice its cap.
-- **WebSocket Ping gets a Pong** that carries the Ping payload. See the
-  migration note under Behaviour changes.
-- **HTTP/1.0 streams** omit `Transfer-Encoding`. The body ends when the
-  connection closes, which is the framing HTTP/1.0 uses (issue #125).
-- **Stray CRLF before a request line** is skipped, at most four pairs per
-  request. A longer run still gets 400 (issue #128).
-- **Wake-ups are retried.** A failed wake-up on the send or response path is
-  tried again, up to three attempts in all. If every attempt fails, the
-  armed flag is cleared, so the next enqueue wakes the reactor again
-  (issue #127).
-- **Socket and listener errors are reported.** On non-Linux platforms and for
-  the Unix listener, a failed close-on-exec call closes the accepted socket or
-  fails listener setup with `QummyError` (issue #131). A frame queued after
-  idle starts the write timeout at queue time (issue #130). Listener
-  re-registration failures are logged at error level (issue #129).
+- **Operator guidance.** RUNBOOK says which responses to keep uncompressed when
+  they carry secrets, and gives a WebSocket origin check example for
+  `validateOrigin`.
+- **CI checks the Nim archive.** The Linux Nim archive is checked against a
+  pinned SHA-256.
+- **Issue chooser.** Blank issues are disabled, and the chooser links to private
+  vulnerability reporting.
 
 ### Fixed
 
 - **Reactor failure releases the server.** After a reactor failure, `serve`
   frees the server object once its reactor threads have joined and its workers
-  exit within the grace period. A worker that does not exit keeps it
-  allocated, so a failed `serve` must not be retried in the same process
-  (issue #133).
+  exit within the grace period. A worker that does not exit keeps it allocated,
+  so a failed `serve` must not be retried in the same process (issue #133).
+- **HTTP/1.0 streams** omit `Transfer-Encoding`. The body ends when the
+  connection closes, which is the framing HTTP/1.0 uses (issue #125).
+- **Stray CRLF before a request line** is skipped, at most four pairs per
+  request. A longer run still gets 400 (issue #128).
+- **Wake-ups are retried.** A failed wake-up on the send or response path is
+  tried again. If the retries fail, the armed flag is cleared, so the next
+  enqueue wakes the reactor again (issue #127).
+- **Close-on-exec failures are reported.** On non-Linux platforms and for the
+  Unix listener, a failed close-on-exec call closes the accepted socket or fails
+  listener setup with `QummyError` (issue #131).
+- **Write timer after idle.** A frame queued after idle starts the write timeout
+  at queue time, not at the last write (issue #130).
+- **Listener re-registration failures** are logged at error level (issue #129).
+- **Signal watch failures are logged.** `serve` and `serveUnix` log at error
+  level when the SIGTERM and SIGHUP watch cannot start (issue #132).
 
 ### Changed
 
 - `serve` and `serveUnix` share one startup path, and bundled modules read
   request state through internal helpers (issues #100, #111). No API change.
-- Private modules (`qummy/private/*`, not public API) drop test-only overloads
-  and unused export markers (issues #102, #103). A direct import may need a
-  change.
-- qippy is pinned to the 0.2.6 release commit (`7c4a0e7`), up from 0.2.0. Gzip
-  and zlib output on the test fixtures is unchanged.
+- Private modules (not public API) drop test-only overloads and unused export
+  markers (issues #102, #103). A direct import may need a change.
+
+### Dependencies
+
+- qippy is pinned to 0.2.6 (commit `7c4a0e7`), up from 0.2.0. Gzip and zlib
+  output on the test fixtures is unchanged.
 
 ### Docs and CI
 
 - The chat example page declares its language, title, viewport, UTF-8 charset
-  and input label (issue #144). RUNBOOK adds guidance on which responses to
-  keep uncompressed when they carry secrets, and a WebSocket origin check
-  example.
+  and input label (issue #144).
 - Benchmark notes record the dispatched handoff cost and wake profile (issue
   #122). The measurement changes no library code, and no speed-up is claimed.
 - Markdown-only pull requests skip the heavy required steps and still report
   success (issue #147). The PR title lint moved to `pr-title.yml` (issue #146).
   The test job compiles test binaries in parallel (issue #148).
 - Other CI cleanup: duplicate runs removed (issues #81, #82, #83), superseded
-  macOS reruns skipped (issue #80), PR-only cancellation (issue #85), macOS and
-  Windows skip docs-only pull requests (issue #86), and the release verify job
-  reads the ASan and mutation results from `ci.yml` (issue #84).
+  reruns skipped (issue #80), PR-only cancellation (issue #85), docs-only pull
+  requests skip macOS and Windows (issue #86), and release verify reads the ASan
+  and mutation results from `ci.yml` (issue #84).
 - The accept backoff test polls for the EMFILE failure instead of sleeping
   (issue #56). The fuzzers mutate replayed corpus seeds (issue #126). Two test
   files now compile on Nim 2.4.4 (issue #99).
