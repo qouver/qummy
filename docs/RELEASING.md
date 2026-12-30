@@ -74,6 +74,20 @@ for m in src/qummy.nim src/qummy/*.nim; do
 done
 ```
 
+Then run the post-build step on the same output. It takes the public module
+list from the `src` argument, so one script serves every commit:
+
+```sh
+nim r --hints:off scripts/site_postbuild.nim <gh-pages worktree> src
+```
+
+The step publishes `index.html` from `qummy.html`, removes pages for modules
+that are not public, drops the sidebar `Index` link, keeps links to unpublished
+modules as plain text, and applies the template, stylesheet and `dochack.js`
+changes that the stock nimdoc template does not carry. It stops when the pages
+are not a fresh build, so run `nim doc` again before a second pass. The site
+builds no index page, which is why the `Index` link is dropped.
+
 `--index:on` is not usable on a stock Nim install: it tries to build
 `tools/dochack/dochack.nim`, which the tarball does not ship, and the pages
 still load the `dochack.js` already on the branch. Two builds of the same
