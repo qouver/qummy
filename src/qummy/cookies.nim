@@ -2,7 +2,8 @@
 ## `formatSetCookie` validates names, values, attributes, and prefix rules,
 ## raising `ValueError` on any input that would break or inject header lines.
 
-import ./private/[http_parse, server_types], std/[sets, strutils], webby/httpheaders
+import ./private/[http_parse, request_log, server_types], std/[sets, strutils],
+  webby/httpheaders
 
 const
   hostPrefix = "__host-"
@@ -88,15 +89,13 @@ proc parseCookies*(cookieHeader: string): seq[(string, string)] {.raises: [], gc
 proc cookies*(request: Request): seq[(string, string)] {.raises: [], gcsafe.} =
   ## The request's cookies, parsed once across all `Cookie` headers and cached
   ## on the request until the pooled request is reused.
-  if request.impl.cookiesParsed:
-    return request.impl.parsedCookies
-  request.impl.cookiesParsed = true
-  request.impl.parsedCookies.setLen(0)
+  if not request.claimCookieParse():
+    return request.cookieCache
   var seen = initHashSet[string]()
   for (k, v) in request.headers:
     if cmpIgnoreCase(k, "Cookie") == 0:
-      parseCookiesInto(v, request.impl.parsedCookies, seen)
-  request.impl.parsedCookies
+      parseCookiesInto(v, request.cookieCache, seen)
+  request.cookieCache
 
 proc getCookie*(request: Request, name: string, default = ""): string {.raises: [], gcsafe.} =
   ## Returns the value of cookie `name`, or `default` when it was not sent.
