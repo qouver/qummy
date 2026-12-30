@@ -16,9 +16,9 @@ let ioReactor = server.impl.reactors[0]
 # Wake-ups are only sent to a reactor that is inside its select call.
 ioReactor.ioInSelect.store(true, moSequentiallyConsistent)
 
-injectTriggerFailure = true
+injectTriggerFailures = 1
 ioReactor.enqueueResponse(OutgoingBuffer())
-injectTriggerFailure = false
+injectTriggerFailures = 0
 doAssert not ioReactor.responseEventArmed,
   "a failed wake-up left the response event armed"
 

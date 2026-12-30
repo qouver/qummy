@@ -838,12 +838,12 @@ proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
   ## Internal: true when `ev` was created (always true under nimdoc).
   when defined(nimdoc): true else: ev != nil
 
-var injectTriggerFailure* = false ## Test seam: while set, every trigger fails.
+var injectTriggerFailures* = 0 ## Test seam: the next N triggers fail.
 
 proc wakeReactor*(server: Server, event: SelectEvent): bool {.discardable, raises: [].} =
   ## Internal: wakes a reactor via `event`; false when it fails, after logging it.
   try:
-    if injectTriggerFailure: raise newException(OSError, "injected trigger failure")
+    if injectTriggerFailures > 0: dec injectTriggerFailures; raise newException(OSError, "injected trigger failure")
     event.trigger()
     result = true
   except CatchableError:
