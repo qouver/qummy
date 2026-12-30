@@ -169,8 +169,15 @@ block:
   expectInvalid(ioThreads, -2)
   expectInvalid(ioThreads, int(high(uint16)) + 1)
   expectInvalid(workerThreads, -1)
-  when not defined(qummyNoWorkers):
-    expectInvalid(workerThreads, 0)
+  expectInvalid(workerThreads, 0)
+  block:
+    # validate() decides this alone, whatever test defines are set.
+    var cfg = defaultServerConfig()
+    cfg.workerThreads = 0
+    doAssertRaises QummyError:
+      cfg.validate()
+    cfg.inlineHandler = true
+    cfg.validate()
   expectInvalid(maxConnections, -1)
   expectInvalid(maxQueuedTasks, -1)
   expectInvalid(maxQueuedBytes, -1)
@@ -201,13 +208,12 @@ block:
     cfg.validate()
     cfg.compressionThreshold = -1
     expectInvalidConfig(cfg)
-  when not defined(qummyNoWorkers):
-    doAssertRaises QummyError:
-      var cfg = defaultServerConfig()
-      cfg.workerThreads = 0
-      cfg.inlineHandler = true
-      let s = newServer(noopHandler, noopWsHandler, config = cfg)
-      s.close()
+  doAssertRaises QummyError:
+    var cfg = defaultServerConfig()
+    cfg.workerThreads = 0
+    cfg.inlineHandler = true
+    let s = newServer(noopHandler, noopWsHandler, config = cfg)
+    s.close()
   echo "  fail-closed validate() & newServer() rejections: ok"
 
 echo "test_server_config: OK"
