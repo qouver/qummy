@@ -1273,6 +1273,9 @@ function HEX2EHEX2E__stdZenumutils_u105(a_p0, b_p1) {
 }
 async function loadIndex__dochack_u928() {
   var result_587203490 = null;
+  if (document.getElementById("indexLink") == null) {
+    return result_587203490;
+  }
 
   BeforeRet: {
     var indexURL_587203496 = document.getElementById("indexLink").getAttribute("href");
@@ -1643,6 +1646,7 @@ function copyToClipboard() {
           const button = document.createElement("button")
           button.value = e.textContent.replace('...', '')
           button.classList.add("copyToClipBoardBtn")
+          button.setAttribute("aria-label", "Copy code")
           button.style.cursor = "pointer"
 
           div.appendChild(preTag)

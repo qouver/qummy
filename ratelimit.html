@@ -7,10 +7,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>qummy/ratelimit</title>
 
-<!-- Google fonts -->
-<link href='https://fonts.googleapis.com/css?family=Lato:400,600,900' rel='stylesheet' type='text/css'/>
-<link href='https://fonts.googleapis.com/css?family=Source+Code+Pro:400,500,600' rel='stylesheet' type='text/css'/>
-
 <!-- Favicon -->
 <link rel="shortcut icon" href="data:image/x-icon;base64,AAABAAEAEBAAAAEAIABoBAAAFgAAACgAAAAQAAAAIAAAAAEAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AAAAAAUAAAAF////AP///wD///8A////AP///wD///8A////AP///wD///8A////AAAAAAIAAABbAAAAlQAAAKIAAACbAAAAmwAAAKIAAACVAAAAWwAAAAL///8A////AP///wD///8A////AAAAABQAAADAAAAAYwAAAA3///8A////AP///wD///8AAAAADQAAAGMAAADAAAAAFP///wD///8A////AP///wAAAACdAAAAOv///wD///8A////AP///wD///8A////AP///wD///8AAAAAOgAAAJ3///8A////AP///wAAAAAnAAAAcP///wAAAAAoAAAASv///wD///8A////AP///wAAAABKAAAAKP///wAAAABwAAAAJ////wD///8AAAAAgQAAABwAAACIAAAAkAAAAJMAAACtAAAAFQAAABUAAACtAAAAkwAAAJAAAACIAAAAHAAAAIH///8A////AAAAAKQAAACrAAAAaP///wD///8AAAAARQAAANIAAADSAAAARf///wD///8AAAAAaAAAAKsAAACk////AAAAADMAAACcAAAAnQAAABj///8A////AP///wAAAAAYAAAAGP///wD///8A////AAAAABgAAACdAAAAnAAAADMAAAB1AAAAwwAAAP8AAADpAAAAsQAAAE4AAAAb////AP///wAAAAAbAAAATgAAALEAAADpAAAA/wAAAMMAAAB1AAAAtwAAAOkAAAD/AAAA/wAAAP8AAADvAAAA3gAAAN4AAADeAAAA3gAAAO8AAAD/AAAA/wAAAP8AAADpAAAAtwAAAGUAAAA/AAAA3wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADfAAAAPwAAAGX///8A////AAAAAEgAAADtAAAAvwAAAL0AAADGAAAA7wAAAO8AAADGAAAAvQAAAL8AAADtAAAASP///wD///8A////AP///wD///8AAAAAO////wD///8A////AAAAAIcAAACH////AP///wD///8AAAAAO////wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A////AP///wD///8A//8AAP//AAD4HwAA7/cAAN/7AAD//wAAoYUAAJ55AACf+QAAh+EAAAAAAADAAwAA4AcAAP5/AAD//wAA//8AAA=="/>
 <link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAABmJLR0QA/wD/AP+gvaeTAAAACXBIWXMAAA3XAAAN1wFCKJt4AAAAB3RJTUUH4QQQEwksSS9ZWwAAAk1JREFUWMPtll2ITVEUx39nn/O7Y5qR8f05wtCUUr6ZIS++8pEnkZInPImneaCQ5METNdOkeFBKUhMPRIkHKfEuUZSUlGlKPN2TrgfncpvmnntnmlEyq1Z7t89/rf9a6+y99oZxGZf/XeIq61EdtgKXgdXA0xrYAvBjOIF1AI9zvjcC74BSpndrJPkBWDScTF8Aa4E3wDlgHbASaANmVqlcCnwHvgDvgVfAJ+AikAAvgfVZwLnSVZHZaOuKoQi3ZOMi4NkYkpe1p4J7A8BpYAD49hfIy/oqG0+hLomiKP2L5L+1ubn5115S+3OAn4EnwBlgMzCjyt6ZAnQCJ4A7wOs88iRJHvw50HoujuPBoCKwHWiosy8MdfZnAdcHk8dxXFJ3VQbQlCTJvRBCGdRbD4M6uc5glpY3eAihpN5S5w12diSEcCCEcKUO4ljdr15T76ur1FDDLIQQ3qv71EdDOe3Kxj3leRXyk+pxdWnFWod6Wt2bY3de3aSuUHcPBVimHs7mK9WrmeOF6lR1o9qnzskh2ar2qm1qizpfXaPeVGdlmGN5pb09qMxz1Xb1kLqgzn1RyH7JUXW52lr5e/Kqi9qpto7V1atuUzfnARrV7jEib1T76gG2qxdGmXyiekkt1GswPTtek0aBfJp6YySGBfWg2tPQ0FAYgf1stUfdmdcjarbYJEniKIq6gY/Aw+zWHAC+p2labGpqiorFYgGYCEzN7oQdQClN07O1/EfDyGgC0ALMBdYAi4FyK+4H3gLPsxfR1zRNi+NP7nH5J+QntnXe5B5mpfQAAAAASUVORK5CYII=">
@@ -23,37 +19,30 @@
 </head>
 <body>
   <div class="document" id="documentId">
-    <input type="checkbox" id="nav-toggle" hidden>
-    <label for="nav-toggle" id="nav-burger">&#9776;</label>
+    <input type="checkbox" id="nav-toggle" hidden autocomplete="off" onchange="document.getElementById('nav-burger').setAttribute('aria-expanded', this.checked); if (this.checked) document.getElementById('theme-select').focus();">
+    <button type="button" id="nav-burger" aria-label="Menu" aria-controls="module-panel" aria-expanded="false" onclick="document.getElementById('nav-toggle').click()">&#9776;</button>
     <label for="nav-toggle" id="nav-overlay"></label>
     <div class="container">
-      <h1 class="title">qummy/ratelimit</h1>
+      <header><h1 class="title">qummy/ratelimit</h1></header>
       <div class="row">
-  <div class="three columns">
+  <nav class="three columns" id="module-panel" aria-label="Modules">
     <div class="theme-select-wrapper">
   <label for="theme-select">Theme:&nbsp;</label>
   <select id="theme-select" onchange="setTheme(this.value)">
-    <option value="auto">🌗 Match OS</option>
-    <option value="dark">🌑 Dark</option>
-    <option value="light">🌕 Light</option>
+    <option value="auto">Match OS</option>
+    <option value="dark">Dark</option>
+    <option value="light">Light</option>
   </select>
 </div>
 
-    <div id="global-links">
-  
-  <ul class="simple">
-  <li><a id="indexLink" href="theindex.html">Index</a></li>
-</ul>
-
-</div>
-
+    
       <div id="searchInputDiv">
-  Search: <input type="search" id="searchInput" oninput="search()"/>
+  <label for="searchInput">Search:</label> <input type="search" id="searchInput" oninput="search()"/>
 </div>
 
     <div class="search-groupby">
-  Group by:
-  <select onchange="groupBy(this.value)">
+  <label for="groupBy">Group by:</label>
+  <select id="groupBy" onchange="groupBy(this.value)">
     <option value="section">Section</option>
     <option value="type">Type</option>
   </select>
@@ -116,8 +105,8 @@
 
 </ul>
 
-  </div>
-  <div class="nine columns" id="content">
+  </nav>
+  <main class="nine columns" id="content">
     
     <div id="tocRoot"></div>
     
@@ -125,13 +114,13 @@
 <p>Every operation is hash lookup plus a fixed number of list-pointer updates: promoting a key to most-recently-used and evicting the least-recently-used key are both constant time. Inserting a new key does not sweep the table: it allocates one node and evicts from the LRU tail when its shard is full.</p>
 </p>
     <div class="section" id="6">
-  <h1><a class="toc-backref" href="#6">Imports</a></h1>
+  <h2><a class="toc-backref" href="#6">Imports</a></h2>
   <dl class="item">
-    <a class="reference external" href="common.html">common</a>, <a class="reference external" href="server_types.html">server_types</a>, <a class="reference external" href="response_io.html">response_io</a>, <a class="reference external" href="ip_limits.html">ip_limits</a>, <a class="reference external" href="trusted_proxy.html">trusted_proxy</a>
+    common, server_types, response_io, ip_limits, <a class="reference external" href="trusted_proxy.html">trusted_proxy</a>
   </dl>
 </div>
 <div class="section" id="7">
-  <h1><a class="toc-backref" href="#7">Types</a></h1>
+  <h2><a class="toc-backref" href="#7">Types</a></h2>
   <dl class="item">
     <div id="ClockProc">
   <dt><pre><a href="#ClockProc"><span class="Identifier">ClockProc</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">int64</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span></span>.}</pre></dt>
@@ -163,7 +152,7 @@
   </dd>
 </div>
 <div id="RateLimitKeyExtractor">
-  <dt><pre><a href="#RateLimitKeyExtractor"><span class="Identifier">RateLimitKeyExtractor</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <a href="server_types.html#Request"><span class="Identifier">Request</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.}</pre></dt>
+  <dt><pre><a href="#RateLimitKeyExtractor"><span class="Identifier">RateLimitKeyExtractor</span></a> <span class="Other">=</span> <span class="Keyword">proc</span> <span class="Other">(</span><span class="Identifier">request</span><span class="Other">:</span> <span class="Identifier">Request</span><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">string</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">gcsafe</span></span>.}</pre></dt>
   <dd>
     
     
@@ -174,7 +163,7 @@
   </dl>
 </div>
 <div class="section" id="12">
-  <h1><a class="toc-backref" href="#12">Procs</a></h1>
+  <h2><a class="toc-backref" href="#12">Procs</a></h2>
   <dl class="item">
     <div id="close-procs-all">
   <div id="close,RateLimiter">
@@ -201,7 +190,7 @@
 </div>
 <div id="middleware-procs-all">
   <div id="middleware,RateLimiter">
-  <dt><pre><span class="Keyword">proc</span> <a href="#middleware%2CRateLimiter"><span class="Identifier">middleware</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="#RateLimiter"><span class="Identifier">RateLimiter</span></a><span class="Other">)</span><span class="Other">:</span> <a href="server_types.html#Middleware"><span class="Identifier">Middleware</span></a> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
+  <dt><pre><span class="Keyword">proc</span> <a href="#middleware%2CRateLimiter"><span class="Identifier">middleware</span></a><span class="Other">(</span><span class="Identifier">limiter</span><span class="Other">:</span> <a href="#RateLimiter"><span class="Identifier">RateLimiter</span></a><span class="Other">)</span><span class="Other">:</span> <span class="Identifier">Middleware</span> {.<span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">gcsafe</span><span class="Other">,</span>
     <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
@@ -214,7 +203,7 @@
 <div id="newRateLimiter-procs-all">
   <div id="newRateLimiter,RateLimitConfig">
   <dt><pre><span class="Keyword">proc</span> <a href="#newRateLimiter%2CRateLimitConfig"><span class="Identifier">newRateLimiter</span></a><span class="Other">(</span><span class="Identifier">config</span><span class="Other">:</span> <a href="#RateLimitConfig"><span class="Identifier">RateLimitConfig</span></a> <span class="Other">=</span> <span class="Identifier">defaultRateLimitConfig</span><span class="Other">(</span><span class="Other">)</span><span class="Other">)</span><span class="Other">:</span> <a href="#RateLimiter"><span class="Identifier">RateLimiter</span></a> {.
-    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><a href="common.html#QummyError"><span class="Identifier">QummyError</span></a><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
+    <span><span class="Other pragmadots">...</span></span><span class="pragmawrap"><span class="Identifier">raises</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">QummyError</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">tags</span><span class="Other">:</span> <span class="Other">[</span><span class="Identifier">TimeEffect</span><span class="Other">]</span><span class="Other">,</span> <span class="Identifier">forbids</span><span class="Other">:</span> <span class="Other">[</span><span class="Other">]</span></span>.}</pre></dt>
   <dd>
     
     Builds a limiter. Raises <tt class="docutils literal"><span class="pre"><span class="Identifier">QummyError</span></span></tt> when <tt class="docutils literal"><span class="pre"><span class="Identifier">maxKeys</span></span></tt> is below 32 (too few to be useful and a sign of a typo), when the rate is not positive, or when <tt class="docutils literal"><span class="pre"><span class="Identifier">burst</span></span></tt> is below 1.
@@ -250,14 +239,14 @@
   </dl>
 </div>
 
-  </div>
+  </main>
 </div>
 
-      <div class="twelve-columns footer">
+      <footer class="twelve-columns footer">
         <span class="nim-sprite"></span>
         <br>
-        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-29 11:58:16 UTC</small>
-      </div>
+        <small style="color: var(--hint);">Made with Nim. Generated: 2026-12-30 17:15:32 UTC</small>
+      </footer>
     </div>
   </div>
   
