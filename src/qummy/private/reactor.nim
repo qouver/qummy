@@ -940,9 +940,8 @@ proc retryAccept(reactor: Reactor, passNow: int64) {.inline, raises: [], gcsafe.
     if not reactor.listenerClosed and reactor.socket != osInvalidSocket and
       server.impl.lifecycleState.load(moAcquire) == ssServing.uint8:
       try:
-        reactor.selector.registerHandle2(
-          reactor.socket, {Read}, DataEntry(kind: ServerSocketEntry)
-        )
+        if injectListenerRegisterFailure: raise newException(IOSelectorsException, "injected")
+        reactor.selector.registerHandle2(reactor.socket, {Read}, DataEntry(kind: ServerSocketEntry))
         reactor.acceptPending(passNow)
       except IOSelectorsException:
         server.log(DebugLevel, "Error re-registering the listener")

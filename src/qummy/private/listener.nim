@@ -15,6 +15,8 @@ elif defined(windows):
 elif defined(posix):
   from std/posix import TCP_NODELAY
 
+var injectListenerRegisterFailure* = false ## Test seam: the next listener re-registration fails.
+
 proc setNoDelay*(
   server: Server,
   socket: SocketHandle
