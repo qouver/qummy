@@ -244,6 +244,70 @@ proc returnToLanePool*(lane: WorkerLane, request: Request): bool {.inline, raise
   lane.pool.add(request)
   true
 
+proc laneSignalled(lane: WorkerLane): bool {.inline, raises: [].} =
+  ## True once shutdown marked the lane. The flag is written under `lane.lock`,
+  ## so it is read under that lock too; the caller holds no queue lock.
+  withLock lane.lock:
+    result = lane.destroyCalled
+
+proc takeWebSocketEvent(
+  server: Server,
+  websocket: WebSocket,
+  handled: int,
+  update: var Option[WebSocketUpdate]
+): bool {.raises: [].} =
+  ## Pops the next event of one connection. Returns true instead when the
+  ## claim must yield: `handled` reached the per-claim cap with events queued.
+  withLock server.impl.websocketQueuesLock:
+    try:
+      if handled >= websocketEventsPerClaim and
+          server.impl.websocketQueues[websocket].len > 0:
+        return true # The claim stays: the re-posted task owns it.
+      elif server.impl.websocketQueues[websocket].len > 0:
+        update = some(server.impl.websocketQueues[websocket].popFirst())
+        server.subtractQueuedEventBytes(websocket, update.get.countedBytes)
+        if update.get.event == CloseEvent:
+          server.dropQueuedEvents(websocket)
+      else:
+        server.impl.websocketClaimed[websocket] = false
+    except KeyError:
+      # A teardown removed the connection under this lock: nothing to deliver.
+      discard
+
+proc runWebSocketClaim(server: Server, lane: WorkerLane, websocket: WebSocket) {.raises: [].} =
+  ## Runs one connection's events while its claim is held. Once the lane is
+  ## signalled, no further handler call starts, even for queued events.
+  withLock server.impl.websocketQueuesLock:
+    # The claim was taken when this task was posted, so this task is the
+    # socket's only one. A socket no longer in the table was closed: skip.
+    if websocket notin server.impl.websocketClaimed:
+      return
+
+  var handled = 0
+  while not laneSignalled(lane):
+    var update: Option[WebSocketUpdate]
+    if server.takeWebSocketEvent(websocket, handled, update):
+      # Back in line behind other work, still holding the claim. With the task
+      # queue full, keep going rather than strand the queued events.
+      if server.postTask(WorkerTask(websocket: websocket)):
+        return
+      handled = 0
+      continue
+
+    if not update.isSome:
+      return
+    inc handled
+
+    try:
+      server.impl.websocketHandler(websocket, update.get.event, move update.get.message)
+    except Exception as e:
+      # Same as the request handler: a Defect in a caller's handler must
+      # not take the worker down with it.
+      server.log(ErrorLevel, "WebSocket exception: " & e.msg & " " & e.getStackTrace())
+
+    if update.get.event == CloseEvent:
+      return
+
 proc workerProc*(server: Server) {.raises: [].} =
   ## Internal: worker thread entry; runs its lane's task queue, stealing from
   ## the other lanes when its own is empty so blocking capacity stays global.
@@ -272,68 +336,7 @@ proc workerProc*(server: Server) {.raises: [].} =
         `=destroy`(task.request[])
       return task.request
     else: # WebSocket
-      # The claim was taken when this task was posted, so this task is the
-      # socket's only one. A socket no longer in the table was closed: skip.
-      withLock server.impl.websocketQueuesLock:
-        if task.websocket notin server.impl.websocketClaimed:
-          return
-
-      var handled = 0
-      while true:
-        var
-          update: Option[WebSocketUpdate]
-          yielded = false
-        withLock server.impl.websocketQueuesLock:
-          try:
-            if handled >= websocketEventsPerClaim and
-                server.impl.websocketQueues[task.websocket].len > 0:
-              yielded = true # The claim stays: the re-posted task owns it.
-            elif server.impl.websocketQueues[task.websocket].len > 0:
-              update = some(server.impl.websocketQueues[task.websocket].popFirst())
-              server.subtractQueuedEventBytes(
-                task.websocket,
-                update.get.countedBytes
-              )
-              if update.get.event == CloseEvent:
-                server.dropQueuedEvents(task.websocket)
-            else:
-              server.impl.websocketClaimed[task.websocket] = false
-          except KeyError:
-            # The connection left these tables under this lock between the
-            # queue lookup and the claim (a teardown runs in the select loop),
-            # so there is no queue left to deliver from and nothing to claim.
-            discard
-
-        if yielded:
-          # Back in line behind other work, still holding the claim, so no
-          # other task can start on this socket. With the task queue full,
-          # keep going rather than strand the queued events; a socket closed
-          # meanwhile ends the loop at the KeyError above.
-          if server.postTask(WorkerTask(websocket: task.websocket)):
-            break
-          handled = 0
-          continue
-
-        if not update.isSome:
-          break
-        inc handled
-
-        try:
-          server.impl.websocketHandler(
-            task.websocket,
-            update.get.event,
-            move update.get.message
-          )
-        except Exception as e:
-          # Same as the request handler: a Defect in a caller's handler must
-          # not take the worker down with it.
-          server.log(
-            ErrorLevel,
-            "WebSocket exception: " & e.msg & " " & e.getStackTrace()
-          )
-
-        if update.get.event == CloseEvent:
-          break
+      server.runWebSocketClaim(lane, task.websocket)
 
   var finishedRequest: Request = nil
   var stealCursor = laneIdx
@@ -408,14 +411,10 @@ proc workerProc*(server: Server) {.raises: [].} =
           pollMs = min(pollMs * 2, workerStealPollMaxMs)
       if haveTask:
         break
-      # Nothing to steal. Sleep on the own lane's condvar: enqueues into
-      # this lane signal it directly, and the bounded timeout is the steal
-      # poll, so a task queued into a lane whose workers are all busy is
-      # still picked up within `pollMs` (25ms under load; up to
-      # `workerStealPollMaxMs` only after the server has been quiet). With
-      # a single lane every enqueue signals this condvar, so no poll is
-      # needed. The shutdown broadcast wakes every lane condvar, so exit
-      # never waits for the timeout.
+      # Nothing to steal. Sleep on the own lane's condvar: enqueues signal it
+      # directly and the bounded timeout is the steal poll (`pollMs`, up to
+      # `workerStealPollMaxMs` after a quiet spell). A single lane needs no
+      # poll, and the shutdown broadcast wakes every condvar at once.
       acquire(lane.lock)
       if lane.queue.len == 0 and not lane.destroyCalled:
         inc lane.waitingWorkers
