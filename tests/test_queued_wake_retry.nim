@@ -15,22 +15,13 @@ var
   openEvents: Atomic[int]
 
 proc handler(request: Request) =
-  if request.path == "/ws":
-    discard request.upgradeToWebSocket()
-    return
-  request.respond(200)
+  discard request.upgradeToWebSocket()
 
-proc websocketHandler(
-  websocket: qummy.WebSocket,
-  event: WebSocketEvent,
-  message: qummy.Message
-) =
-  case event:
-  of OpenEvent:
+proc websocketHandler(websocket: qummy.WebSocket, event: WebSocketEvent,
+    message: qummy.Message) =
+  if event == OpenEvent:
     wsRef = websocket
     discard openEvents.fetchAdd(1, moRelease)
-  of MessageEvent, ErrorEvent, CloseEvent:
-    discard
 
 var cfg = defaultServerConfig()
 cfg.workerThreads = 1
