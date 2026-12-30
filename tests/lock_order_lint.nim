@@ -7,7 +7,7 @@
 ## Recorded site counts:
 ##   withLock ...sendQueueLock:        10
 ##   withLock ...responseQueueLock:     6
-## When a count changes, audit docs/CONCURRENCY.md (Lock hierarchy) and update
+## When a count changes, review docs/CONCURRENCY.md (Lock hierarchy) and update
 ## the constants below in the same commit.
 ##
 ## Scope: checks direct parenthesized calls (including UFCS) and withLock blocks.
@@ -200,7 +200,7 @@ proc checkLockOrder*(root = Root, expectedSend = some(ExpectedSendSites),
     result.violations.add "site count changed: sendQueueLock " & $result.sendSites &
       " (expected " & expectedText(expectedSend) & "), responseQueueLock " &
       $result.responseSites & " (expected " & expectedText(expectedResponse) &
-      "); re-audit docs/CONCURRENCY.md (Lock hierarchy) and update expected counts"
+      "); review docs/CONCURRENCY.md (Lock hierarchy) and update expected counts"
 
 proc runLint*(root = Root): tuple[code: int, stdout: string] =
   let (violations, sendSites, responseSites) = checkLockOrder(root)
