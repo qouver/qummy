@@ -6,8 +6,7 @@ when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
 import qummy/private/[common, http_parse, internal, ip_limits, lifecycle,
-    listener, reactor, request_log, response_io, server_types, shutdown_signals,
-    workers],
+    listener, reactor, request_log, response_io, server_types, workers],
     qummy/health, qummy/metrics, qummy/trusted_proxy, std/[atomics, cpuinfo,
     locks, monotimes, nativesockets, os, selectors, times],
     webby/[httpheaders, queryparams]
@@ -93,12 +92,6 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
   # Last touch of server memory: once the count is 0, serve() may free it.
   server.impl.closesInFlight.atomicDec()
 
-proc startSignalWatch(server: Server): ShutdownSignalWatch {.raises: [], gcsafe.} =
-  ## Installs the SIGTERM/SIGHUP watch unless `installSignalHandlers` is false;
-  ## a nil watch is a no-op for `stopShutdownSignalWatch`.
-  if server.config.installSignalHandlers: installShutdownSignalWatch(server, close)
-  else: nil
-
 proc serve*(
   server: Server,
   port: Port,
@@ -148,9 +141,7 @@ proc serve*(
     server.abortStartup()
     raise currentExceptionAsQummyError()
 
-  var signalWatch = startSignalWatch(server)
-  defer: stopShutdownSignalWatch(signalWatch)
-  server.runReactors(signalWatch)
+  server.runUntilShutdown(close)
 
 proc serveUnix*(
   server: Server,
@@ -195,9 +186,7 @@ proc serveUnix*(
       server.abortStartup()
       raise currentExceptionAsQummyError()
 
-    var signalWatch = startSignalWatch(server)
-    defer: stopShutdownSignalWatch(signalWatch)
-    server.runReactors(signalWatch)
+    server.runUntilShutdown(close)
 
 proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
   ## Returns the default `ServerConfig` with production bounds and deadlines.

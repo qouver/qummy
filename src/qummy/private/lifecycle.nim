@@ -154,3 +154,15 @@ proc runReactors*(
   server.destroy(true)
   if failed:
     raise newException(QummyError, "Reactor loop failed")
+
+proc runUntilShutdown*(
+  server: Server,
+  closeProc: proc (server: Server) {.nimcall, raises: [], gcsafe.}
+) {.raises: [QummyError].} =
+  ## Internal: installs the shutdown signal watch, then runs the reactors until
+  ## shutdown. Both entry points call it once their listener is bound.
+  var signalWatch =
+    if server.config.installSignalHandlers: installShutdownSignalWatch(server, closeProc)
+    else: nil
+  defer: stopShutdownSignalWatch(signalWatch)
+  server.runReactors(signalWatch)
