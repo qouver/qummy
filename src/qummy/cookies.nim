@@ -2,7 +2,8 @@
 ## `formatSetCookie` validates names, values, attributes, and prefix rules,
 ## raising `ValueError` on any input that would break or inject header lines.
 
-import ./private/[http_parse, server_types], std/strutils, webby/httpheaders
+import ./private/[http_parse, request_log, server_types], std/[sets, strutils],
+  webby/httpheaders
 
 const
   hostPrefix = "__host-"
@@ -52,45 +53,49 @@ proc validCookieAttrValue(value: string): bool {.raises: [].} =
       return false
   true
 
+var cookieNameChecks {.threadvar.}: int
+  ## Counts dedupe lookups, so tests can pin the work to linear.
+
 proc parseCookiesInto(
   cookieHeader: string,
-  dst: var seq[(string, string)]
+  dst: var seq[(string, string)],
+  seen: var HashSet[string]
 ) {.raises: [], gcsafe.} =
   for part in cookieHeader.split(';'):
     let pair = part.strip()
     let eq = pair.find('=')
     if eq <= 0:
       continue
-    let
-      name = pair[0 ..< eq].strip()
-      value = pair[eq + 1 .. ^1].strip()
+    let name = pair[0 ..< eq].strip()
+    var value = pair[eq + 1 .. ^1].strip()
+    # RFC 6265 4.1.1 allows one pair of DQUOTEs around the value.
+    if value.len >= 2 and value[0] == '"' and value[^1] == '"':
+      value = value[1 .. ^2]
     if not validCookieName(name) or not validCookieValue(value):
       continue
-    var duplicate = false
-    for (existing, _) in dst:
-      if existing == name:
-        duplicate = true
-        break
-    if not duplicate:
+    inc cookieNameChecks
+    if name notin seen:
+      seen.incl name
       dst.add((name, value))
 
 proc parseCookies*(cookieHeader: string): seq[(string, string)] {.raises: [], gcsafe.} =
   ## Parses an RFC 6265 4.2 `Cookie` request header into name-value pairs.
   ## Skips pairs with no `=`, an invalid name, or a byte outside `cookie-octet`.
+  ## A value wrapped in DQUOTEs is unwrapped before that check.
   ## Keeps the first occurrence of each cookie name.
-  parseCookiesInto(cookieHeader, result)
+  var seen = initHashSet[string]()
+  parseCookiesInto(cookieHeader, result, seen)
 
 proc cookies*(request: Request): seq[(string, string)] {.raises: [], gcsafe.} =
   ## The request's cookies, parsed once across all `Cookie` headers and cached
   ## on the request until the pooled request is reused.
-  if request.impl.cookiesParsed:
-    return request.impl.parsedCookies
-  request.impl.cookiesParsed = true
-  request.impl.parsedCookies.setLen(0)
+  if not request.claimCookieParse():
+    return request.cookieCache
+  var seen = initHashSet[string]()
   for (k, v) in request.headers:
     if cmpIgnoreCase(k, "Cookie") == 0:
-      parseCookiesInto(v, request.impl.parsedCookies)
-  request.impl.parsedCookies
+      parseCookiesInto(v, request.cookieCache, seen)
+  request.cookieCache
 
 proc getCookie*(request: Request, name: string, default = ""): string {.raises: [], gcsafe.} =
   ## Returns the value of cookie `name`, or `default` when it was not sent.

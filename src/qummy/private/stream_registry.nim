@@ -2,8 +2,20 @@
 ## enforcement (dispatched and inline modes), and Request generation-stamp
 ## lifetime guards.
 
-import common, server_types,
-  std/[atomics, locks, monotimes, nativesockets, tables]
+import common, detach_gate, server_types,
+  std/[atomics, locks, monotimes, nativesockets, selectors, tables]
+
+const wakeAttempts = 3
+
+proc wakeQueued*(server: Server, event: SelectEvent, lock: var Lock,
+    armed: var bool) {.raises: [], gcsafe.} =
+  ## Internal: wakes a reactor whose queue sets `armed` under `lock`. A failed
+  ## wake-up is retried; when every attempt fails the flag is cleared, so the
+  ## next enqueue wakes the reactor again instead of finding it armed forever.
+  for _ in 1 .. wakeAttempts:
+    if server.wakeReactor(event): return
+  withLock lock:
+    armed = false
 
 proc enqueueResponse*(reactor: Reactor,
     encodedResponse: sink OutgoingBuffer) {.inline, raises: [], gcsafe.} =
@@ -17,7 +29,8 @@ proc enqueueResponse*(reactor: Reactor,
       reactor.responseEventArmed = true
       shouldTrigger = true
   if shouldTrigger:
-    reactor.server.trigger(reactor.responseQueued)
+    reactor.server.wakeQueued(
+      reactor.responseQueued, reactor.responseQueueLock, reactor.responseEventArmed)
 
 proc registerLocked(
   reactor: Reactor,
@@ -73,6 +86,9 @@ proc isStreamRegistered*(
   ## `startStream` until finish/teardown; a mismatch means an inert copy.
   if stream.impl.server == nil:
     return false
+  if not enterCell(stream.impl.detachCell):
+    return false
+  defer: leaveCell(stream.impl.detachCell)
   let reactor = stream.impl.server.owningReactor(stream.impl.reactorIdx)
   if stream.impl.serial == 0 or reactor.activeStreamsLen.load(moAcquire) == 0:
     return false

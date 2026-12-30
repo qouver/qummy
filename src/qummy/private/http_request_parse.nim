@@ -1,7 +1,7 @@
 ## Pure HTTP/1.1 request parsing: parser state plus input bytes give a verdict.
 ## No Reactor, Server, socket, logging, or I/O lives here.
 
-import common, http_parse, internal, server_types,
+import common, http_parse, internal, log_escape, server_types,
   webby/[httpheaders, urls]
 from std/strutils import find, cmpIgnoreCase
 
@@ -107,11 +107,12 @@ proc parseRequestTarget(
       # CatchableError for bad input, while a Defect out of it is a parser
       # bug that must surface instead of closing the connection.
       return closeReason(
-        "Dropped connection, invalid request URI: " & state.uri
+        "Dropped connection, invalid request URI: " &
+          escapeControlChars(state.uri)
       )
   parseRequestVersion(buf, lineStart, lineLen, space2, state)
 
-proc parseRequestLine*(
+proc parseRequestLine(
   buf: string, lineStart, lineLen: int, state: var IncomingRequestState
 ): ParseVerdict {.raises: [], gcsafe.} =
   ## RFC 9112 3: do not trim leading or trailing whitespace on the
@@ -149,7 +150,7 @@ proc fieldValueHasCtl(
     if (c < ' ' and c != '\t') or c == '\x7F':
       return true
 
-proc parseHeaderField*(
+proc parseHeaderField(
   buf: string, rawStart, rawLen: int, state: var IncomingRequestState
 ): ParseVerdict {.raises: [], gcsafe.} =
   let lineStart = rawStart
@@ -217,7 +218,8 @@ proc applyTransferEncoding(
   if not transferEncodingIsChunkedOnly(v):
     # RFC 9112 6.1: a coding we do not decode must not be read as identity.
     return rejectWith(
-      400, "Dropped connection, unsupported Transfer-Encoding: " & v
+      400, "Dropped connection, unsupported Transfer-Encoding: " &
+        escapeControlChars(v)
     )
   state.chunked = true
   done()
@@ -255,7 +257,8 @@ proc checkHost(
     )
   if scan.hostCount == 1 and not validHost(scan.hostValue):
     return rejectWith(
-      400, "Dropped connection, malformed Host: " & scan.hostValue
+      400, "Dropped connection, malformed Host: " &
+        escapeControlChars(scan.hostValue)
     )
   var authorityStart, authorityStop: int
   if targetAuthority(state.uri, authorityStart, authorityStop):
@@ -266,7 +269,7 @@ proc checkHost(
     state.headers["Host"] = authority
   done()
 
-proc scanHeadersEnd*(
+proc scanHeadersEnd(
   buf: string, bytesReceived: int, state: var IncomingRequestState,
   maxHeadersLen: int
 ): ParseVerdict {.raises: [], gcsafe.} =
@@ -282,7 +285,7 @@ proc scanHeadersEnd*(
     return closeReason() # Empty request line, close the connection
   done(headersEnd + 4)
 
-proc validateRequestHead*(
+proc validateRequestHead(
   state: var IncomingRequestState, bodyBytesAvailable, maxBodyLen: int
 ): ParseVerdict {.raises: [], gcsafe.} =
   ## Applies the parsed header fields, checks Host and framing, and reports
@@ -308,7 +311,7 @@ proc validateRequestHead*(
         bodyBytesAvailable < state.contentLength))
   done(0, wantContinue)
 
-proc parseRequestHead*(
+proc parseRequestHead(
   buf: string, bytesReceived: int, state: var IncomingRequestState,
   maxHeadersLen, maxBodyLen: int
 ): ParseVerdict {.raises: [], gcsafe.} =
@@ -538,7 +541,7 @@ proc parseChunkedBody(
     pos += advance
     remaining -= advance
 
-proc parseRequestBody*(
+proc parseRequestBody(
   buf: string, start, available: int, state: var IncomingRequestState,
   maxHeadersLen, maxBodyLen: int
 ): ParseVerdict {.raises: [], gcsafe.} =

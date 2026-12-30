@@ -9,7 +9,7 @@ import qummy, qummy/routers, std/locks, std/sets
 ##
 ## This file includes the HTML being sent to the client as a string. In a real
 ## web app, you'd probably have this in a file or served some other way.
-## I'm just keeping everything in one file and as simple as possible.
+## The example is a single file, so there is no project layout to set up.
 
 var
   lock: Lock
@@ -19,9 +19,14 @@ initLock(lock)
 
 proc indexHandler(request: Request) =
   var headers: HttpHeaders
-  headers["Content-Type"] = "text/html"
+  headers["Content-Type"] = "text/html; charset=utf-8"
   request.respond(200, headers, """
   <!DOCTYPE html>
+  <html lang="en">
+  <head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Qummy chat example</title>
   <script>
     var ws = new WebSocket("ws://localhost:8080/chat")
     ws.onmessage = function(event) {
@@ -38,9 +43,13 @@ proc indexHandler(request: Request) =
       ws.send(document.getElementById('msg').value)
     }
   </script>
-  <input id="msg" type="text">
+  </head>
+  <body>
+  <label>Message <input id="msg" type="text"></label>
   <input type="button" onclick="send()" value="Send">
   <div>Messages received:</div>
+  </body>
+  </html>
   """)
 
 proc upgradeHandler(request: Request) =
@@ -62,9 +71,7 @@ proc websocketHandler(
         clients.incl(websocket)
   of MessageEvent:
     echo "Message received from client"
-    if message.kind == Ping:
-      websocket.send("", Pong)
-    elif message.kind in {TextMessage, BinaryMessage}:
+    if message.kind in {TextMessage, BinaryMessage}:
       # Copy the set under the lock and send after releasing it, so one slow
       # client cannot hold up every other open, close, or broadcast.
       var targets: seq[WebSocket]

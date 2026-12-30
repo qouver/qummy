@@ -5,7 +5,7 @@
 ## proxies, and it walks the header right to left so a client cannot prepend a
 ## value to spoof its address.
 
-import ./private/server_types, std/strutils, webby/httpheaders
+import ./private/[request_log, server_types], std/strutils, webby/httpheaders
 
 export server_types.CidrBlock
 
@@ -302,19 +302,13 @@ proc clientIp*(request: Request): string {.raises: [], gcsafe.} =
   ## The resolved client address: `request.remoteAddress` unless the request
   ## arrived from a trusted proxy with a valid `X-Forwarded-For`. Resolved once
   ## per request and cached until the pooled request is reused.
-  if request.impl.clientIpCached:
-    return request.impl.cachedClientIp
-  request.impl.clientIpCached = true
-  if request.impl.server == nil:
-    request.impl.cachedClientIp = request.remoteAddress
-  else:
-    request.impl.cachedClientIp = resolveClientIp(
-      request.remoteAddress,
-      request.headers,
-      request.impl.server.impl.trustedCidrs,
-      request.impl.server.impl.trustUnixPeer
-    )
-  request.impl.cachedClientIp
+  if not request.claimClientIp():
+    return request.clientIpCache
+  let trust = request.proxyTrust
+  request.clientIpCache = resolveClientIp(
+    request.remoteAddress, request.headers, trust.cidrs, trust.unixPeer
+  )
+  request.clientIpCache
 
 proc validateOrigin*(
   request: Request,

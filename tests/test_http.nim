@@ -38,7 +38,7 @@ let server = newServer(handler)
 
 var requesterThread: Thread[void]
 
-proc requesterProc() =
+proc requesterProc() {.thread.} =
   server.waitUntilReady()
 
   block:
@@ -77,6 +77,5 @@ proc requesterProc() =
 
 createThread(requesterThread, requesterProc)
 
-# Start the server
 server.serve(Port(8081))
 joinThread(requesterThread)

@@ -6,8 +6,8 @@
 ##
 ## Recorded site counts:
 ##   withLock ...sendQueueLock:        10
-##   withLock ...responseQueueLock:     6
-## When a count changes, audit docs/CONCURRENCY.md (Lock hierarchy) and update
+##   withLock ...responseQueueLock:     8
+## When a count changes, review docs/CONCURRENCY.md (Lock hierarchy) and update
 ## the constants below in the same commit.
 ##
 ## Scope: checks direct parenthesized calls (including UFCS) and withLock blocks.
@@ -20,14 +20,13 @@
 ## Python str semantics so results match the former tests/lock_order_lint.py.
 
 import std/[algorithm, options, os, sets, strutils, unicode]
-from ./quality_gate import cmpParts, pyIsSpace, pyIsWord, pyReadText,
-  pyStrip
-from ./nim_lexer import parseNimLines
+from ./nim_lexer import cmpParts, parseNimLines, pyIsSpace, pyIsWord,
+  pyReadText, pyStrip
 
 const
   Root* = currentSourcePath().parentDir.parentDir
   ExpectedSendSites* = 10
-  ExpectedResponseSites* = 6
+  ExpectedResponseSites* = 8
   SanctionedProc = "dispatchStream"
   SanctionedFile = "stream_registry.nim"
   LockNames = ["sendQueueLock", "responseQueueLock"]
@@ -201,7 +200,7 @@ proc checkLockOrder*(root = Root, expectedSend = some(ExpectedSendSites),
     result.violations.add "site count changed: sendQueueLock " & $result.sendSites &
       " (expected " & expectedText(expectedSend) & "), responseQueueLock " &
       $result.responseSites & " (expected " & expectedText(expectedResponse) &
-      "); re-audit docs/CONCURRENCY.md (Lock hierarchy) and update expected counts"
+      "); review docs/CONCURRENCY.md (Lock hierarchy) and update expected counts"
 
 proc runLint*(root = Root): tuple[code: int, stdout: string] =
   let (violations, sendSites, responseSites) = checkLockOrder(root)

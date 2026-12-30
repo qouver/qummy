@@ -2,8 +2,8 @@
 ## RFC 9457 problem-detail helpers. SSE framing follows the HTML EventSource
 ## algorithm (one `data:` line per payload line).
 
-import ./private/[common, http_parse, log_escape, server_types, stream_registry,
-  response_io], webby/[httpheaders, queryparams]
+import ./private/[common, http_parse, log_escape, request_log, server_types,
+  stream_registry, response_io], webby/[httpheaders, queryparams]
 
 proc respondText*(
   request: Request,
@@ -54,7 +54,7 @@ proc redirect*(
   ## to build an absolute `location` itself; this does not rewrite the scheme
   ## or host from `X-Forwarded-Proto`/`X-Forwarded-Host`.
   if not validLocation(location):
-    request.impl.server.log(
+    request.log(
       ErrorLevel,
       "Refusing redirect with invalid Location header value"
     )
@@ -67,9 +67,9 @@ proc startSse*(
   request: Request,
   headers: sink HttpHeaders = emptyHttpHeaders()
 ): ResponseStream {.raises: [], gcsafe.} =
-  ## Starts a `text/event-stream` chunked response. Send events with
-  ## `sendEvent`, keep the connection warm with `sendComment`, and end with
-  ## `finish`.
+  ## Starts a `text/event-stream` response, chunked on HTTP/1.1 and
+  ## close-delimited on HTTP/1.0. Send events with `sendEvent`, keep the
+  ## connection warm with `sendComment`, and end with `finish`.
   headers["Content-Type"] = "text/event-stream"
   headers["Cache-Control"] = "no-cache"
   headers["X-Accel-Buffering"] = "no"

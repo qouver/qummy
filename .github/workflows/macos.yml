@@ -7,6 +7,14 @@ on:
   push:
     branches: [main]
   pull_request:
+    # Same paths as bsd-check.yml. Docs-only pull requests skip this job.
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'qummy.nimble'
+      - '.github/workflows/macos.yml'
+      - '.github/actions/setup-nim-deps/action.yml'
+      - '.github/actions/setup-nim-deps/pins.txt'
   workflow_dispatch:
   schedule:
     - cron: '23 4 * * 1'  # Monday 04:23 UTC, weekly macOS check
@@ -16,7 +24,8 @@ permissions:
 
 concurrency:
   group: macos-${{ github.ref }}
-  cancel-in-progress: true
+  # Only pull requests cancel superseded runs; each main commit keeps its record.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   macos:

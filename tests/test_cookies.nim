@@ -2,7 +2,7 @@
 ## server would otherwise emit a silently-ignored cookie for, or a character
 ## that would let a caller-controlled value break out of its header line.
 
-import qummy, qummy/cookies, ./raw_tcp
+import qummy, qummy/cookies {.all.}, ./raw_tcp
 import std/strutils
 
 template raisesValueError(expr: untyped) =
@@ -16,9 +16,35 @@ block parseSkipsMalformedPairsAndKeepsFirst:
   doAssert parseCookies("") == @[]
   doAssert parseCookies("  a = 1 ;  b = 2 ") == @[("a", "1"), ("b", "2")]
   # A value that is not a cookie-octet is dropped rather than passed through.
-  doAssert parseCookies("a=\"quoted\"") == @[]
   doAssert parseCookies("a=va,lue") == @[]
   doAssert parseCookies("a=b") == @[("a", "b")]
+
+block parseAcceptsQuotedValues:
+  # DQUOTEs around a valid value are stripped and the value is kept.
+  doAssert parseCookies("a=\"quoted\"") == @[("a", "quoted")]
+  doAssert parseCookies("session=\"abc\"; b=2") == @[("session", "abc"), ("b", "2")]
+  doAssert parseCookies("a=\"\"") == @[("a", "")]
+  # Quotes do not widen the value: an inner space or a stray quote drops the pair.
+  doAssert parseCookies("a=\"b c\"") == @[]
+  doAssert parseCookies("a=\"b") == @[]
+  doAssert parseCookies("a=b\"") == @[]
+  # Formatting stays strict and never emits quotes.
+  raisesValueError(formatSetCookie(newCookie("a", "\"abc\"")))
+
+block dedupeChecksEachPairOnce:
+  var header: string
+  for i in 0 ..< 1200:
+    header.add "c" & $i & "=" & $i & "; "
+  cookieNameChecks = 0
+  let parsed = parseCookies(header)
+  doAssert parsed.len == 1200
+  doAssert parsed[1199] == ("c1199", "1199")
+  # One check per pair. The nested scan made about 720,000 checks here.
+  doAssert cookieNameChecks <= 1200, $cookieNameChecks
+  # A repeated name later in the header never replaces the first value.
+  let withRepeat = parseCookies(header & "c5=late")
+  doAssert withRepeat.len == 1200
+  doAssert withRepeat[5] == ("c5", "5")
 
 block formatEmitsOnlyThePartsThatWereSet:
   doAssert formatSetCookie(newCookie("a", "1")) ==
@@ -37,7 +63,7 @@ block formatEmitsOnlyThePartsThatWereSet:
     "a=1; Path=/; HttpOnly; Secure; SameSite=Strict"
   doAssert formatSetCookie(newCookie("a", "1", domain = "example.test")).contains(
     "Domain=example.test")
-  # P1-14: direct Cookie(...) defaults maxAge = -1 (no accidental Max-Age=0).
+  # Direct Cookie(...) defaults maxAge = -1 (no accidental Max-Age=0).
   let direct = Cookie(name: "sid", value: "abc")
   doAssert direct.maxAge == -1
   let directFormatted = formatSetCookie(direct)
@@ -45,7 +71,7 @@ block formatEmitsOnlyThePartsThatWereSet:
   doAssert not directFormatted.contains("Max-Age=0"), directFormatted
 
 block defaultCookieIsSecure:
-  # 0.14.0: every default cookie carries Secure; opting out is explicit.
+  # Every default cookie carries Secure; opting out is explicit.
   doAssert newCookie("a", "1").secure
   doAssert Cookie(name: "a", value: "1").secure
   doAssert formatSetCookie(newCookie("a", "1")).contains("; Secure")
@@ -64,7 +90,7 @@ block browserRejectedCombinationsRaise:
     newCookie("__Host-a", "1", secure = false)))
   raisesValueError(formatSetCookie(
     newCookie("__Secure-a", "1", secure = false)))
-  # P2-11: RFC 6265bis ASCII case-insensitive prefix enforcement.
+  # RFC 6265bis ASCII case-insensitive prefix enforcement.
   raisesValueError(formatSetCookie(
     newCookie("__host-a", "1", secure = false)))
   raisesValueError(formatSetCookie(
@@ -113,7 +139,7 @@ block headerInjectionIsRejected:
     newCookie("a", "1", domain = "example.test\x7f")))
   raisesValueError(formatSetCookie(
     newCookie("a", "1", domain = "example.test\t")))
-  # P2-11: Non-ASCII bytes (>= 0x80) in Path/Domain are rejected.
+  # Non-ASCII bytes (>= 0x80) in Path/Domain are rejected.
   raisesValueError(formatSetCookie(
     newCookie("a", "1", path = "/caf\xC3\xA9")))
   raisesValueError(formatSetCookie(
@@ -165,7 +191,7 @@ block deleteCookieExpiresImmediately:
     bad.deleteCookie("__Host-session", domain = "example.test")
   doAssertRaises(ValueError):
     bad.deleteCookie("__Host-session", path = "/sub")
-  # P2-11: Case-insensitive __host- / __SECURE- auto-Secure in deleteCookie.
+  # Case-insensitive __host- / __SECURE- auto-Secure in deleteCookie.
   var lowerHost: HttpHeaders
   lowerHost.deleteCookie("__host-session", secure = false)
   doAssert lowerHost["Set-Cookie"].contains("; Secure")
@@ -209,7 +235,7 @@ proc clientProc() {.thread.} =
       "Cookie: a=1; b=2; c=3\r\n\r\n")
     doAssert bodyOf(raw) == "a=1,b=2,c=3", raw
 
-  # P1-14: Multiple Cookie header lines are all parsed with first-wins dedup.
+  # Multiple Cookie header lines are all parsed with first-wins dedup.
   block multipleCookieHeadersAreAllParsed:
     let raw = exchange(port,
       "GET /all HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" &

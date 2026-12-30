@@ -50,6 +50,16 @@ block trustedProxyPeelsRightToLeft:
     "10.0.0.5", headers, @[parseCidr("10.0.0.0/8")]
   ) == "1.2.3.4"
 
+block clientIpIsCachedPerRequest:
+  # A request without a server trusts no proxy, and its first answer sticks.
+  var raw: RequestObj
+  raw.remoteAddress = "10.0.0.5"
+  raw.headers["X-Forwarded-For"] = "1.2.3.4"
+  let request = addr raw
+  doAssert request.clientIp() == "10.0.0.5"
+  raw.remoteAddress = "10.9.9.9"
+  doAssert request.clientIp() == "10.0.0.5"
+
 block spoofedPrefixIsNotTrusted:
   var headers: HttpHeaders
   # An attacker prepared "9.9.9.9" on the left; the proxy appended real peer.

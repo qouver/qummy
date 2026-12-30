@@ -4,6 +4,7 @@ when not defined(qummyNoWorkers):
 include qummy
 import qummy/private/[http_parse, http_conn, ws_conn]
 import std/[algorithm, deques, os, random, tables]
+import fuzz_mutate
 from std/strutils import toLowerAscii
 from std/times import getTime, toUnix
 
@@ -13,32 +14,89 @@ echo "fuzz_recv seed: ", seed
 
 const iterations = 1000
 
+proc inlineConfig(): ServerConfig =
+  ## Passes validate() without worker threads. Requests run inline, so no
+  ## lane queue is left to read.
+  result = defaultServerConfig()
+  result.workerThreads = 0
+  result.inlineHandler = true
+
+proc newLaneServer(
+  handler: RequestHandler,
+  websocketHandler: WebSocketHandler = nil
+): Server =
+  ## Zero workers with requests queued on the lane, so the fuzzer drives the
+  ## queue by hand. validate() rejects this shape by design, so the harness
+  ## builds the server directly. Single-threaded here, so no lane lock is needed.
+  var config = defaultServerConfig()
+  config.workerThreads = 0
+  allocServer(handler, websocketHandler, nil, config)
+
 proc popLaneTask(server: Server): WorkerTask =
-  ## qummyNoWorkers runs no worker threads, so the fuzzer drives the lane
-  ## queue by hand. Single-threaded here, so no lane lock is needed.
   server.impl.lanes[0].queue.popFirst()
+
+proc afterRecvHttp(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+): bool {.raises: [].} =
+  ## Drives reactor 0, the reactor this harness runs against.
+  let reactor = server.impl.reactors[0]
+  var pendingTasks: seq[PendingRequest]
+  result = reactor.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
+  reactor.flushPendingTasks(pendingTasks)
+
+proc afterRecvWebSocket(
+  server: Server,
+  clientSocket: SocketHandle,
+  dataEntry: DataEntry
+): bool {.raises: [IOSelectorsException].} =
+  ## Drives reactor 0, the reactor this harness runs against.
+  server.impl.reactors[0].afterRecvWebSocket(clientSocket, dataEntry)
 
 proc replayHandler(request: Request) =
   discard
 
+proc corpusPaths(): seq[string] =
+  let dir = currentSourcePath().parentDir / "corpus" / "recv"
+  doAssert dirExists(dir), "missing corpus directory: " & dir
+  for path in walkFiles(dir / "*"):
+    result.add path
+  result.sort()
+  doAssert result.len > 0, "empty corpus directory: " & dir
+
+proc feedRecv(input: string) =
+  ## One receive pass through the HTTP entry point, shared by replay and mutation.
+  let dataEntry = DataEntry(kind: ClientSocketEntry)
+  dataEntry.recvBuf = input
+  dataEntry.bytesReceived = input.len
+  let server = newServer(replayHandler, config = inlineConfig())
+  discard server.afterRecvHttp(1.SocketHandle, dataEntry)
+  server.close()
+
 proc replayCorpus() =
   ## Replay every committed seed before the random loops, so an input that
   ## once found a bug runs again on every CI run.
-  let dir = currentSourcePath().parentDir / "corpus" / "recv"
-  doAssert dirExists(dir), "missing corpus directory: " & dir
-  var paths: seq[string]
-  for path in walkFiles(dir / "*"):
-    paths.add path
-  paths.sort()
-  doAssert paths.len > 0, "empty corpus directory: " & dir
-  for path in paths:
+  for path in corpusPaths():
     echo "Replaying recv corpus seed: ", path.extractFilename
-    let dataEntry = DataEntry(kind: ClientSocketEntry)
-    dataEntry.recvBuf = readFile(path)
-    dataEntry.bytesReceived = dataEntry.recvBuf.len
-    let server = newServer(replayHandler)
-    discard server.afterRecvHttp(1.SocketHandle, dataEntry)
-    server.close()
+    feedRecv(readFile(path))
+
+const
+  MutationSeed = 126'i64 ## Fixed, so a failing mutant reproduces on the next run.
+  MutantsPerSeed = 256
+
+proc mutateCorpus() =
+  ## Feed seeded mutants of every committed seed to the same entry point, so
+  ## inputs a few edits away from a seed run on every CI run.
+  var seeds: seq[string]
+  for path in corpusPaths():
+    seeds.add readFile(path)
+  var rng = initRand(MutationSeed)
+  echo "Mutating recv corpus seeds: ", MutantsPerSeed, " per seed"
+  for input in seeds:
+    for _ in 0 ..< MutantsPerSeed:
+      let donor = seeds[rng.rand(seeds.high)]
+      feedRecv(rng.mutate(input, donor))
 
 proc randomWhitespace(): string =
   let len = rand(0 ..< 10)
@@ -51,6 +109,7 @@ proc randomAsciiString(): string =
     result &= rand(33 .. 126).char
 
 replayCorpus()
+mutateCorpus()
 
 block:
   echo "Fuzzing headerContainsToken"
@@ -116,7 +175,6 @@ block:
     for i in 0 ..< iterations:
       let dataEntry = DataEntry(kind: ClientSocketEntry)
 
-      # Add request line
       var
         httpMethod = randomAsciiString()
         uri = randomAsciiString()
@@ -135,7 +193,6 @@ block:
         dataEntry.recvBuf.add(randomAsciiString())
       dataEntry.recvBuf.add("\r\n")
 
-      # Add headers
       var headers: seq[string]
       if isHttp11:
         # RFC 9112 3.2: an HTTP/1.1 request carries exactly one Host
@@ -155,7 +212,7 @@ block:
       dataEntry.bytesReceived = dataEntry.recvBuf.len
 
       let
-        server = newServer(handler)
+        server = newLaneServer(handler)
         clientSocket = 1.SocketHandle
         closingConnection = server.afterRecvHttp(
           clientSocket,
@@ -200,13 +257,12 @@ block:
 
       dataEntry.recvBuf.add(encoded)
 
-      # Add some junk the end
       dataEntry.recvBuf.setLen(dataEntry.recvBuf.len + rand(0 ..< 10))
 
       dataEntry.bytesReceived = dataEntry.recvBuf.len
 
       let
-        server = newServer(handler)
+        server = newLaneServer(handler)
         clientSocket = 1.SocketHandle
         closingConnection = server.afterRecvHttp(
           clientSocket,
@@ -236,7 +292,6 @@ block:
       dataEntry.recvBuf.add("\r\n")
       dataEntry.recvBuf.add(body)
 
-      # Add some junk the end
       dataEntry.recvBuf.setLen(dataEntry.recvBuf.len + rand(0 ..< 10))
 
       dataEntry.bytesReceived = dataEntry.recvBuf.len
@@ -244,7 +299,7 @@ block:
       block:
         # Not truncated
         let
-          server = newServer(handler)
+          server = newLaneServer(handler)
           clientSocket = 1.SocketHandle
           closingConnection = server.afterRecvHttp(
             clientSocket,
@@ -267,7 +322,7 @@ block:
         dataEntry.bytesReceived = dataEntry.recvBuf.len
 
         let
-          server = newServer(handler)
+          server = newServer(handler, config = inlineConfig())
           clientSocket = 1.SocketHandle
         discard server.afterRecvHttp(
           clientSocket,
@@ -306,13 +361,12 @@ block:
 
       dataEntry.recvBuf.add(frame)
 
-      # Add some junk the end
       dataEntry.recvBuf.setLen(dataEntry.recvBuf.len + rand(0 ..< 10))
 
       dataEntry.bytesReceived = dataEntry.recvBuf.len
 
       let
-        server = newServer(handler, websocketHandler)
+        server = newLaneServer(handler, websocketHandler)
         clientSocket = 1.SocketHandle
         websocket = initWebSocket(WebSocketInternalObj(server: server, clientSocket: clientSocket))
 
@@ -337,7 +391,7 @@ block:
       let dataEntry = DataEntry(kind: ClientSocketEntry)
 
       let
-        server = newServer(handler, websocketHandler)
+        server = newLaneServer(handler, websocketHandler)
         clientSocket = 1.SocketHandle
         websocket = initWebSocket(WebSocketInternalObj(server: server, clientSocket: clientSocket))
 
@@ -346,7 +400,6 @@ block:
 
       var combined: string
 
-      # 1 or more continuations
       let numContinuations = rand(2 ..< 10)
       for j in 0 ..< numContinuations:
         var payload = randomAsciiString()
@@ -360,7 +413,6 @@ block:
           rand(0 .. 255).uint8
         ]
 
-        # Mask the payload
         for i in 0 ..< payload.len:
           let j = i mod 4
           payload[i] = (payload[i].uint8 xor mask[j]).char

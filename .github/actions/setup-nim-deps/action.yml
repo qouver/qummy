@@ -26,11 +26,33 @@ runs:
       with:
         path: .nim_runtime
         key: ${{ runner.os }}-${{ runner.arch }}-nim-build-${{ inputs.nim-version }}-${{ hashFiles('.github/actions/setup-nim-deps/action.yml') }}
+    # Linux x64 skips this action and installs the pinned archive below, because
+    # this action downloads its compiler without a checksum.
     - uses: jiro4989/setup-nim-action@ffdfa74c59695df1548c2048caf44dc1c60220a3 # v2.5.2
-      if: runner.os != 'macOS' || steps.nim-build-cache.outputs.cache-hit != 'true'
+      if: (runner.os == 'macOS' && steps.nim-build-cache.outputs.cache-hit != 'true') || (runner.os != 'macOS' && !(runner.os == 'Linux' && runner.arch == 'X64'))
       with:
         nim-version: ${{ inputs.nim-version }}
         repo-token: ${{ github.token }}
+    # The SHA-256 is the value nim-lang.org publishes for this archive. The musl
+    # job's NIM_SHA256 covers the source tarball, a different file, so it cannot be reused.
+    - name: Install the pinned Nim archive (Linux x64)
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      shell: bash
+      env:
+        NIM_VERSION: ${{ inputs.nim-version }}
+        NIM_LINUX_X64_SHA256: 0ee5b16e81852a956d4fddb4aa44b5958c645c992132fa43be45f489573ee325
+      run: |
+        set -euo pipefail
+        if [ "$NIM_VERSION" != "2.4.2" ]; then
+          echo "no pinned SHA-256 for Nim $NIM_VERSION; add one beside NIM_LINUX_X64_SHA256" >&2
+          exit 1
+        fi
+        archive="nim-$NIM_VERSION-linux_x64.tar.xz"
+        curl -sSfL -o "$RUNNER_TEMP/$archive" "https://nim-lang.org/download/$archive"
+        echo "$NIM_LINUX_X64_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+        tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/nim-$NIM_VERSION/bin" >> "$GITHUB_PATH"
+        echo "$HOME/.nimble/bin" >> "$GITHUB_PATH"
     # The upstream action also puts its bin directory on PATH; a cache hit
     # skips that action, so add the same entries here.
     - name: Use restored Nim compiler (macOS)

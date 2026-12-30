@@ -16,7 +16,7 @@ suite "requirements lint":
 
   test "derives id families from registry":
     let lookup = loadRegistry(Root / "docs" / "REQUIREMENTS.md")
-    check lookup.len == 91
+    check lookup.len == 90
     let families = idFamilies(lookup)
     check citations("AUD-SEC-04", families).len > 0
     check citations("SR-1", families).len == 0

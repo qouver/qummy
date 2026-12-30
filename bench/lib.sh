@@ -1,12 +1,23 @@
 #!/bin/sh
 # Shared plumbing for bench/run.sh, bench/run_api.sh and bench/paired_ab.sh.
 #
-# Sourced, never executed. Callers set PORT, SERVER_PID, RSS_SAMPLER_PID and
-# SKIPPED, and may set BENCH_TAG to prefix die() messages.
+# Sourced, never executed. Callers set BIN, PORT, ROOT, SERVER_PID,
+# RSS_SAMPLER_PID and SKIPPED, and may set BENCH_TAG to prefix die() messages.
 
 die() {
   echo "${BENCH_TAG:-bench}: $*" >&2
   exit 1
+}
+
+# cleanup: EXIT trap body. Stops the server and the RSS sampler, then removes
+# the scratch directory.
+cleanup() {
+  stop_rss_sampler
+  if [ -n "$SERVER_PID" ]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  rm -rf "$BIN"
 }
 
 stop_rss_sampler() {
@@ -115,6 +126,44 @@ reject_non2xx() {
 
 skip() {
   printf '| %s | %s |\n' "$1" "$2" >> "$SKIPPED"
+}
+
+# build_nim <src> <name> <mm> <threads> [define...]: one benchmark build into
+# $BIN. Always opts out of -d:useMalloc so the run measures Nim's per-thread
+# allocator; httpbeast 0.4.1 also dies at startup under it.
+build_nim() {
+  src=$1
+  name=$2
+  mm=$3
+  threads=$4
+  shift 4
+  nim c --hints:off -d:release "$@" --undef:useMalloc --mm:"$mm" \
+    --threads:"$threads" -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
+}
+
+# cpu_model: the CPU brand string for the machine table, or "unknown".
+cpu_model() {
+  cpu=
+  if [ "$(uname -s)" = Darwin ]; then
+    cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
+  else
+    cpu=$(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
+  fi
+  printf '%s\n' "${cpu:-unknown}"
+}
+
+# cpu_count: the online CPU count for the machine table.
+cpu_count() {
+  nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo unknown
+}
+
+# worktree_state: "dirty" when a benchmark input has uncommitted changes.
+worktree_state() {
+  if [ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble bench/servers bench/api_mix.lua bench/lib.sh)" ]; then
+    echo clean
+  else
+    echo dirty
+  fi
 }
 
 # --- host load guard -------------------------------------------------------

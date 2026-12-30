@@ -12,14 +12,14 @@
 ##
 ## It also checks that every copy of a tested dependency pin (docs table,
 ## workflows, bench scripts, docs) agrees with the single list in
-## `.github/actions/setup-nim-deps/pins.txt` (DOC-003, DEP-007), and that
+## `.github/actions/setup-nim-deps/pins.txt`, and that
 ## every pin carries a vetted commit SHA the docs table repeats.
 ##
 ## Run: `nim r --hints:off tests/requirements_lint.nim`. Text handling follows
 ## Python str semantics so results match the former tests/requirements_lint.py.
 
 import std/[algorithm, os, sequtils, sets, strutils, tables, unicode]
-from ./quality_gate import pyReadText, pySplitLines, pyStrip
+from ./nim_lexer import pyReadText, pySplitLines, pyStrip
 
 const
   Root* = currentSourcePath().parentDir.parentDir

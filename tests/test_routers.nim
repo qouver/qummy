@@ -310,120 +310,128 @@ proc testWildcardBeforeStatic() =
 
 testWildcardBeforeStatic()
 
-proc testMethodMismatchPrecedence() =
-  # Method mismatch across dynamic and static routes in both orders.
-  var
-    router: Router
-    hit = 0
-    captured = ""
+type
+  MethodMismatchState = ref object
+    hit: int
+    captured: string
+
+proc addMethodMismatchRoutes(router: var Router, st: MethodMismatchState) =
 
   router.notFoundHandler = proc(request: Request) =
-    hit = 404
+    st.hit = 404
   router.methodNotAllowedHandler = proc(request: Request) =
-    hit = 405
+    st.hit = 405
   router.errorHandler = proc(request: Request, e: ref Exception) =
     raise e
 
   # Dynamic before static with different method
   router.get("/items/@id", proc(request: Request) =
-    hit = 1
-    captured = request.pathParams["id"]
+    st.hit = 1
+    st.captured = request.pathParams["id"]
   )
   router.post("/items/new", proc(request: Request) =
-    hit = 2
+    st.hit = 2
     doAssert request.pathParams.len == 0
   )
 
   # Static before dynamic with different method, then shadowed static after
   router.get("/health", proc(request: Request) =
-    hit = 3
+    st.hit = 3
     doAssert request.pathParams.len == 0
   )
-  router.post("/*", proc(request: Request) = hit = 4)
+  router.post("/*", proc(request: Request) = st.hit = 4)
   router.delete("/health", proc(request: Request) =
-    hit = 5
+    st.hit = 5
     doAssert request.pathParams.len == 0
   )
 
   # Unshadowed static with multiple methods around an unrelated dynamic route
   router.get("/sub/static", proc(request: Request) =
-    hit = 6
+    st.hit = 6
     doAssert request.pathParams.len == 0
   )
-  router.get("/sub/static", proc(request: Request) = hit = 99) # Duplicate shadowed by first
+  router.get("/sub/static", proc(request: Request) = st.hit = 99) # Duplicate shadowed by first
   router.post("/other/@slug", proc(request: Request) =
-    hit = 7
-    captured = request.pathParams["slug"]
+    st.hit = 7
+    st.captured = request.pathParams["slug"]
   )
   router.post("/sub/static", proc(request: Request) =
-    hit = 8
+    st.hit = 8
     doAssert request.pathParams.len == 0
   )
 
-  let routerHandler = router.toHandler()
-  let request = newTestRequest()
-  defer: freeTestRequest(request)
-
+proc checkMethodMismatch(routerHandler: RequestHandler, request: Request, st: MethodMismatchState) =
   request.httpMethod = "GET"
   request.path = "/items/new"
   routerHandler(request)
-  doAssert hit == 1 and captured == "new"
+  doAssert st.hit == 1 and st.captured == "new"
 
   request.httpMethod = "POST"
   request.path = "/items/new"
   routerHandler(request)
-  doAssert hit == 2
+  doAssert st.hit == 2
 
   request.httpMethod = "DELETE"
   request.path = "/items/new"
   routerHandler(request)
-  doAssert hit == 405
+  doAssert st.hit == 405
 
   # Stale pathParams must be cleared when a static route matches next
   request.httpMethod = "GET"
   request.path = "/items/42"
   routerHandler(request)
-  doAssert hit == 1 and request.pathParams["id"] == "42"
+  doAssert st.hit == 1 and request.pathParams["id"] == "42"
 
   request.httpMethod = "GET"
   request.path = "/sub/static"
   routerHandler(request)
-  doAssert hit == 6 and request.pathParams.len == 0
+  doAssert st.hit == 6 and request.pathParams.len == 0
 
   request.httpMethod = "POST"
   request.path = "/sub/static"
   routerHandler(request)
-  doAssert hit == 8
+  doAssert st.hit == 8
 
   request.httpMethod = "DELETE"
   request.path = "/sub/static"
   routerHandler(request)
-  doAssert hit == 405
+  doAssert st.hit == 405
 
   request.httpMethod = "GET"
   request.path = "/health"
   routerHandler(request)
-  doAssert hit == 3
+  doAssert st.hit == 3
 
   request.httpMethod = "POST"
   request.path = "/health"
   routerHandler(request)
-  doAssert hit == 4
+  doAssert st.hit == 4
 
   request.httpMethod = "DELETE"
   request.path = "/health"
   routerHandler(request)
-  doAssert hit == 5
+  doAssert st.hit == 5
 
   request.httpMethod = "PUT"
   request.path = "/health"
   routerHandler(request)
-  doAssert hit == 405
+  doAssert st.hit == 405
 
   request.httpMethod = "POST"
   request.path = "/other/hello"
   routerHandler(request)
-  doAssert hit == 7 and captured == "hello"
+  doAssert st.hit == 7 and st.captured == "hello"
+
+proc testMethodMismatchPrecedence() =
+  # Method mismatch across dynamic and static routes in both orders.
+  var
+    router: Router
+  let st = MethodMismatchState(hit: 0, captured: "")
+  addMethodMismatchRoutes(router, st)
+  let routerHandler = router.toHandler()
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
+  checkMethodMismatch(routerHandler, request, st)
 
 testMethodMismatchPrecedence()
 
@@ -614,98 +622,107 @@ proc testConcurrentDispatch() =
 
 testConcurrentDispatch()
 
-proc testMultiWildcardAndParamReset() =
-  var
-    router: Router
-    hit = 0
-    seenParamsLen = -1
-    capturedId = ""
+type
+  MultiWildcardState = ref object
+    hit: int
+    seenParamsLen: int
+    capturedId: string
+
+proc addMultiWildcardRoutes(router: var Router, st: MultiWildcardState) =
 
   router.notFoundHandler = proc(request: Request) =
-    hit = 404
-    seenParamsLen = request.pathParams.len
+    st.hit = 404
+    st.seenParamsLen = request.pathParams.len
   router.methodNotAllowedHandler = proc(request: Request) =
-    hit = 405
-    seenParamsLen = request.pathParams.len
+    st.hit = 405
+    st.seenParamsLen = request.pathParams.len
   router.errorHandler = proc(request: Request, e: ref Exception) =
     raise e
 
-  router.get("/**/a/b", proc(request: Request) = hit = 1)
-  router.get("/x/y/a", proc(request: Request) = hit = 2)
-  router.get("/prefix/**/mid/**", proc(request: Request) = hit = 3)
+  router.get("/**/a/b", proc(request: Request) = st.hit = 1)
+  router.get("/x/y/a", proc(request: Request) = st.hit = 2)
+  router.get("/prefix/**/mid/**", proc(request: Request) = st.hit = 3)
   router.get("/@id/only-get", proc(request: Request) =
-    hit = 4
-    capturedId = request.pathParams["id"]
+    st.hit = 4
+    st.capturedId = request.pathParams["id"]
   )
 
-  let routerHandler = router.toHandler()
-  let request = newTestRequest()
-  defer: freeTestRequest(request)
+proc checkMultiWildcard(routerHandler: RequestHandler, request: Request, st: MultiWildcardState) =
   request.httpMethod = "GET"
 
   # /**/a/b must not match /x/y/a (nor shadow the later static /x/y/a route)
   request.path = "/x/y/a"
   routerHandler(request)
-  doAssert hit == 2
+  doAssert st.hit == 2
 
   request.path = "/z/y/a"
   routerHandler(request)
-  doAssert hit == 404 and seenParamsLen == 0
+  doAssert st.hit == 404 and st.seenParamsLen == 0
 
   request.path = "/a/b"
   routerHandler(request)
-  doAssert hit == 404 and seenParamsLen == 0
+  doAssert st.hit == 404 and st.seenParamsLen == 0
 
   request.path = "/x/a/b"
   routerHandler(request)
-  doAssert hit == 1
+  doAssert st.hit == 1
 
   request.path = "/x/y/a/b"
   routerHandler(request)
-  doAssert hit == 1
+  doAssert st.hit == 1
 
   # /prefix/**/mid/** must require >= 1 segment for the trailing **
   request.path = "/prefix/one/two/mid"
   routerHandler(request)
-  doAssert hit == 404 and seenParamsLen == 0
+  doAssert st.hit == 404 and st.seenParamsLen == 0
 
   request.path = "/prefix/mid/tail"
   routerHandler(request)
-  doAssert hit == 404 and seenParamsLen == 0
+  doAssert st.hit == 404 and st.seenParamsLen == 0
 
   request.path = "/prefix/one/mid/tail"
   routerHandler(request)
-  doAssert hit == 3
+  doAssert st.hit == 3
 
   request.path = "/prefix/one/two/mid/tail/more"
   routerHandler(request)
-  doAssert hit == 3
+  doAssert st.hit == 3
 
   # Failed dynamic route must not leak partial pathParams to 404 or 405
   request.httpMethod = "GET"
   request.path = "/123/other"
   routerHandler(request)
-  doAssert hit == 404 and seenParamsLen == 0 and request.pathParams.len == 0
+  doAssert st.hit == 404 and st.seenParamsLen == 0 and request.pathParams.len == 0
 
   request.httpMethod = "POST"
   request.path = "/123/only-get"
   routerHandler(request)
-  doAssert hit == 405 and seenParamsLen == 0 and request.pathParams.len == 0
+  doAssert st.hit == 405 and st.seenParamsLen == 0 and request.pathParams.len == 0
 
   request.httpMethod = "GET"
   request.path = "/123/only-get"
   routerHandler(request)
-  doAssert hit == 4 and capturedId == "123"
+  doAssert st.hit == 4 and st.capturedId == "123"
 
   # Invalid path after a dynamic match must also clear stale pathParams
   request.path = ""
   routerHandler(request)
-  doAssert hit == 404 and seenParamsLen == 0 and request.pathParams.len == 0
+  doAssert st.hit == 404 and st.seenParamsLen == 0 and request.pathParams.len == 0
+
+proc testMultiWildcardAndParamReset() =
+  var
+    router: Router
+  let st = MultiWildcardState(hit: 0, seenParamsLen: -1, capturedId: "")
+  addMultiWildcardRoutes(router, st)
+  let routerHandler = router.toHandler()
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
+  checkMultiWildcard(routerHandler, request, st)
 
 testMultiWildcardAndParamReset()
 
 proc testMultiWildcardBacktracking() =
-  # P1-12: ** backtracking on repeated segments, partial-wildcard suffixes,
+  # ** backtracking on repeated segments, partial-wildcard suffixes,
   # param rollback, static shadowing, and 405 fallback detection.
   var
     router: Router
@@ -781,41 +798,40 @@ proc testMultiWildcardBacktracking() =
 
 testMultiWildcardBacktracking()
 
-proc testMount() =
-  # QW-6: router.mount / group.mount snapshot copies, prefix validation,
-  # path params, and 405 Allow on mounted paths.
-  var
-    router: Router
-    hit = 0
-    captured = ""
-    seenAllow = ""
+type
+  MountState = ref object
+    hit: int
+    captured: string
+    seenAllow: string
+
+proc addMountRoutes(router: var Router, st: MountState) =
 
   router.notFoundHandler = proc(request: Request) =
-    hit = 404
+    st.hit = 404
   router.methodNotAllowedHandler = proc(request: Request) =
-    hit = 405
-    seenAllow = request.allowedMethods()
+    st.hit = 405
+    st.seenAllow = request.allowedMethods()
   router.errorHandler = proc(request: Request, e: ref Exception) =
     raise e
 
   var users: Router
-  users.get("/", proc(request: Request) = hit = 1)
+  users.get("/", proc(request: Request) = st.hit = 1)
   users.get("/@id", proc(request: Request) =
-    hit = 2
-    captured = request.pathParams["id"]
+    st.hit = 2
+    st.captured = request.pathParams["id"]
   )
-  users.post("/@id", proc(request: Request) = hit = 3)
+  users.post("/@id", proc(request: Request) = st.hit = 3)
 
   router.mount("/users", users)
   doAssert router.routeCount() == 3
 
   # Snapshot semantics: routes added after mount do not appear.
-  users.get("/late", proc(request: Request) = hit = 99)
+  users.get("/late", proc(request: Request) = st.hit = 99)
   doAssert router.routeCount() == 3
 
   # Nested mount through a group.
   var admin: Router
-  admin.get("/stats", proc(request: Request) = hit = 4)
+  admin.get("/stats", proc(request: Request) = st.hit = 4)
   router.group("/api", proc(g: var RouteGroup) =
     g.mount("/v1", admin)
   )
@@ -823,45 +839,43 @@ proc testMount() =
 
   # Mounting at the root keeps the sub-router paths unchanged.
   var rootSub: Router
-  rootSub.get("/rooted", proc(request: Request) = hit = 5)
+  rootSub.get("/rooted", proc(request: Request) = st.hit = 5)
   router.mount("/", rootSub)
 
   # Mounting an empty router is a no-op.
   var empty: Router
   router.mount("/empty", empty)
 
-  let routerHandler = router.toHandler()
-  let request = newTestRequest()
-  defer: freeTestRequest(request)
+proc checkMount(routerHandler: RequestHandler, request: Request, router: var Router, st: MountState) =
   request.httpMethod = "GET"
 
   request.path = "/users"
   routerHandler(request)
-  doAssert hit == 1
+  doAssert st.hit == 1
 
   request.path = "/users/42"
   routerHandler(request)
-  doAssert hit == 2 and captured == "42"
+  doAssert st.hit == 2 and st.captured == "42"
 
   request.path = "/users/late"
   routerHandler(request)
   # The /@id pattern matches one segment, so "late" resolves to it; the
   # post-mount /late route itself was never copied (routeCount above).
-  doAssert hit == 2 and captured == "late"
+  doAssert st.hit == 2 and st.captured == "late"
 
   request.path = "/api/v1/stats"
   routerHandler(request)
-  doAssert hit == 4
+  doAssert st.hit == 4
 
   request.path = "/rooted"
   routerHandler(request)
-  doAssert hit == 5
+  doAssert st.hit == 5
 
   # 405 Allow on a mounted path lists every mounted method.
   request.httpMethod = "DELETE"
   request.path = "/users/42"
   routerHandler(request)
-  doAssert hit == 405 and seenAllow == "GET, POST", seenAllow
+  doAssert st.hit == 405 and st.seenAllow == "GET, POST", st.seenAllow
 
   # Prefix validation raises QummyError (unified with joinRoutePath / addRoute).
   var other: Router
@@ -873,6 +887,18 @@ proc testMount() =
     doAssertRaises QummyError:
       g.mount("v1", other)
   )
+
+proc testMount() =
+  # QW-6: router.mount / group.mount snapshot copies, prefix validation,
+  # path params, and 405 Allow on mounted paths.
+  var
+    router: Router
+  let st = MountState(hit: 0, captured: "", seenAllow: "")
+  addMountRoutes(router, st)
+  let routerHandler = router.toHandler()
+  let request = newTestRequest()
+  defer: freeTestRequest(request)
+  checkMount(routerHandler, request, router, st)
 
 testMount()
 

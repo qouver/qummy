@@ -17,7 +17,7 @@ proc noopWsHandler(
 proc noopLogHandler(level: LogLevel, args: varargs[string]) {.gcsafe.} =
   discard
 
-# 1. Defaults match documented production settings.
+# Defaults match documented production settings.
 block:
   let cfg = defaultServerConfig()
   doAssert cfg.workerThreads == max(countProcessors() * 10, 1)
@@ -42,7 +42,7 @@ block:
   cfg.validate()
   echo "  defaultServerConfig(): ok"
 
-# 1b. CONS-002: the zero value carries the declared defaults. Only the two
+# The zero value carries the declared defaults. Only the two
 # CPU-dependent thread counts stay 0 (Nim evaluates field defaults at compile
 # time), so ServerConfig() alone fails validate on ioThreads.
 block:
@@ -61,7 +61,7 @@ block:
   doAssert RateLimitConfig() == defaultRateLimitConfig()
   echo "  T() == defaultT() for every config type: ok"
 
-# 2. Field overrides on defaultServerConfig(), the only constructor left.
+# Field overrides on defaultServerConfig(), the only constructor left.
 block:
   var cfg = defaultServerConfig()
   cfg.workerThreads = 2
@@ -92,7 +92,7 @@ block:
   cfg.validate()
   echo "  field overrides on defaultServerConfig() + 0-disabled timeouts/bounds: ok"
 
-# 4. workerThreads = 0 is valid when inlineHandler = true, and ServerObj nests config.
+# workerThreads = 0 is valid when inlineHandler = true, and ServerObj nests config.
 block:
   var cfg = defaultServerConfig()
   cfg.workerThreads = 0
@@ -105,7 +105,7 @@ block:
   s.close()
   echo "  workerThreads=0 with inlineHandler=true + server.config nesting: ok"
 
-# 5. Non-ambiguous newServer call shapes.
+# Non-ambiguous newServer call shapes.
 block:
   var oneWorker = defaultServerConfig()
   oneWorker.workerThreads = 1
@@ -142,7 +142,7 @@ block:
   s9.close()
   echo "  newServer() & newInlineServer() call shapes: ok"
 
-# 6. Fail-closed validation rejects every invalid bound and negative/NaN timeout.
+# Fail-closed validation rejects every invalid bound and negative/NaN timeout.
 block:
   doAssertRaises QummyError:
     discard newServer(nil)
@@ -169,8 +169,15 @@ block:
   expectInvalid(ioThreads, -2)
   expectInvalid(ioThreads, int(high(uint16)) + 1)
   expectInvalid(workerThreads, -1)
-  when not defined(qummyNoWorkers):
-    expectInvalid(workerThreads, 0)
+  expectInvalid(workerThreads, 0)
+  block:
+    # validate() decides this alone, whatever test defines are set.
+    var cfg = defaultServerConfig()
+    cfg.workerThreads = 0
+    doAssertRaises QummyError:
+      cfg.validate()
+    cfg.inlineHandler = true
+    cfg.validate()
   expectInvalid(maxConnections, -1)
   expectInvalid(maxQueuedTasks, -1)
   expectInvalid(maxQueuedBytes, -1)
@@ -201,13 +208,12 @@ block:
     cfg.validate()
     cfg.compressionThreshold = -1
     expectInvalidConfig(cfg)
-  when not defined(qummyNoWorkers):
-    doAssertRaises QummyError:
-      var cfg = defaultServerConfig()
-      cfg.workerThreads = 0
-      cfg.inlineHandler = true
-      let s = newServer(noopHandler, noopWsHandler, config = cfg)
-      s.close()
+  doAssertRaises QummyError:
+    var cfg = defaultServerConfig()
+    cfg.workerThreads = 0
+    cfg.inlineHandler = true
+    let s = newServer(noopHandler, noopWsHandler, config = cfg)
+    s.close()
   echo "  fail-closed validate() & newServer() rejections: ok"
 
 echo "test_server_config: OK"

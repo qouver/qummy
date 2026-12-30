@@ -62,7 +62,8 @@ or `+Inf` timeout (`0.0` explicitly disables a timeout), invalid bounds, or
 Calling `request.respond(...)` a second time after a non-1xx response (or after
 `startStream` / `upgradeToWebSocket`) now logs at `InfoLevel` and returns
 immediately instead of writing a second response on the wire. This protects
-keep-alive pipelining in middleware chains.
+keep-alive pipelining in middleware chains. The log level became `ErrorLevel`
+in 0.13.0; see [Predictability updates](#predictability-updates-newinlineserver-and-duplicate-response-log-level).
 
 ### 3. `Router.routes` is now private and `405` emits `Allow`
 
@@ -453,6 +454,41 @@ change is required.
 let entries = request.decodeMultipartToDir(MultipartConfig(tempDir: dir))
 router.use(requestIdMiddleware(RequestIdConfig(headerName: "X-Trace-Id")))
 ```
+
+## Upgrading from 0.15.x to 0.16.0
+
+0.16.0 changes how WebSocket handlers see Ping frames and the inbound byte cap.
+Neither change alters a signature, so the code still compiles. Check these
+items if your handlers reply to Ping or release state in `onClose`.
+
+### WebSocket Ping is answered by the library
+
+Each Ping now gets a Pong with the same payload (RFC 6455 5.5.2). The handler
+still receives the Ping event. An application that also replies with a Pong
+makes each Ping get two Pongs, so remove the reply. Before (0.15.x):
+
+```nim
+of MessageEvent:
+  if message.kind == Ping:
+    websocket.send("", Pong)
+```
+
+In 0.16.0 that branch needs no code for Ping. Delete the reply and keep any
+other handling of the event.
+
+### WebSocket closed by the inbound byte cap
+
+When the inbound byte cap closes a WebSocket, the handler now receives exactly
+one `onClose`, after the events it already got. No message event and no
+`onError` follows. A handler that frees per-connection state in `onClose` now
+frees it on this path too. Check any code that assumed this path sent no close
+event.
+
+### Connection dropped from a full awaiting-dispatch table
+
+A WebSocket dropped because the awaiting-dispatch table is full still receives
+no `onClose`. The peer gets close 1013. This limitation remains in 0.16.0, so
+do not rely on `onClose` alone to release state for such a connection.
 
 ## One release at a time
 

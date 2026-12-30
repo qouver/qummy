@@ -124,120 +124,136 @@ var preCfg = defaultStaticDirConfig()
 preCfg.precompressedBrotli = true
 preCfg.precompressedGzip = true
 
+proc brotliPreferredAndHeaders() =
+  let raw = exchange(portPrecompressed,
+    "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+    "Accept-Encoding: br, gzip\r\nConnection: close\r\n\r\n")
+  doAssert raw.startsWith("HTTP/1.1 200"), raw
+  doAssert headerValue(raw, "Content-Encoding") == "br", raw
+  doAssert headerValue(raw, "Vary") == "Accept-Encoding", raw
+  doAssert headerValue(raw, "Content-Type") ==
+    "text/javascript; charset=utf-8", raw
+  doAssert bodyOf(raw) == "BR-APP-JS", raw
+  let etag = headerValue(raw, "ETag")
+  doAssert etag.startsWith("W/\"") and etag.endsWith("-br\""), etag
+
+  # The identity and br validators never collide, and 304 works per coding.
+  let identity = exchange(portPrecompressed,
+    "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  let identityEtag = headerValue(identity, "ETag")
+  doAssert identityEtag.len > 0 and identityEtag != etag, identity
+  doAssert headerValue(identity, "Vary") == "Accept-Encoding", identity
+  let notModified = exchange(portPrecompressed,
+    "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+    "Accept-Encoding: br\r\nIf-None-Match: " & etag &
+    "\r\nConnection: close\r\n\r\n")
+  doAssert notModified.startsWith("HTTP/1.1 304"), notModified
+  let identityMiss = exchange(portPrecompressed,
+    "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+    "If-None-Match: " & etag & "\r\nConnection: close\r\n\r\n")
+  doAssert identityMiss.startsWith("HTTP/1.1 200"), identityMiss
+
+proc gzipWhenBrotliRefusedOrAbsent() =
+  let q0 = exchange(portPrecompressed,
+    "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+    "Accept-Encoding: br;q=0, gzip;q=1\r\nConnection: close\r\n\r\n")
+  doAssert headerValue(q0, "Content-Encoding") == "gzip", q0
+  doAssert bodyOf(q0) == "GZ-APP-JS", q0
+  # br accepted but the .br sidecar is missing: fall to the .gz sidecar.
+  let fallback = exchange(portPrecompressed,
+    "GET /static/only-gz.txt HTTP/1.1\r\nHost: localhost\r\n" &
+    "Accept-Encoding: br, gzip\r\nConnection: close\r\n\r\n")
+  doAssert headerValue(fallback, "Content-Encoding") == "gzip", fallback
+  doAssert bodyOf(fallback) == "GZ-ONLY", fallback
+  doAssert headerValue(fallback, "Content-Type") ==
+    "text/plain; charset=utf-8", fallback
+
+proc identityAndMissingSidecarFallback() =
+  let identity = exchange(portPrecompressed,
+    "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+    "Accept-Encoding: identity\r\nConnection: close\r\n\r\n")
+  doAssert headerValue(identity, "Content-Encoding") == "", identity
+  doAssert bodyOf(identity) == "console.log('identity')", identity
+  doAssert headerValue(identity, "Vary") == "Accept-Encoding", identity
+
+  let noHeader = exchange(portPrecompressed,
+    "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  doAssert bodyOf(noHeader) == "console.log('identity')", noHeader
+
+  let noSidecar = exchange(portPrecompressed,
+    "GET /static/hello.txt HTTP/1.1\r\nHost: localhost\r\n" &
+    "Accept-Encoding: br, gzip\r\nConnection: close\r\n\r\n")
+  doAssert noSidecar.startsWith("HTTP/1.1 200"), noSidecar
+  doAssert headerValue(noSidecar, "Content-Encoding") == "", noSidecar
+  doAssert headerValue(noSidecar, "Vary") == "Accept-Encoding", noSidecar
+  doAssert bodyOf(noSidecar) == "hello world", noSidecar
+
+proc rangeAlwaysServedFromIdentity() =
+  let raw = exchange(portPrecompressed,
+    "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+    "Accept-Encoding: br, gzip\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n")
+  doAssert raw.startsWith("HTTP/1.1 206"), raw
+  doAssert headerValue(raw, "Content-Encoding") == "", raw
+  doAssert headerValue(raw, "Vary") == "Accept-Encoding", raw
+  doAssert bodyOf(raw) == "cons", raw
+
+proc indexFileSidecar() =
+  let raw = exchange(portPrecompressed,
+    "GET /static/sub/ HTTP/1.1\r\nHost: localhost\r\n" &
+    "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
+  doAssert raw.startsWith("HTTP/1.1 200"), raw
+  doAssert headerValue(raw, "Content-Encoding") == "br", raw
+  doAssert bodyOf(raw) == "BR-INDEX", raw
+
+proc sidecarDirectoryNeverServedAsCoding() =
+  # dirside.js.br/ is a directory with an index file; it must not be
+  # resolved as the br sidecar of dirside.js.
+  let raw = exchange(portPrecompressed,
+    "GET /static/dirside.js HTTP/1.1\r\nHost: localhost\r\n" &
+    "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
+  doAssert raw.startsWith("HTTP/1.1 200"), raw
+  doAssert headerValue(raw, "Content-Encoding") == "", raw
+  doAssert bodyOf(raw) == "dirside identity", raw
+
+proc sidecarSymlinksNeverEscapeContainment() =
+  for path in ["/static/escape.txt", "/static/dotlink.txt"]:
+    let raw = exchange(portPrecompressed,
+      "GET " & path & " HTTP/1.1\r\nHost: localhost\r\n" &
+      "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
+    doAssert raw.startsWith("HTTP/1.1 200"), path & " -> " & raw
+    doAssert headerValue(raw, "Content-Encoding") == "", path & " -> " & raw
+    doAssert not raw.contains("DOTFILE-SECRET"), path
+    # The `.br` sidecar is a symlink to /etc/hosts, which always names localhost.
+    doAssert not bodyOf(raw).contains("localhost"), path
+    doAssert bodyOf(raw).endsWith("identity"), path & " -> " & raw
+
+proc headOnSidecar() =
+  let raw = exchange(portPrecompressed,
+    "HEAD /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
+    "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
+  doAssert raw.startsWith("HTTP/1.1 200"), raw
+  doAssert headerValue(raw, "Content-Encoding") == "br", raw
+  doAssert headerValue(raw, "Content-Length") == $len("BR-APP-JS"), raw
+  doAssert bodyOf(raw) == "", raw
+
 proc clientPrecompressedProc() {.thread.} =
   serverPrecompressed.waitUntilReady()
 
-  block brotliPreferredAndHeaders:
-    let raw = exchange(portPrecompressed,
-      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
-      "Accept-Encoding: br, gzip\r\nConnection: close\r\n\r\n")
-    doAssert raw.startsWith("HTTP/1.1 200"), raw
-    doAssert headerValue(raw, "Content-Encoding") == "br", raw
-    doAssert headerValue(raw, "Vary") == "Accept-Encoding", raw
-    doAssert headerValue(raw, "Content-Type") ==
-      "text/javascript; charset=utf-8", raw
-    doAssert bodyOf(raw) == "BR-APP-JS", raw
-    let etag = headerValue(raw, "ETag")
-    doAssert etag.startsWith("W/\"") and etag.endsWith("-br\""), etag
+  brotliPreferredAndHeaders()
 
-    # The identity and br validators never collide, and 304 works per coding.
-    let identity = exchange(portPrecompressed,
-      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    let identityEtag = headerValue(identity, "ETag")
-    doAssert identityEtag.len > 0 and identityEtag != etag, identity
-    doAssert headerValue(identity, "Vary") == "Accept-Encoding", identity
-    let notModified = exchange(portPrecompressed,
-      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
-      "Accept-Encoding: br\r\nIf-None-Match: " & etag &
-      "\r\nConnection: close\r\n\r\n")
-    doAssert notModified.startsWith("HTTP/1.1 304"), notModified
-    let identityMiss = exchange(portPrecompressed,
-      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
-      "If-None-Match: " & etag & "\r\nConnection: close\r\n\r\n")
-    doAssert identityMiss.startsWith("HTTP/1.1 200"), identityMiss
+  gzipWhenBrotliRefusedOrAbsent()
 
-  block gzipWhenBrotliRefusedOrAbsent:
-    let q0 = exchange(portPrecompressed,
-      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
-      "Accept-Encoding: br;q=0, gzip;q=1\r\nConnection: close\r\n\r\n")
-    doAssert headerValue(q0, "Content-Encoding") == "gzip", q0
-    doAssert bodyOf(q0) == "GZ-APP-JS", q0
-    # br accepted but the .br sidecar is missing: fall to the .gz sidecar.
-    let fallback = exchange(portPrecompressed,
-      "GET /static/only-gz.txt HTTP/1.1\r\nHost: localhost\r\n" &
-      "Accept-Encoding: br, gzip\r\nConnection: close\r\n\r\n")
-    doAssert headerValue(fallback, "Content-Encoding") == "gzip", fallback
-    doAssert bodyOf(fallback) == "GZ-ONLY", fallback
-    doAssert headerValue(fallback, "Content-Type") ==
-      "text/plain; charset=utf-8", fallback
+  identityAndMissingSidecarFallback()
 
-  block identityAndMissingSidecarFallback:
-    let identity = exchange(portPrecompressed,
-      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
-      "Accept-Encoding: identity\r\nConnection: close\r\n\r\n")
-    doAssert headerValue(identity, "Content-Encoding") == "", identity
-    doAssert bodyOf(identity) == "console.log('identity')", identity
-    doAssert headerValue(identity, "Vary") == "Accept-Encoding", identity
+  rangeAlwaysServedFromIdentity()
 
-    let noHeader = exchange(portPrecompressed,
-      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-    doAssert bodyOf(noHeader) == "console.log('identity')", noHeader
+  indexFileSidecar()
 
-    let noSidecar = exchange(portPrecompressed,
-      "GET /static/hello.txt HTTP/1.1\r\nHost: localhost\r\n" &
-      "Accept-Encoding: br, gzip\r\nConnection: close\r\n\r\n")
-    doAssert noSidecar.startsWith("HTTP/1.1 200"), noSidecar
-    doAssert headerValue(noSidecar, "Content-Encoding") == "", noSidecar
-    doAssert headerValue(noSidecar, "Vary") == "Accept-Encoding", noSidecar
-    doAssert bodyOf(noSidecar) == "hello world", noSidecar
+  sidecarDirectoryNeverServedAsCoding()
 
-  block rangeAlwaysServedFromIdentity:
-    let raw = exchange(portPrecompressed,
-      "GET /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
-      "Accept-Encoding: br, gzip\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n")
-    doAssert raw.startsWith("HTTP/1.1 206"), raw
-    doAssert headerValue(raw, "Content-Encoding") == "", raw
-    doAssert headerValue(raw, "Vary") == "Accept-Encoding", raw
-    doAssert bodyOf(raw) == "cons", raw
+  sidecarSymlinksNeverEscapeContainment()
 
-  block indexFileSidecar:
-    let raw = exchange(portPrecompressed,
-      "GET /static/sub/ HTTP/1.1\r\nHost: localhost\r\n" &
-      "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
-    doAssert raw.startsWith("HTTP/1.1 200"), raw
-    doAssert headerValue(raw, "Content-Encoding") == "br", raw
-    doAssert bodyOf(raw) == "BR-INDEX", raw
-
-  block sidecarDirectoryNeverServedAsCoding:
-    # dirside.js.br/ is a directory with an index file; it must not be
-    # resolved as the br sidecar of dirside.js.
-    let raw = exchange(portPrecompressed,
-      "GET /static/dirside.js HTTP/1.1\r\nHost: localhost\r\n" &
-      "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
-    doAssert raw.startsWith("HTTP/1.1 200"), raw
-    doAssert headerValue(raw, "Content-Encoding") == "", raw
-    doAssert bodyOf(raw) == "dirside identity", raw
-
-  block sidecarSymlinksNeverEscapeContainment:
-    for path in ["/static/escape.txt", "/static/dotlink.txt"]:
-      let raw = exchange(portPrecompressed,
-        "GET " & path & " HTTP/1.1\r\nHost: localhost\r\n" &
-        "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
-      doAssert raw.startsWith("HTTP/1.1 200"), path & " -> " & raw
-      doAssert headerValue(raw, "Content-Encoding") == "", path & " -> " & raw
-      doAssert not raw.contains("DOTFILE-SECRET"), path
-      # The `.br` sidecar is a symlink to /etc/hosts, which always names localhost.
-      doAssert not bodyOf(raw).contains("localhost"), path
-      doAssert bodyOf(raw).endsWith("identity"), path & " -> " & raw
-
-  block headOnSidecar:
-    let raw = exchange(portPrecompressed,
-      "HEAD /static/app.js HTTP/1.1\r\nHost: localhost\r\n" &
-      "Accept-Encoding: br\r\nConnection: close\r\n\r\n")
-    doAssert raw.startsWith("HTTP/1.1 200"), raw
-    doAssert headerValue(raw, "Content-Encoding") == "br", raw
-    doAssert headerValue(raw, "Content-Length") == $len("BR-APP-JS"), raw
-    doAssert bodyOf(raw) == "", raw
+  headOnSidecar()
 
   echo "  precompressed sidecars: ok"
   serverPrecompressed.close()

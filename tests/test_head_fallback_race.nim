@@ -1,4 +1,4 @@
-## BP-001: with autoHead on and a later fallback route matching the same path,
+## With autoHead on and a later fallback route matching the same path,
 ## HEAD defers to the static GET handler. Many workers take that path at once
 ## against one shared closure environment, so the dispatch must not touch the
 ## environment's reference count. Run under ThreadSanitizer to see a race.

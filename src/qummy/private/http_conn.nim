@@ -1,38 +1,12 @@
 ## Internal HTTP/1.1 connection parser, request materialization, and receive
 ## dispatch.
 
-import common, http_request_parse as requestParse, response_io, server_types,
-  stream_registry, workers, std/nativesockets
+import common, http_request_parse as requestParse, recv_buffer, response_io,
+  server_types, stream_registry, workers, std/nativesockets
 
-proc consumeRecvBuf*(
-  dataEntry: DataEntry,
-  consumed: int
-) {.inline, raises: [], gcsafe.} =
-  ## Shifts unread bytes in `recvBuf` left by `consumed` bytes.
-  let bytesRemaining = dataEntry.bytesReceived - consumed
-  if bytesRemaining > 0:
-    moveMem( # overlap-shift-guard
-      dataEntry.recvBuf[0].addr,
-      dataEntry.recvBuf[consumed].addr,
-      bytesRemaining
-    )
-  dataEntry.bytesReceived = bytesRemaining
+export recv_buffer # keeps the helpers reachable under their old module path
 
-proc growCapped*(
-  buf: var string,
-  used, need, cap: int
-) {.inline, raises: [], gcsafe.} =
-  ## Grows `buf` to hold `need` bytes, keeping its first `used` bytes. Doubles
-  ## for amortisation but clamps at `cap` into an exact allocation: setLen adds
-  ## its own geometric slack, which let a buffer reach 2x the cap.
-  if buf.len >= need:
-    return
-  var grown = newString(min(max(buf.len * 2, need), cap))
-  if used > 0:
-    copyMem(grown[0].addr, buf[0].addr, used)
-  buf = move grown
-
-proc popRequest*(
+proc popRequest(
   reactor: Reactor,
   clientSocket: SocketHandle,
   dataEntry: DataEntry
@@ -148,6 +122,19 @@ proc applyCompleteBody(
   elif verdict.consumed > 0:
     dataEntry.consumeRecvBuf(verdict.consumed)
 
+const maxLeadingCrlf = 4 # Bounds a CRLF flood; a longer run still gets 400
+
+proc skipLeadingCrlf(dataEntry: DataEntry) {.inline, raises: [], gcsafe.} =
+  ## RFC 9112 2.2: empty lines before a request-line may be ignored. The count
+  ## is per request, so a run split across reads is bounded too.
+  if dataEntry.requestState.headersParsed:
+    return # Body bytes follow; never drop them
+  while dataEntry.bytesReceived >= 2 and
+      dataEntry.requestState.leadingCrlf < maxLeadingCrlf and
+      dataEntry.recvBuf[0] == '\r' and dataEntry.recvBuf[1] == '\n':
+    dataEntry.consumeRecvBuf(2)
+    inc dataEntry.requestState.leadingCrlf
+
 proc parseRequests*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -170,6 +157,7 @@ proc parseRequests*(
     return prWaitForData
 
   let server = reactor.server
+  dataEntry.skipLeadingCrlf()
   let hadHead = dataEntry.requestState.headersParsed
   let verdict = requestParse.parseRequest(
     dataEntry.recvBuf, dataEntry.bytesReceived, dataEntry.requestState,
@@ -209,15 +197,4 @@ proc afterRecvHttp*(
     false
   of prWaitForData, prRejected:
     false
-
-proc afterRecvHttp*(
-  server: Server,
-  clientSocket: SocketHandle,
-  dataEntry: DataEntry
-): bool {.raises: [].} =
-  ## Direct-test overload used by `tests/fuzz_recv.nim`.
-  let reactor = server.impl.reactors[0]
-  var pendingTasks: seq[PendingRequest]
-  result = reactor.afterRecvHttp(clientSocket, dataEntry, pendingTasks)
-  reactor.flushPendingTasks(pendingTasks)
 

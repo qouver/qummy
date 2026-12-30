@@ -29,73 +29,83 @@ let server = newServer(handler, websocketHandler)
 
 var requesterThread: Thread[void]
 
+proc version13UpgradeAcceptValueShape() =
+  # Guard: version 13 upgrades and gets the RFC 6455 accept value shape.
+  let socket = openTcpSocket(port)
+  try:
+    let head = socket.handshake()
+    doAssert head.startsWith("HTTP/1.1 101"), repr(head)
+    doAssert "Upgrade: websocket" in head, repr(head)
+    doAssert "Sec-WebSocket-Accept: " in head, repr(head)
+    echo "  version 13: 101 with Upgrade and Sec-WebSocket-Accept"
+  finally:
+    socket.close()
+
+proc noSelectedSubprotocolLeavesHandshake() =
+  # RFC 6455 4.2.2 step 4: the handler selects a subprotocol through
+  # request.responseHeaders; it must be one the client offered.
+  # Guard: no selection leaves the 101 byte-identical, offered or not.
+  var plainHead: string
+  let socket = openTcpSocket(port)
+  try:
+    plainHead = socket.handshake()
+    doAssert "Sec-WebSocket-Protocol" notin plainHead, repr(plainHead)
+  finally:
+    socket.close()
+  let offered = openTcpSocket(port)
+  try:
+    let head = offered.handshake(
+      extraHeaders = "Sec-WebSocket-Protocol: chat, superchat\r\n")
+    doAssert head == plainHead, repr(head) & " != " & repr(plainHead)
+    echo "  no selection: 101 unchanged"
+  finally:
+    offered.close()
+
+proc offeredSubprotocolEchoedOn101() =
+  let socket = openTcpSocket(port)
+  try:
+    let head = socket.handshake(extraHeaders =
+      "Sec-WebSocket-Protocol: chat, superchat\r\nX-Select: superchat\r\n")
+    doAssert head.startsWith("HTTP/1.1 101"), repr(head)
+    doAssert "Sec-WebSocket-Protocol: superchat\r\n" in head, repr(head)
+    echo "  offered subprotocol: echoed on the 101"
+  finally:
+    socket.close()
+
+proc unofferedSubprotocolRefused() =
+  let socket = openTcpSocket(port)
+  try:
+    let head = socket.handshake(extraHeaders =
+      "Sec-WebSocket-Protocol: chat\r\nX-Select: mqtt\r\n")
+    doAssert head.startsWith("HTTP/1.1 400"), repr(head)
+    echo "  unoffered subprotocol: 400, no upgrade"
+  finally:
+    socket.close()
+
+proc unsupportedVersionGets426() =
+  let socket = openTcpSocket(port)
+  try:
+    let head = socket.handshake(version = "8")
+    # RFC 6455 4.2.2: 426 Upgrade Required plus the version we do speak.
+    doAssert head.startsWith("HTTP/1.1 426"), repr(head)
+    doAssert "Sec-WebSocket-Version: 13" in head, repr(head)
+    doAssert "Connection: close" in head, repr(head)
+    echo "  version 8: 426 with Sec-WebSocket-Version: 13"
+  finally:
+    socket.close()
+
 proc requesterProc() =
   server.waitUntilReady()
 
-  block:
-    # Guard: version 13 upgrades and gets the RFC 6455 accept value shape.
-    let socket = openTcpSocket(port)
-    try:
-      let head = socket.handshake()
-      doAssert head.startsWith("HTTP/1.1 101"), repr(head)
-      doAssert "Upgrade: websocket" in head, repr(head)
-      doAssert "Sec-WebSocket-Accept: " in head, repr(head)
-      echo "  version 13: 101 with Upgrade and Sec-WebSocket-Accept"
-    finally:
-      socket.close()
+  version13UpgradeAcceptValueShape()
 
-  # RFC 6455 4.2.2 step 4: the handler selects a subprotocol through
-  # request.responseHeaders; it must be one the client offered.
-  var plainHead: string
-  block:
-    # Guard: no selection leaves the 101 byte-identical, offered or not.
-    let socket = openTcpSocket(port)
-    try:
-      plainHead = socket.handshake()
-      doAssert "Sec-WebSocket-Protocol" notin plainHead, repr(plainHead)
-    finally:
-      socket.close()
-    let offered = openTcpSocket(port)
-    try:
-      let head = offered.handshake(
-        extraHeaders = "Sec-WebSocket-Protocol: chat, superchat\r\n")
-      doAssert head == plainHead, repr(head) & " != " & repr(plainHead)
-      echo "  no selection: 101 unchanged"
-    finally:
-      offered.close()
+  noSelectedSubprotocolLeavesHandshake()
 
-  block:
-    let socket = openTcpSocket(port)
-    try:
-      let head = socket.handshake(extraHeaders =
-        "Sec-WebSocket-Protocol: chat, superchat\r\nX-Select: superchat\r\n")
-      doAssert head.startsWith("HTTP/1.1 101"), repr(head)
-      doAssert "Sec-WebSocket-Protocol: superchat\r\n" in head, repr(head)
-      echo "  offered subprotocol: echoed on the 101"
-    finally:
-      socket.close()
+  offeredSubprotocolEchoedOn101()
 
-  block:
-    let socket = openTcpSocket(port)
-    try:
-      let head = socket.handshake(extraHeaders =
-        "Sec-WebSocket-Protocol: chat\r\nX-Select: mqtt\r\n")
-      doAssert head.startsWith("HTTP/1.1 400"), repr(head)
-      echo "  unoffered subprotocol: 400, no upgrade"
-    finally:
-      socket.close()
+  unofferedSubprotocolRefused()
 
-  block:
-    let socket = openTcpSocket(port)
-    try:
-      let head = socket.handshake(version = "8")
-      # RFC 6455 4.2.2: 426 Upgrade Required plus the version we do speak.
-      doAssert head.startsWith("HTTP/1.1 426"), repr(head)
-      doAssert "Sec-WebSocket-Version: 13" in head, repr(head)
-      doAssert "Connection: close" in head, repr(head)
-      echo "  version 8: 426 with Sec-WebSocket-Version: 13"
-    finally:
-      socket.close()
+  unsupportedVersionGets426()
 
   # AUD-SEC-09: non-GET method, HTTP/1.0, and non-16-byte Sec-WebSocket-Key
   # must answer 400 cleanly (never 101 or 500).

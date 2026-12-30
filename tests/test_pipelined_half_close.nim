@@ -2,7 +2,7 @@
 ## the peer's requests, so every request sent before it is still answered.
 ## Leftover bytes that cannot complete a request close the connection at once.
 
-import qummy, ./raw_tcp
+import qummy, ./raw_tcp, ./harness
 import std/nativesockets
 when defined(posix):
   import std/posix
@@ -17,13 +17,9 @@ when defined(posix):
   proc handler(request: Request) {.gcsafe.} =
     request.respond(200, body = "[" & request.path & "]")
 
-  proc serveProc() {.thread.} =
-    server.serve(port)
-
   server = newServer(handler)
-  var serveThread: Thread[void]
-  createThread(serveThread, serveProc)
-  server.waitUntilReady()
+  var serveThread: Thread[ServeThreadArgs]
+  serveInThread(serveThread, server, port)
 
   block: # (a) two coalesced GETs, then half-close: both are answered.
     let client = openTcpSocket(port)

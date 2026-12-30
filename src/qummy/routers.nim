@@ -1,4 +1,5 @@
-import ./private/common, ./private/server_types, ./private/response_io,
+import ./private/common, ./private/request_log, ./private/server_types,
+  ./private/response_io,
   std/[strutils, tables, typetraits], webby/[httpheaders, queryparams]
 
 export queryparams, allowedMethods, server_types.Middleware,
@@ -382,7 +383,7 @@ proc dispatchMiddlewareStep(
   let nextProc: RequestHandler = proc(r: Request) {.gcsafe.} =
     if nextCalled:
       if r != nil and r.impl.server != nil:
-        r.impl.server.log(
+        r.log(
           DebugLevel,
           "Ignoring duplicate next() call in middleware"
         )
@@ -628,8 +629,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
 
   let dispatchHandler: RequestHandler = proc(request: Request) {.gcsafe.} =
     ## All requests arrive here to be routed
-    if request.impl.allowMethods.len > 0:
-      request.impl.allowMethods.setLen(0)
+    request.setAllowedMethods("")
 
     template notFound() =
       request.pathParams.clear()
@@ -678,7 +678,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
                 break
           matchedSomeRoute = true
           if not entry.hasLaterFallback:
-            request.impl.allowMethods = entry.allowHeader
+            request.setAllowedMethods(entry.allowHeader)
             methodNotAllowed()
             return
           for pair in entry.handlers:
@@ -727,7 +727,7 @@ proc toHandler*(router: Router): RequestHandler {.raises: [].} =
               return
 
       if matchedSomeRoute:
-        request.impl.allowMethods = allowed.join(", ")
+        request.setAllowedMethods(allowed.join(", "))
         methodNotAllowed()
       else:
         notFound()

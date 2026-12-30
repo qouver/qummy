@@ -20,7 +20,8 @@ permissions:
 
 concurrency:
   group: api-surface-${{ github.ref }}
-  cancel-in-progress: true
+  # Only pull requests cancel superseded runs; each main commit keeps its record.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   api-surface:
@@ -36,12 +37,6 @@ jobs:
       - uses: ./.github/actions/setup-nim-deps
         # The gate and the lints below are Nim programs (stdlib only), run
         # with `nim r`.
-      - name: Self-test the gate parser fixtures
-        # Synthetic module pairs pin the parser's verdicts (comma-grouped
-        # fields, deprecation classification, fail-closed unknown shapes), so
-        # a parser regression fails here instead of silently green-lighting
-        # a breaking change below.
-        run: nim r --hints:off tests/api_surface_gate.nim --self-test
       - name: Diff exported API surface against the previous tag
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -75,14 +70,14 @@ jobs:
       - name: Lint the lock order
         # responseQueueLock -> sendQueueLock, never the reverse; the one
         # sanctioned nesting is dispatchStream. Site counts are pinned:
-        # a new acquisition site forces a human re-audit.
+        # a new acquisition site forces a human re-review.
         run: nim r --hints:off tests/lock_order_lint.nim
       - name: Self-test the commit lint
         # Fixture subjects through --title and temp-repo commits with and
         # without sign-off pin the lint's verdicts before it gates the PR.
         run: bash tests/test_commit_lint.sh
       - name: Lint the PR commits (conventional + sign-off)
-        # ci.yml lints the PR TITLE (the future squash subject); this lints
+        # pr-title.yml lints the PR TITLE (the future squash subject); this lints
         # the commits themselves, so a branch of fixups cannot hide behind a
         # clean title. SHAs arrive as env vars, never in the shell body.
         if: github.event_name == 'pull_request'

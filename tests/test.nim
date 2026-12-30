@@ -86,7 +86,7 @@ block:
   doAssertRaises ValueError:
     discard strictParseHex("11111111111111111")
 
-block: # P2-06: 64-bit WebSocket frame header length encoding & hex digit bound
+block: # 64-bit WebSocket frame header length encoding & hex digit bound
   let hdr64 = encodeFrameHeader(0x2, 70_000)
   doAssert hdr64.len == 10
   doAssert hdr64[0].uint8 == 0x82'u8

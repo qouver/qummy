@@ -39,14 +39,6 @@ SERVER_PID=
 RSS_SAMPLER_PID=
 LOG=
 
-cleanup() {
-  stop_rss_sampler
-  if [ -n "$SERVER_PID" ]; then
-    kill "$SERVER_PID" 2>/dev/null || true
-    wait "$SERVER_PID" 2>/dev/null || true
-  fi
-  rm -rf "$BIN"
-}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
@@ -242,26 +234,6 @@ measure() {
   stop_server
 }
 
-build_nim() {
-  src=$1
-  name=$2
-  mm=$3
-  threads=$4
-  workload=$5
-  # `-d:sleep10` is the only difference between the two workloads for a given
-  # server: one source, built twice. Nothing else in the build changes.
-  define=
-  if [ "$workload" = sleep10 ]; then
-    define="-d:sleep10"
-  fi
-  # httpbeast 0.4.1 dies with SIGSEGV at startup under -d:useMalloc, so every
-  # benchmark build opts out explicitly. The tests, `nimble test` and the CI
-  # sanitizer jobs keep their own -d:useMalloc from tests/config.nims.
-  # shellcheck disable=SC2086
-  nim c --hints:off -d:release $define --undef:useMalloc --mm:"$mm" \
-    --threads:"$threads" -o:"$BIN/$name" "$src" >>"$BIN/build.log" 2>&1
-}
-
 # --- workloads -------------------------------------------------------------
 #
 # sleep10: the upstream benchmark. Every server sleeps 10 ms per request, so
@@ -273,6 +245,12 @@ run_workload() {
   workload=$1
   dir=$ROOT/bench/servers
   echo "bench: workload $workload from $dir" >&2
+  # `-d:sleep10` is the only difference between the two workloads for a given
+  # server: one source, built twice. Nothing else in the build changes.
+  define=
+  if [ "$workload" = sleep10 ]; then
+    define="-d:sleep10"
+  fi
 
   # One source per server, built once per workload; the table label keeps the
   # historical `wrk_` name for the sleep10 rows so old tables still line up.
@@ -290,7 +268,8 @@ run_workload() {
     else
       label="$name"
     fi
-    if ! build_nim "$src" "$bin" "$mm" "$threads" "$workload"; then
+    # shellcheck disable=SC2086 # define is empty or a single -d: word
+    if ! build_nim "$src" "$bin" "$mm" "$threads" $define; then
       skip "$label ($workload)" "build failed on this machine"
       continue
     fi
@@ -358,17 +337,10 @@ run_workload plain
 
 # --- record the machine, then the table -----------------------------------
 
-cpu=
-if [ "$(uname -s)" = Darwin ]; then
-  cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
-else
-  cpu=$(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
-fi
-[ -n "$cpu" ] || cpu=unknown
-nproc=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo unknown)
 subject=$(git -C "$ROOT" log -1 --format=%s "$SHA")
-tree=clean
-[ -z "$(git -C "$ROOT" status --porcelain -- src tests qummy.nimble bench/servers bench/api_mix.lua bench/lib.sh)" ] || tree=dirty
+cpu=$(cpu_model)
+nproc=$(cpu_count)
+tree=$(worktree_state)
 
 loadavg_end=$(loadavg_now)
 

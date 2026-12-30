@@ -160,6 +160,74 @@ it on an internal listener only). The first-read signals:
 - Set `QUMMY_CLOSE_REASONS=1` to get a per-reactor close-reason tally on
   stderr at exit.
 
+## Response compression
+
+Responses larger than `ServerConfig.compressionThreshold` (2048 bytes by
+default) are compressed when the client accepts gzip or deflate. The
+compressed size depends on the body, so a response that mixes a secret, such
+as a CSRF token, with text an attacker can influence can leak the secret
+through its length (the BREACH attack).
+
+Keep a response uncompressed in either of these ways:
+
+- Set a `Content-Length` header on that response. The compressor skips a
+  response that already carries one.
+- Set `compressionThreshold` to `0` in `ServerConfig` to turn compression off
+  for the whole server.
+
+Qummy has no per-response flag for this.
+
+## WebSocket origin checks
+
+Qummy does not check the `Origin` header on a WebSocket upgrade unless the
+handler does. An app that authenticates with a token in the URL or a header
+accepts connections from any site unless its upgrade route checks the origin.
+Cookie-authenticated sockets also depend on the cookie's `SameSite` attribute.
+
+Check the origin in the route that upgrades the request:
+
+```nim
+if validateOrigin(request, ["https://app.example.com"]):
+  let websocket = request.upgradeToWebSocket()
+else:
+  request.respond(403)
+```
+
+`validateOrigin` returns true only when the request has one `Origin` header
+and it matches an allowed value. Qummy does not reject unknown origins by
+default.
+
+## Detached responses
+
+`detach` takes a request out of its handler, so the worker returns to the
+pool while the reply waits. Any thread can then answer it with `answer`, or
+stream it with `answerStream`. `examples/sse_detach.nim` streams
+server-sent events this way: one broadcaster thread writes to every open
+client.
+
+- Call `detach` before the handler returns. It returns nil when the request
+  already has a response, is not live, or the server is closing. A nil handle
+  answers nothing.
+- The first `answer` or `answerStream` wins. A later call returns false (or a
+  closed stream) and writes nothing, so racing answers is safe.
+- A detached request counts as in flight. Shutdown drains it like any other
+  request, up to `shutdownDrainTimeout` (10 s by default).
+- `ServerConfig.detachTimeout` (seconds, default 30.0) bounds the wait for the
+  first answer. At the deadline the request gets a 503 with `Retry-After` taken
+  from `overloadRetryAfter`. Set it to 0.0 only when every path answers the
+  request, because nothing else answers one that is forgotten.
+- The timeout does not cut a stream that has started. A detached stream stays
+  open after the handler returns, until `finish` is called or the peer
+  disconnects. This differs from a stream started by the handler, which the
+  server closes when the handler returns.
+- Keep one writer per stream. Writes from several threads are memory safe,
+  but their chunks can interleave.
+- When `sendEvent` or `writeChunk` returns false, call `finish` to release the
+  request. `finish` is idempotent.
+- An open stream holds shutdown until it finishes. When `isDraining` turns
+  true, finish the streams. Otherwise the server closes them after
+  `shutdownDrainTimeout`.
+
 ## Known gaps (deferred metrics and diagnostics)
 
 Tracked for a future release; none are implemented yet, and each entry is

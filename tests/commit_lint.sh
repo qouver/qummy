@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Commit lint: every commit in the range must be a signed-off Conventional
-# Commit. ci.yml calls --title on the PR title (the squash subject on main);
+# Commit. pr-title.yml calls --title on the PR title (the squash subject on main);
 # default mode lints the commits themselves, so a branch of fixups cannot
 # sneak past the title check.
 #

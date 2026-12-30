@@ -1,10 +1,11 @@
 ## Internal shared types, constants, and minimal inline helpers for Qummy's
 ## server core. Contains no operational I/O or protocol logic.
 
-import common, std/[
+import close_reason, common, std/[
   atomics, deques, hashes, locks, monotimes, nativesockets, os, selectors,
   sets, tables
 ], webby/[httpheaders, queryparams]
+export close_reason
 
 const
   maxEventsPerSelectLoop* = 256
@@ -28,10 +29,8 @@ const
   # counted every time and logged at most once per interval, so a client that
   # retries in a loop cannot fill the log.
   rejectionLogInterval* = 5.0 # Seconds
-  # Smallest body worth compressing. Measured at BestSpeed on real project text
-  # (docs/benchmarks.md, "Gzip threshold"): a 2 KB body costs about the same as
-  # a 860 B one (2.9-3.3 us gzip, 2.6-3.1 us deflate) but shrinks to 58% instead
-  # of 86%, while past 3 KB the cost jumps to 39-58 us for a 30-48% result.
+  # Smallest body worth compressing: gzip CPU cost rises sharply past this size.
+  # See "Compression threshold" in docs/benchmarks.md.
   responseCompressionThreshold* = 2048
   # RFC 6455 7.4.1: 1001 Going Away, 1013 Try Again Later.
   webSocketGoingAwayCloseCode* = 1001
@@ -86,6 +85,7 @@ type
     rsStreaming
     rsResponded
     rsUpgraded
+    rsDetached ## `detach` handed the request to a DetachedRequest.
 
   RequestInternalObj* = object
     cookiesParsed*: bool ## Per-request cookie parse cache, reset with the pool slot.
@@ -126,6 +126,22 @@ type
 
   Request* = ptr RequestObj
 
+  DetachGateObj* = object ## Held by the server and by each live cell.
+    refs*: Atomic[int]
+    closed*: Atomic[bool] ## Set by `closeGate`; new calls are refused from then on.
+    ops*: Atomic[int] ## Calls currently inside the gate.
+  DetachGate* = ptr DetachGateObj
+
+  DetachCellObj* = object ## One detached request; shared by its handles and the reactor.
+    refs*: Atomic[int] ## Handle copies plus the reactor registry.
+    state*: Atomic[int] ## One word, changed only by compare-and-swap.
+    gate*: DetachGate ## Nil for a request without a server (socket-free tests).
+    deadlineAt*: int64 ## Monotonic ticks; 0 disables the timeout.
+    req*: RequestObj ## Snapshot taken by `detach`; answers encode from it.
+
+  DetachedRequest* = object ## Nil answers nothing. Refcounts are atomic, so copies may cross threads.
+    cell*: ptr DetachCellObj
+
   ResponseStreamInternalObj* = object
     server*: Server
     clientSocket*: SocketHandle
@@ -137,14 +153,15 @@ type
     inlineDataEntry*: DataEntry
     inlineNeedsClose*: ptr bool
     closeConnection*: bool
-    isHead*: bool
+    isHead*, unframed*: bool ## `unframed`: HTTP/1.0 body, raw and close-delimited.
     closed*: bool
+    detachCell*: DetachedRequest ## Keeps the detached request's `req` snapshot alive.
 
   ResponseStream* = object
-    ## Handle for writing an HTTP/1.1 chunked response incrementally (e.g.
-    ## Server-Sent Events) via `startStream`, `writeChunk`, and `finish`.
-    ## Valid only until the handler returns: the server terminates any stream
-    ## still open then, and a retained copy is inert.
+    ## Handle for writing a streamed response (chunked on HTTP/1.1, close-delimited
+    ## on HTTP/1.0) via `startStream`, `writeChunk`, and `finish`. Valid only until
+    ## the handler returns: the server terminates any stream still open then, and
+    ## a retained copy is inert.
     priv: ResponseStreamInternalObj
 
   WebSocketInternalObj* = object
@@ -253,6 +270,8 @@ type
     websocketIdleTimeout*: float64 = 0.0
     shutdownDrainTimeout*: float64 = 10.0
       ## 0.0 skips the drain: `close()` tears connections down at once.
+    detachTimeout*: float64 = 30.0
+      ## Seconds an unanswered detached request waits before it gets a 503; 0.0 disables it.
     installSignalHandlers*: bool = true
       ## false: `serve` and `serveUnix` leave SIGTERM and SIGHUP to the caller.
     reusePort*: bool = false
@@ -269,32 +288,6 @@ type
     compressionThreshold*: int = responseCompressionThreshold
       ## Minimum response body length in bytes eligible for automatic
       ## gzip/deflate compression (0 disables automatic compression).
-
-  CloseReason* = enum
-    ## Why the select loop closed a client connection. Diagnostic counters only:
-    ## no close decision reads them, and a connection is counted once on close.
-    crNone ## Not closed through a counted path
-    crRecvEof ## recv() == 0: the peer half-closed and the connection closed
-    crRecvError ## recv() < 0: reset or another error
-    crSendError ## send() returned <= 0 on the Write path
-    crErrorEvent ## The selector reported Error, not a half-close
-    crParserClose ## The HTTP parser refused the bytes (prClose)
-    crAfterSendClose ## The response itself asked for the close
-    crIdleTimeout
-    crHeaderTimeout
-    crBodyTimeout
-    crWriteTimeout
-    crFileTransferTimeout
-    crHalfCloseSweep ## Read-closed with nothing in flight, closed by the sweep
-    crWebSocketDeadline ## A WebSocket close dance ran past its deadline
-    crWebSocketQueuedClose ## A queued WebSocket Close frame never left
-    crWebSocketIdleTimeout ## A WebSocket was silent past websocketIdleTimeout
-    crMaxConnections ## 503 past maxConnections
-    crMaxConnectionsPerPeer ## 503 past maxConnectionsPerPeer
-    crDraining ## Shutdown drain: nothing left to deliver
-    crDrainDeadline ## Shutdown drain window ran out
-    crSelectorError ## The selector refused an update on an open connection
-    crShutdown ## Still open when the server was torn down
 
   ServerLifecycleState* = enum
     ssInit = 0'u8
@@ -368,6 +361,7 @@ type
     locksInitialized*: bool
     responseQueue*: seq[OutgoingBuffer]
     responseQueueLock*: Lock
+    detachCells*: seq[DetachedRequest] # Timed detached requests, protected by responseQueueLock
     responseEventArmed*: bool # Protected by responseQueueLock
     sendQueue*: seq[OutgoingBuffer]
     sendQueueLock*: Lock
@@ -458,6 +452,7 @@ type
     drainingFlag*: Atomic[bool]
       ## Set by `close()` before the drain wait begins; read lock-free by
       ## `isDraining()` and the readiness probe.
+    detachGate*: DetachGate ## Refuses detached-request calls once teardown starts.
     lanes*: seq[WorkerLaneObj]
       ## Per-reactor worker lanes, set once in `newServer` and never resized,
       ## so `addr lanes[i]` is stable for the life of the server.
@@ -569,10 +564,10 @@ type
     headersParsed*: bool
     chunked*: bool
     inTrailer*: bool
-    reqClose*: bool
-    reqKeepAlive*: bool
+    reqClose*, reqKeepAlive*: bool
     trailerBytes*: int
     headerScanFrom*: int ## Where the next `\r\n\r\n` search starts
+    leadingCrlf*: int ## Empty lines skipped before this request-line
     contentLength*: int
     httpVersion*: HttpVersion
     httpMethod*: string
@@ -606,6 +601,29 @@ type
     event*: WebSocketEvent
     message*: Message
     countedBytes*: int
+
+proc releaseDetachGate*(gate: DetachGate) {.raises: [], gcsafe.} =
+  ## Internal: drops one holder of a gate; the last holder frees it.
+  if gate != nil and gate.refs.fetchSub(1, moAcquireRelease) == 1:
+    deallocShared(gate)
+
+# Atomic refcounts, not ORC: a handle crosses threads and ORC counts are plain.
+proc `=destroy`*(handle: var DetachedRequest) {.raises: [], gcsafe.} =
+  let cell = handle.cell
+  handle.cell = nil
+  if cell != nil and cell.refs.fetchSub(1, moAcquireRelease) == 1:
+    cell.gate.releaseDetachGate()
+    reset(cell[])
+    deallocShared(cell)
+
+proc `=copy`*(dest: var DetachedRequest, src: DetachedRequest) {.raises: [], gcsafe.} =
+  if src.cell != nil: src.cell.refs.atomicInc()
+  `=destroy`(dest)
+  dest.cell = src.cell
+
+proc `=sink`*(dest: var DetachedRequest, src: DetachedRequest) {.raises: [], gcsafe.} =
+  `=destroy`(dest)
+  dest.cell = src.cell
 
 proc impl*(server: Server): ptr ServerInternalObj {.inline, raises: [], gcsafe.} =
   ## Internal: the server's private state, for the private modules.
@@ -670,10 +688,8 @@ proc shouldLogRateLimited*(stamp: var Atomic[int64], now: int64): bool {.inline,
   ## threads and the select loop.
   var prev = stamp.load(moRelaxed)
   while true:
-    if prev != 0 and float64(now - prev) / 1e9 < rejectionLogInterval:
-      return false
-    if stamp.compareExchange(prev, now, moRelaxed, moRelaxed):
-      return true
+    if prev != 0 and float64(now - prev) / 1e9 < rejectionLogInterval: return false
+    if stamp.compareExchange(prev, now, moRelaxed, moRelaxed): return true
 
 var hotSlot {.threadvar.}: tuple[server: Server, slot: ptr HotCountersObj] # nil = unbound
 
@@ -716,31 +732,9 @@ proc log*(server: Server, level: LogLevel, args: varargs[string]) {.raises: [].}
       except CatchableError:
         discard
 
-proc closeReasonName*(reason: CloseReason): string {.raises: [].} =
-  ## Internal: the kebab-case label used for `reason` in debug logs.
-  case reason
-  of crNone: "none"
-  of crRecvEof: "recv-eof"
-  of crRecvError: "recv-error"
-  of crSendError: "send-error"
-  of crErrorEvent: "error-event"
-  of crParserClose: "parser-close"
-  of crAfterSendClose: "after-send-close"
-  of crIdleTimeout: "idle-timeout"
-  of crHeaderTimeout: "header-timeout"
-  of crBodyTimeout: "body-timeout"
-  of crWriteTimeout: "write-timeout"
-  of crFileTransferTimeout: "file-transfer-timeout"
-  of crHalfCloseSweep: "half-close-sweep"
-  of crWebSocketDeadline: "websocket-deadline"
-  of crWebSocketQueuedClose: "websocket-queued-close"
-  of crWebSocketIdleTimeout: "websocket-idle-timeout"
-  of crMaxConnections: "max-connections"
-  of crMaxConnectionsPerPeer: "max-connections-per-peer"
-  of crDraining: "draining"
-  of crDrainDeadline: "drain-deadline"
-  of crSelectorError: "selector-error"
-  of crShutdown: "shutdown"
+proc config*(request: Request): lent ServerConfig {.inline, raises: [], gcsafe.} =
+  ## Read-only view of the configuration the server that owns `request` runs with.
+  request.impl.server.config
 
 proc markClose*(dataEntry: DataEntry, reason: CloseReason) {.inline.} =
   ## Internal: records the first close reason; later reasons are ignored.
@@ -768,11 +762,8 @@ proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsaf
     return true
   var cur = server.priv.activeConnections.load(moRelaxed)
   while true:
-    if cur >= server.config.maxConnections:
-      return false
-    if server.priv.activeConnections.compareExchange(
-      cur, cur + 1, moAcquireRelease, moRelaxed
-    ):
+    if cur >= server.config.maxConnections: return false
+    if server.priv.activeConnections.compareExchange(cur, cur + 1, moAcquireRelease, moRelaxed):
       return true
 
 proc loopNow*(reactor: Reactor): int64 {.inline, raises: [], gcsafe.} =
@@ -839,22 +830,25 @@ proc syncReadableEvents*(reactor: Reactor, clientSocket: SocketHandle,
 
 proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
   ## Internal: true when `ev` was created (always true under nimdoc).
-  when defined(nimdoc):
-    true
-  else:
-    ev != nil
+  when defined(nimdoc): true else: ev != nil
 
-proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
-  ## Internal: wakes a reactor via `event`; a failure is logged, not raised.
+var injectTriggerFailures* = 0 ## Test seam: the next N triggers fail.
+
+proc wakeReactor*(server: Server, event: SelectEvent): bool {.discardable, raises: [].} =
+  ## Internal: wakes a reactor via `event`; false when it fails, after logging it.
   try:
+    if injectTriggerFailures > 0: dec injectTriggerFailures; raise newException(OSError, "injected trigger failure")
     event.trigger()
+    result = true
   except CatchableError:
-    # This runs inside the select loop, where an escaping exception ends
-    # `serve()` instead of losing one wake-up. Defects still propagate.
+    # Catch here so one lost wake-up does not end serve(); defects still propagate.
     let err = osLastError()
     server.log(ErrorLevel, "Error triggering event ", $err, " ", osErrorMsg(err))
 
-proc activeWebSocketsTotal*(server: Server): int {.raises: [], gcsafe.} =
+## Internal: wakes a reactor via `event`; a failure is logged, not raised.
+proc trigger*(server: Server, event: SelectEvent) {.raises: [].} = discard server.wakeReactor(event)
+
+proc activeWebSocketsTotal(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.
   for r in server.priv.reactors:
     if r == nil: continue

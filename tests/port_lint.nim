@@ -12,8 +12,8 @@
 ## str semantics so results match the former tests/port_lint.py.
 
 import std/[algorithm, os, sets, strutils, tables, unicode]
-from ./quality_gate import pyIsSpace, pyIsWord, pyReadText
-from ./nim_lexer import isCh, parseNimLines, stripNimLine
+from ./nim_lexer import isCh, parseNimLines, pyIsSpace, pyIsWord, pyReadText,
+  stripNimLine
 
 const
   Root* = currentSourcePath().parentDir.parentDir

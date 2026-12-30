@@ -1,9 +1,9 @@
-## Regression tests for P0-03, P1-10, P2-07:
+## WebSocket regression tests:
 ## - 0-byte WebSocket frames charge `sizeof(WebSocketUpdate)` against `maxQueuedEventBytes`
 ## - Post-Close frames are never dispatched to handlers
 ## - Non-minimal 16-bit and 64-bit WebSocket payload length encodings are rejected
 
-import qummy, ./raw_ws
+import qummy, ./raw_ws, ./harness
 import std/[atomics, monotimes, nativesockets, os]
 
 const
@@ -64,15 +64,11 @@ proc nonMinimal16Frame(opcode: uint8, payload: string): string =
   for i, c in payload:
     result.add char(c.uint8 xor mask[i and 3])
 
-var serveThread: Thread[void]
-proc serveProc() {.thread.} =
-  server.serve(port)
-
-createThread(serveThread, serveProc)
-server.waitUntilReady()
+var serveThread: Thread[ServeThreadArgs]
+serveInThread(serveThread, server, port)
 
 try:
-  # 1. P2-07: non-minimal 16-bit and 64-bit payload length encodings rejected.
+  # 1. Non-minimal 16-bit and 64-bit payload length encodings rejected.
   block:
     let before = msgCount.load(moAcquire)
     for (label, frame) in [
@@ -94,7 +90,7 @@ try:
       "non-minimal length frame reached handler"
     echo "  non-minimal 16-bit and 64-bit lengths rejected: ok"
 
-  # 2. P1-10: post-Close frames never dispatched. The post-invalid-UTF-8 case
+  # 2. Post-Close frames never dispatched. The post-invalid-UTF-8 case
   # lives in test_rfc6455_5_6_utf8.nim, which also asserts the socket closes.
   block:
     let before = msgCount.load(moAcquire)
@@ -128,7 +124,7 @@ try:
     doAssert idleChecks <= 600, "server did not go idle after the close block"
     sleep(5)
 
-  # 3. P0-03: 0-byte frames count against maxQueuedEventBytes and trigger 1013 close.
+  # 3. 0-byte frames count against maxQueuedEventBytes and trigger 1013 close.
   block:
     let wsSock = openTcpSocket(port)
     let busy = openTcpSocket(port)

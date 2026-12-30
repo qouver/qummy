@@ -1,8 +1,8 @@
 ## Internal HTTP response encoding, chunked streaming, and WebSocket send I/O.
 
-import common, compression, http_parse, internal, server_types, stream_registry,
-  crunchy, std/[atomics, base64, deques, locks, monotimes, nativesockets, os,
-  sets, tables], webby/httpheaders
+import common, compression, detach_gate, http_date, http_parse, internal, server_types,
+  stream_registry, ws_frames, crunchy, std/[atomics, base64, deques, locks,
+  monotimes, nativesockets, os, sets, tables], webby/httpheaders
 
 from std/sequtils import keepItIf
 from std/strutils import cmpIgnoreCase, split, strip
@@ -21,7 +21,7 @@ when defined(posix) and not defined(nimdoc):
     proc preadFd(fd: cint, buf: pointer, count: csize_t, offset: Off): int {.
       importc: "pread", header: "<unistd.h>".}
 
-proc markSendQueued*(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
+proc markSendQueued(reactor: Reactor): bool {.inline, raises: [], gcsafe.} =
   ## Caller must hold `reactor.sendQueueLock`. Triggers `sendQueued` only if
   ## this reactor is entering/in `selectInto` and no wakeup token is armed.
   reactor.sendQueueNonEmpty.store(true, moSequentiallyConsistent)
@@ -42,7 +42,8 @@ proc enqueueIncoming*(reactor: Reactor, clientSocket: SocketHandle,
       reactor.incomingEventArmed = true
       shouldTrigger = true
   if shouldTrigger:
-    reactor.server.trigger(reactor.incomingEvent)
+    reactor.server.wakeQueued(
+      reactor.incomingEvent, reactor.incomingLock, reactor.incomingEventArmed)
 
 proc closeFrame*(
   clientSocket: SocketHandle,
@@ -129,7 +130,8 @@ proc send*(
       shouldTrigger = reactor.markSendQueued()
 
   if shouldTrigger:
-    websocket.impl.server.trigger(reactor.sendQueued)
+    websocket.impl.server.wakeQueued(
+      reactor.sendQueued, reactor.sendQueueLock, reactor.sendEventArmed)
 
   if refused:
     let count = websocket.impl.server.impl.slowConsumerCloses.fetchAdd(1, moRelaxed) + 1
@@ -168,7 +170,8 @@ proc enqueueClose*(websocket: WebSocket, code: int): bool {.raises: [], gcsafe.}
       shouldTrigger = reactor.markSendQueued()
 
   if result and shouldTrigger:
-    websocket.impl.server.trigger(reactor.sendQueued)
+    websocket.impl.server.wakeQueued(
+      reactor.sendQueued, reactor.sendQueueLock, reactor.sendEventArmed)
 
 proc close*(websocket: WebSocket) {.raises: [], gcsafe.} =
   ## Begins the WebSocket closing handshake.
@@ -450,6 +453,7 @@ proc logRespondAfter(request: Request) {.raises: [], gcsafe.} =
     of rsStreaming: "Ignoring respond() on a request that has already started streaming"
     of rsResponded: "Ignoring duplicate respond() on a request that has already received a non-1xx response"
     of rsUpgraded: "Ignoring respond() on a request that has already upgraded to WebSocket"
+    of rsDetached: "Ignoring respond() on a detached request; answer its DetachedRequest"
     of rsFresh: ""
   if msg.len > 0:
     request.impl.server.log(ErrorLevel, msg)
@@ -562,18 +566,35 @@ proc dispatchStreamBuffer(
 ): bool {.inline, raises: [], gcsafe.} =
   if stream.impl.server == nil:
     return deliverResponse(stream.impl.request, encoded, stream, op)
+  if not enterCell(stream.impl.detachCell): return false
+  defer: leaveCell(stream.impl.detachCell)
   let reactor = stream.impl.server.owningReactor(stream.impl.reactorIdx)
   reactor.dispatchStream(stream, move encoded, op)
+
+proc frameStreamHeaders(
+  request: Request,
+  headers: var HttpHeaders,
+  statusCode: int,
+  respClose, hasDate: bool
+): bool {.raises: [], gcsafe.} =
+  ## Chunked on HTTP/1.1; HTTP/1.0 has no chunked coding (RFC 9112 6.1), so its
+  ## body ends at close and the connection always closes. Returns the close flag.
+  let unframed = request.httpVersion == Http10
+  result = finalizeConnectionAndDate(
+    request, headers, statusCode, respClose or unframed, hasDate)
+  if not unframed:
+    headers["Transfer-Encoding"] = "chunked"
 
 proc startStream*(
   request: Request,
   statusCode: int,
   headers: sink HttpHeaders = emptyHttpHeaders()
 ): ResponseStream {.raises: [], gcsafe.} =
-  ## Begins a chunked HTTP/1.1 streaming response (such as Server-Sent Events)
-  ## by queuing the status line and headers with `Transfer-Encoding: chunked`.
-  ## Write chunks with `writeChunk`, end with `finish`; valid only until the
-  ## handler returns (see `ResponseStream`).
+  ## Begins a streaming response (such as Server-Sent Events) by queuing the
+  ## status line and headers. HTTP/1.1 gets `Transfer-Encoding: chunked`; an
+  ## HTTP/1.0 client gets a raw, close-delimited body. Write chunks with
+  ## `writeChunk`, end with `finish`; valid only until the handler returns
+  ## (see `ResponseStream`).
   if not request.isRequestLive():
     return initResponseStream(ResponseStreamInternalObj(closed: true))
   if request.impl.responseState != rsFresh:
@@ -607,9 +628,7 @@ proc startStream*(
     cleanedHeaders.add((k, v))
 
   let closeConnection =
-    finalizeConnectionAndDate(request, cleanedHeaders, statusCode, respClose, hasDate)
-
-  cleanedHeaders["Transfer-Encoding"] = "chunked"
+    frameStreamHeaders(request, cleanedHeaders, statusCode, respClose, hasDate)
 
   let
     isHead = request.httpMethod == "HEAD"
@@ -631,6 +650,7 @@ proc startStream*(
     inlineNeedsClose: request.impl.inlineNeedsClose,
     closeConnection: closeConnection,
     isHead: isHead,
+    unframed: request.httpVersion == Http10,
     closed: false
   ))
 
@@ -647,9 +667,9 @@ proc writeChunk*(
   stream: var ResponseStream,
   data: sink string
 ): bool {.discardable, raises: [], gcsafe.} =
-  ## Encodes `data` as a single HTTP/1.1 chunk and queues it to the owning
-  ## reactor. Returns `false` when the stream is closed, is `HEAD`, or the peer
-  ## has disconnected.
+  ## Encodes `data` as a single HTTP/1.1 chunk (raw bytes on HTTP/1.0) and
+  ## queues it to the owning reactor. Returns `false` when the stream is
+  ## closed, is `HEAD`, or the peer has disconnected.
   if stream.impl.closed or stream.impl.isHead:
     return false
   if data.len == 0:
@@ -660,6 +680,9 @@ proc writeChunk*(
   encoded.clientId = stream.impl.clientId
   encoded.requestGeneration = stream.impl.requestGeneration
   encoded.isStreamContinuation = true
+  if stream.impl.unframed:
+    encoded.buffer1 = move data
+    return stream.dispatchStreamBuffer(move encoded, soChunk)
   let hexLen = toHexWithoutLeadingZeroes(data.len)
   if data.len < 32 * 1024:
     var buf = newStringOfCap(hexLen.len + 2 + data.len + 2)
@@ -700,7 +723,8 @@ proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   encoded.clientId = stream.impl.clientId
   encoded.requestGeneration = stream.impl.requestGeneration
   encoded.closeConnection = stream.impl.closeConnection
-  if not stream.impl.isHead:
+  # An HTTP/1.0 body ends at close; a zero-length chunk would be data on the wire.
+  if not stream.impl.isHead and not stream.impl.unframed:
     encoded.buffer1 = "0\r\n\r\n"
   discard stream.dispatchStreamBuffer(move encoded, soFinish)
 

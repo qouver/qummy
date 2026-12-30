@@ -37,15 +37,15 @@ asked not to.
 ## Supported versions
 
 Only the latest minor release gets security fixes: at the time of writing,
-`0.15.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
+`0.16.x`. An older line is told to upgrade, not patched. Upstream Mummy 0.4.8
 and earlier are not maintained by us, and upstream is unmaintained.
 
-Last reviewed: 2026-12-29.
+Last reviewed: 2026-12-30.
 
 Upgrade with:
 
 ```
-nimble install qummy@0.15.1
+nimble install qummy@0.16.0
 ```
 
 ## Scope
@@ -91,7 +91,7 @@ the error taxonomy: [docs/RUNBOOK.md](docs/RUNBOOK.md#running-behind-a-reverse-p
   `gitleaks dir . --redact --exit-code 1` over the tree instead.
   `.gitleaksignore` carries fingerprints of known test fixtures, never a whole
   file.
-- `main` requires the six CI checks and signed commits, and rejects
+- `main` requires the five CI checks and signed commits, and rejects
   force-pushes and deletion. No review is required and there is no
   `CODEOWNERS` file, so a change under `.github/workflows/` merges on the checks
   alone: read the workflow diff yourself. Tags under `0.*` are protected

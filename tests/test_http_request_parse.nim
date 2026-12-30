@@ -221,4 +221,23 @@ block: # incremental header arrival
   doAssert state.path == "/"
   echo "  incremental headers: one byte at a time"
 
+block: # client text in reject reasons is escaped for the log
+  for (label, wire, reasonPart) in [
+    ("C1 byte in Host", "GET / HTTP/1.1\r\nHost: a\xC2\x9Bb\r\n\r\n",
+      "malformed Host: a\\xc2\\x9bb"),
+    ("tab in Host", "GET / HTTP/1.1\r\nHost: a\tb\r\n\r\n",
+      "malformed Host: a\\x09b"),
+    ("C1 byte in Transfer-Encoding",
+      "POST / HTTP/1.1\r\nHost: l\r\nTransfer-Encoding: gzip\xC2\x9B\r\n\r\n",
+      "unsupported Transfer-Encoding: gzip\\xc2\\x9b"),
+    ("C1 byte in URI", "GET /\xC2\x9B%zz HTTP/1.1\r\nHost: l\r\n\r\n",
+      "invalid request URI: /\\xc2\\x9b%zz"),
+  ]:
+    let (verdict, _) = parseOnce(wire)
+    doAssert verdict.kind == pvReject, label
+    doAssert reasonPart in verdict.reason, label & ": " & verdict.reason
+    doAssert "\xC2\x9B" notin verdict.reason, label
+    doAssert "\t" notin verdict.reason, label
+  echo "  reject reasons: C1 and control bytes escaped"
+
 echo "test_http_request_parse: PASS"

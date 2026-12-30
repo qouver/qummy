@@ -1,6 +1,6 @@
 ## Internal socket listener and TCP socket option helpers.
 
-import common, server_types, std/[nativesockets, os]
+import common, server_types, std/[nativesockets, os, selectors]
 
 when defined(posix) and not defined(nimdoc):
   import std/posix
@@ -14,6 +14,32 @@ elif defined(windows):
   import std/winlean
 elif defined(posix):
   from std/posix import TCP_NODELAY
+
+var injectListenerRegisterFailure* = false ## Test seam: the next listener re-registration fails.
+var injectInheritableFailure* = false ## Test seam: clearInheritable reports failure.
+
+proc clearInheritable*(socket: SocketHandle): bool {.raises: [].} =
+  ## Internal: clears inheritance so children do not keep `socket`; false when
+  ## the flag did not take.
+  not injectInheritableFailure and setInheritable(socket, false)
+
+proc prepareUnixListener(socket: SocketHandle): bool {.raises: [].} =
+  ## Internal: close-on-exec and non-blocking for a new Unix listener; false
+  ## when either setting did not take.
+  try:
+    if not clearInheritable(socket): return false
+    socket.setBlocking(false)
+    result = true
+  except OSError:
+    result = false
+
+proc registerListener*(
+  selector: Selector[DataEntry], socket: SocketHandle
+) {.raises: [IOSelectorsException].} =
+  ## Internal: registers the listening socket for readability. The test seam
+  ## fails the registration on demand.
+  if injectListenerRegisterFailure: raise newException(IOSelectorsException, "injected")
+  selector.registerHandle2(socket, {Read}, DataEntry(kind: ServerSocketEntry))
 
 proc setNoDelay*(
   server: Server,
@@ -147,10 +173,8 @@ proc createUnixListenerSocket*(
     if result != osInvalidSocket:
       # Set after creation rather than through SOCK_CLOEXEC/SOCK_NONBLOCK,
       # which not every POSIX target defines.
-      try:
-        discard result.setInheritable(false) # Not inherited by children by design
-        result.setBlocking(false)
-      except OSError:
+      # Not inherited by children by design.
+      if not prepareUnixListener(result):
         result.close()
         result = osInvalidSocket
     if result == osInvalidSocket:

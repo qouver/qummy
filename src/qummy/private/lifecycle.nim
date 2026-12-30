@@ -2,7 +2,7 @@
 ## shutdown handoff, and teardown. Kept below `src/qummy.nim` so the public
 ## facade stays a thin composition root.
 
-import ./common, ./internal, ./ip_limits, ./listener, ./reactor,
+import ./common, ./detach_gate, ./internal, ./ip_limits, ./listener, ./reactor,
   ./server_types, ./shutdown_signals, ./workers,
   std/[atomics, locks, monotimes, os]
 
@@ -23,6 +23,9 @@ proc destroy*(server: Server, joinThreads: bool) {.raises: [].} =
     )
   server.signalWorkerLanesShutdown()
   if joinThreads:
+    # Detached answers may still be running on user threads: wait for them first.
+    server.impl.detachGate.closeGate()
+    server.impl.detachGate.releaseDetachGate()
     server.closeReactorResources()
     if server.impl.peerLimiter != nil:
       destroy(server.impl.peerLimiter)
@@ -131,21 +134,38 @@ proc runReactors*(
       if getMonoTime().ticks >= joinDeadline:
         break
       sleep(5)
-    if server.impl.exitedReactors.load(moAcquire) == server.impl.reactorThreadsStarted:
+    let reactorsJoined =
+      server.impl.exitedReactors.load(moAcquire) == server.impl.reactorThreadsStarted
+    if reactorsJoined:
       for i in 0 ..< server.impl.reactorThreadsStarted:
         joinThread(server.impl.reactorThreads[i])
     server.waitCloseSignaling()
     # Stop (and join) the watcher before destroying the server it would
     # close, or a signal landing in the gap calls into freed memory.
     stopShutdownSignalWatch(signalWatch)
-    server.destroy(false)
-    raise currentExceptionAsQummyError()
+    # Capture the failure first: teardown may run its own try blocks.
+    let failure = currentExceptionAsQummyError()
+    # A reactor still running may use the server, so free it only when all joined.
+    server.destroy(reactorsJoined)
+    raise failure
 
   for i in 0 ..< server.impl.reactorThreadsStarted:
     joinThread(server.impl.reactorThreads[i])
   server.waitCloseSignaling()
   stopShutdownSignalWatch(signalWatch)
-  if server.impl.reactorFailed.load(moAcquire):
-    server.destroy(false)
-    raise newException(QummyError, "Reactor loop failed")
+  let failed = server.impl.reactorFailed.load(moAcquire)
   server.destroy(true)
+  if failed:
+    raise newException(QummyError, "Reactor loop failed")
+
+proc runUntilShutdown*(
+  server: Server,
+  closeProc: proc (server: Server) {.nimcall, raises: [], gcsafe.}
+) {.raises: [QummyError].} =
+  ## Internal: installs the shutdown signal watch, then runs the reactors until
+  ## shutdown. Both entry points call it once their listener is bound.
+  var signalWatch =
+    if server.config.installSignalHandlers: installShutdownSignalWatch(server, closeProc)
+    else: nil
+  defer: stopShutdownSignalWatch(signalWatch)
+  server.runReactors(signalWatch)

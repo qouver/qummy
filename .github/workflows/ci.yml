@@ -4,22 +4,67 @@ on:
   push:
     branches: [main]
   pull_request:
-    # `edited` so a title fixed in the UI can clear the lint without a new
-    # commit; a failed job cannot be re-run with a corrected title, it replays
-    # the original event.
-    types: [opened, synchronize, reopened, edited]
+    # No `edited`: a title or body edit does not change the head commit, so
+    # it runs pr-title.yml alone instead of repeating this suite.
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Only pull requests cancel superseded runs; each main commit keeps its record.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    # Decides whether the change touches anything but markdown. The required
+    # jobs below run on every PR and always report a result; on a markdown-only
+    # PR they skip their heavy steps. No job is skipped, so no required context
+    # is reported as skipped.
+    name: classify changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - name: Classify the changed paths
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Pushes to main always run the full suite.
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
+            --jq '.[].filename')
+          code=false
+          # The files API stops at 3000 entries, so a longer list counts as code.
+          if [ -z "$files" ] || [ "$(printf '%s\n' "$files" | wc -l)" -ge 3000 ]; then
+            code=true
+          fi
+          while IFS= read -r path; do
+            case "$path" in
+              *.md) ;;
+              *) code=true ;;
+            esac
+          done <<< "$files"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "pull request $PR_NUMBER runs the full suite: $code"
   test:
     name: test (ubuntu, Nim ${{ matrix.nim-version }})
     runs-on: ubuntu-latest
+    needs: changes
+    # Runs on every PR so the required context always reports.
+    if: ${{ !cancelled() }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -48,23 +93,13 @@ jobs:
           echo "${GITLEAKS_LINUX_X64_SHA256}  /tmp/$archive" | sha256sum -c -
           tar -xzf "/tmp/$archive" -C /tmp gitleaks
           /tmp/gitleaks dir . --redact --exit-code 1
-      - name: Lint the PR title (conventional commits)
-        # Runs on the first matrix leg only (see gitleaks). Passes the PR title via env to avoid shell
-        # injection. The title becomes the squash subject on main.
-        #
-        # Dependabot is exempt by PR author because its grouped titles ("Bump
-        # the actions group with N updates") do not use conventional commit
-        # syntax. Uses pull_request.user.login instead of github.actor so a
-        # human re-run or edit on a bot PR stays exempt.
-        if: github.event_name == 'pull_request' && strategy.job-index == 0 && github.event.pull_request.user.login != 'dependabot[bot]'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: bash tests/commit_lint.sh --title "$PR_TITLE"
       - uses: ./.github/actions/setup-nim-deps
+        if: needs.changes.outputs.code != 'false'
         with:
           nim-version: ${{ matrix.nim-version }}
           with-test-deps: 'true'
       - name: Check the style of src/
+        if: needs.changes.outputs.code != 'false'
         # Runs compiler style and unused-import checks, Windows cross-target
         # typecheck, and quality_gate.nim. Kept in this job to preserve the
         # required check contexts.
@@ -78,9 +113,9 @@ jobs:
           for f in src/qummy.nim src/qummy/*.nim; do
             nim check --hints:off --os:windows --cpu:amd64 "$f"
           done
-          nim r --hints:off tests/test_quality_gate.nim
           nim r --hints:off tests/quality_gate.nim
       - name: Check examples compile
+        if: needs.changes.outputs.code != 'false'
         # Skip examples that depend on optional third-party packages not in
         # qummy.nimble (`basic_database.nim` -> waterpark/sqlite,
         # `advanced_websockets.nim` -> ready).
@@ -94,32 +129,62 @@ jobs:
             esac
             nim check --hints:off "$f"
           done
+      - name: Compile every test in tests/ in parallel
+        if: needs.changes.outputs.code != 'false'
+        # Same file set as `nimble test` (tests/t*.nim) and the same flags from
+        # tests/config.nims. nimble compiles one file at a time, about 270 s
+        # for 134 files on a Mac, and a warm compile still costs about 1.5 s, so
+        # a cache cannot help. Each binary is built once, across all cores.
+        env:
+          BIN_DIR: ${{ runner.temp }}/test-bin
+        run: |
+          set -euo pipefail
+          mkdir -p "$BIN_DIR"
+          ls tests/t*.nim | xargs -P "$(nproc)" -n 1 bash -c \
+            'nim c --hints:off -o:"$BIN_DIR/$(basename "$1" .nim)" "$1"' _
       - name: Run every test in tests/
-        # Uses `nimble test` so new tests/test_*.nim files run automatically
-        # with the shared flags from tests/config.nims.
-        run: nimble test
+        if: needs.changes.outputs.code != 'false'
+        # Runs the binaries in glob order from the repo root, as nimble test does,
+        # so a new tests/test_*.nim file runs without a workflow change.
+        env:
+          BIN_DIR: ${{ runner.temp }}/test-bin
+        run: |
+          set -euo pipefail
+          for f in tests/t*.nim; do
+            "$BIN_DIR/$(basename "$f" .nim)"
+          done
       - name: Run the fuzzers
+        if: needs.changes.outputs.code != 'false'
         # `nimble test` only runs `tests/test_*.nim`, so the fuzzers and the
         # parser smoke suite run here explicitly. Both fuzzers replay the
-        # committed seeds under tests/corpus/ before their random loops.
+        # committed seeds under tests/corpus/, then run seeded mutants of
+        # them, before their random loops.
         run: |
           set -euo pipefail
           nim c -r -d:qummyNoWorkers tests/fuzz_recv.nim
           nim c -r -d:qummyNoWorkers tests/fuzz_multipart.nim
           nim c -r -d:qummyNoWorkers tests/smoke_parsers.nim
+      - name: Self-test the workflow guards
+        if: needs.changes.outputs.code != 'false'
+        run: bash tests/test_workflow_guards.sh
 
   asan:
     name: asan (overlapping receive buffer)
     runs-on: ubuntu-latest
+    needs: changes
+    # Runs on every PR so the required context always reports.
+    if: ${{ !cancelled() }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-nim-deps
+        if: needs.changes.outputs.code != 'false'
         with:
           nim-version: '2.4.2'
       - name: Overlapping receive buffer and multipart stream tests under AddressSanitizer
+        if: needs.changes.outputs.code != 'false'
         env:
           ASAN_OPTIONS: detect_leaks=0
         run: |
@@ -131,6 +196,7 @@ jobs:
             --passC:-fsanitize=address --passL:-fsanitize=address \
             -o:/tmp/test_multipart_stream tests/test_multipart_stream.nim
       - name: Lifecycle tests under AddressSanitizer with leak detection
+        if: needs.changes.outputs.code != 'false'
         # LeakSanitizer reports at exit and fails the run (exit code 23).
         # tests/lsan_date.supp: formatHttpDate (direct from static files, or via the per-thread
         # Date cache) calls std/times utc(), which keeps one ORC cycle record per thread.
@@ -165,6 +231,7 @@ jobs:
             LSAN_OPTIONS="$supp" "/tmp/asan_$t"
           done
       - name: Multithreaded tests under ThreadSanitizer
+        if: needs.changes.outputs.code != 'false'
         # Runs in the `asan` job to keep the required check contexts
         # unchanged. Add concurrency tests in tests/tsan_suite.sh.
         run: bash tests/tsan_suite.sh
@@ -174,15 +241,20 @@ jobs:
     # AddressSanitizer aborts on each mutation.
     name: mutation (copyMem at every overlapping shift must abort)
     runs-on: ubuntu-latest
+    needs: changes
+    # Runs on every PR so the required context always reports.
+    if: ${{ !cancelled() }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-nim-deps
+        if: needs.changes.outputs.code != 'false'
         with:
           nim-version: '2.4.2'
       - name: Revert each moveMem to copyMem and require ASan to abort
+        if: needs.changes.outputs.code != 'false'
         # The script fails unless every tagged site prints the sanitizer's
         # memcpy-param-overlap report; a bare non-zero exit is not enough.
         # See tests/mutation_overlappingrecv.sh.
@@ -197,6 +269,9 @@ jobs:
     # digest-pinned Alpine image and cached by version and checksum.
     name: musl (Alpine, Nim 2.4.2)
     runs-on: ubuntu-latest
+    needs: changes
+    # Runs on every PR so the required context always reports.
+    if: ${{ !cancelled() }}
     timeout-minutes: 15
     env:
       ALPINE_IMAGE: alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
@@ -207,12 +282,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache the musl Nim build
+        if: needs.changes.outputs.code != 'false'
         id: nim-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .nim-musl
           key: ${{ runner.os }}-nim-musl-${{ env.NIM_VERSION }}-${{ env.NIM_SHA256 }}-${{ env.ALPINE_IMAGE }}
       - name: Cache Nimble packages
+        if: needs.changes.outputs.code != 'false'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .nimble-musl
@@ -221,7 +298,7 @@ jobs:
       - name: Build Nim from source on musl
         # The tarball bundles the C sources and dist/nimble, so the build
         # needs no git clone. koch builds nimble from the bundled copy.
-        if: steps.nim-cache.outputs.cache-hit != 'true'
+        if: needs.changes.outputs.code != 'false' && (steps.nim-cache.outputs.cache-hit != 'true')
         run: |
           docker run --rm -e NIM_VERSION -e NIM_SHA256 \
             -v "$PWD/.nim-musl:/opt/nim-out" -w /tmp "$ALPINE_IMAGE" \
@@ -236,8 +313,9 @@ jobs:
               ./koch nimble
               cp -a bin lib config /opt/nim-out/'
       - name: Test on musl
+        if: needs.changes.outputs.code != 'false'
         # Runs a musl-safe subset of tests (excluding AF_UNIX, sendfile, and
-        # unaudited suites). Inspect imports before adding suites here.
+        # suites without a reviewed import list). Inspect imports before adding suites here.
         # The runtime pins plus jsony (for test_helpers) come from
         # setup-nim-deps/pins.txt, installed by vetted commit (<name>@#<sha>);
         # tests/config.nims supplies --define:useMalloc and the src path.
