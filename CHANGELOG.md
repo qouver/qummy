@@ -4,7 +4,7 @@ Notable changes to Qummy, newest first. Qummy versions do not track upstream
 Mummy version numbers after the fork; the tag in this repository is the
 release.
 
-## 0.16.0 - 2026-12-30
+## 0.16.0 - 2026-12-31
 
 Minor release. Adds detached responses, with no breaking API change. Four
 WebSocket behaviours change, and the library now answers Ping frames itself, so
