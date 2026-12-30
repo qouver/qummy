@@ -668,10 +668,8 @@ proc shouldLogRateLimited*(stamp: var Atomic[int64], now: int64): bool {.inline,
   ## threads and the select loop.
   var prev = stamp.load(moRelaxed)
   while true:
-    if prev != 0 and float64(now - prev) / 1e9 < rejectionLogInterval:
-      return false
-    if stamp.compareExchange(prev, now, moRelaxed, moRelaxed):
-      return true
+    if prev != 0 and float64(now - prev) / 1e9 < rejectionLogInterval: return false
+    if stamp.compareExchange(prev, now, moRelaxed, moRelaxed): return true
 
 var hotSlot {.threadvar.}: tuple[server: Server, slot: ptr HotCountersObj] # nil = unbound
 
@@ -770,8 +768,7 @@ proc tryAcquireConnectionSlot*(server: Server): bool {.inline, raises: [], gcsaf
     return true
   var cur = server.priv.activeConnections.load(moRelaxed)
   while true:
-    if cur >= server.config.maxConnections:
-      return false
+    if cur >= server.config.maxConnections: return false
     if server.priv.activeConnections.compareExchange(cur, cur + 1, moAcquireRelease, moRelaxed):
       return true
 
@@ -839,20 +836,23 @@ proc syncReadableEvents*(reactor: Reactor, clientSocket: SocketHandle,
 
 proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
   ## Internal: true when `ev` was created (always true under nimdoc).
-  when defined(nimdoc):
-    true
-  else:
-    ev != nil
+  when defined(nimdoc): true else: ev != nil
 
-proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
-  ## Internal: wakes a reactor via `event`; a failure is logged, not raised.
+var injectTriggerFailure* = false ## Test seam: while set, every trigger fails.
+
+proc wakeReactor*(server: Server, event: SelectEvent): bool {.discardable, raises: [].} =
+  ## Internal: wakes a reactor via `event`; false when it fails, after logging it.
   try:
+    if injectTriggerFailure: raise newException(OSError, "injected trigger failure")
     event.trigger()
+    result = true
   except CatchableError:
-    # This runs inside the select loop, where an escaping exception ends
-    # `serve()` instead of losing one wake-up. Defects still propagate.
+    # Catch here so one lost wake-up does not end serve(); defects still propagate.
     let err = osLastError()
     server.log(ErrorLevel, "Error triggering event ", $err, " ", osErrorMsg(err))
+
+## Internal: wakes a reactor via `event`; a failure is logged, not raised.
+proc trigger*(server: Server, event: SelectEvent) {.raises: [].} = discard server.wakeReactor(event)
 
 proc activeWebSocketsTotal(server: Server): int {.raises: [], gcsafe.} =
   ## WebSocket connections tracked as active across all reactors.

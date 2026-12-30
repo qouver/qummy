@@ -1,7 +1,7 @@
 ## Internal IO reactor event loop, send/drain state machine, timeout sweeps,
 ## and shutdown draining.
 
-import common, http_conn, ip_limits, listener, response_io, server_types,
+import common, http_conn, ip_limits, listener, recv_buffer, response_io, server_types,
   stream_registry, workers, ws_conn,
   std/[atomics, deques, locks, monotimes, nativesockets, os, selectors, sets,
   tables]
@@ -26,8 +26,7 @@ proc printCloseReasons(server: Server) {.raises: [].} =
   if server.impl.closeReasonsPrinted:
     return
   server.impl.closeReasonsPrinted = true
-  if getEnv("QUMMY_CLOSE_REASONS") == "":
-    return
+  if getEnv("QUMMY_CLOSE_REASONS") == "": return
   var
     reasons: array[CloseReason, int]
     total = 0
@@ -134,8 +133,7 @@ proc releaseQueuedBytes(
   clientId: uint64,
   countedBytes: int
 ) {.raises: [], gcsafe.} =
-  if countedBytes <= 0:
-    return
+  if countedBytes <= 0: return
   withLock reactor.sendQueueLock:
     let
       key = reactor.wsHandle(clientSocket, clientId)
@@ -622,8 +620,9 @@ proc acceptPending(reactor: Reactor, passNow: int64) {.raises: [], gcsafe.} =
 
     when not defined(linux):
       # Not needed on linux: accept4 sets CLOEXEC|NONBLOCK.
-      when declared(setInheritable):
-        discard setInheritable(clientSocket, false)
+      if not clearInheritable(clientSocket):
+        clientSocket.close()
+        continue
       try:
         clientSocket.setBlocking(false)
       except OSError:
@@ -778,6 +777,7 @@ proc drainSendQueue(
       continue
     if clientDataEntry.outgoingBuffers.len == 0:
       clientDataEntry.lastActivityAt = passNow
+      clientDataEntry.lastWriteAt = passNow
     clientDataEntry.outgoingBuffers.addLast(move encodedFrame)
     if isCloseFrame:
       reactor.noteCloseQueued(clientDataEntry)
@@ -798,12 +798,12 @@ proc handleClientRead(
       dataEntry.bytesReceived > server.config.maxHeadersLen:
       receivedFrom.add(clientSocket)
       return false
-    if dataEntry.recvBuf.len == 0:
-      dataEntry.recvBuf = reactor.acquireRecvBuf()
-    elif dataEntry.bytesReceived == dataEntry.recvBuf.len:
-      dataEntry.recvBuf.setLen(dataEntry.recvBuf.len * 2)
+    let room = reactor.recvRoom(dataEntry)
+    if room == 0:
+      receivedFrom.add(clientSocket)
+      return false
     let
-      requested = syscallLen(dataEntry.recvBuf.len - dataEntry.bytesReceived)
+      requested = syscallLen(room)
       bytesReceived = clientSocket.recv(
         dataEntry.recvBuf[dataEntry.bytesReceived].addr, requested, 0
       )
@@ -940,12 +940,12 @@ proc retryAccept(reactor: Reactor, passNow: int64) {.inline, raises: [], gcsafe.
     if not reactor.listenerClosed and reactor.socket != osInvalidSocket and
       server.impl.lifecycleState.load(moAcquire) == ssServing.uint8:
       try:
-        reactor.selector.registerHandle2(
-          reactor.socket, {Read}, DataEntry(kind: ServerSocketEntry)
-        )
+        registerListener(reactor.selector, reactor.socket)
         reactor.acceptPending(passNow)
       except IOSelectorsException:
-        server.log(DebugLevel, "Error re-registering the listener")
+        let count = server.impl.acceptFailures.fetchAdd(1, moRelaxed) + 1
+        if shouldLogRateLimited(server.impl.lastAcceptFailureLogAt, passNow):
+          server.log(ErrorLevel, "Error re-registering the listener (", $count, " accept failures)")
         reactor.deferAccept(passNow)
 
 proc collectUserEvents(
