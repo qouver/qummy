@@ -117,11 +117,132 @@ proc localRefs(text: string): seq[string] =
       result.add text[v0 ..< e]
       pos = e + 1
 
+const
+  NavToggleOld = "<input type=\"checkbox\" id=\"nav-toggle\" hidden>"
+  NavToggleNew = "<input type=\"checkbox\" id=\"nav-toggle\" hidden autocomplete=\"off\" " &
+    "onchange=\"document.getElementById('nav-burger').setAttribute('aria-expanded', this.checked); " &
+    "if (this.checked) document.getElementById('theme-select').focus();\">"
+  NavOpenerOld = "<label for=\"nav-toggle\" id=\"nav-burger\">&#9776;</label>"
+  NavOpenerNew = "<button type=\"button\" id=\"nav-burger\" aria-label=\"Menu\" " &
+    "aria-controls=\"module-panel\" aria-expanded=\"false\" " &
+    "onclick=\"document.getElementById('nav-toggle').click()\">&#9776;</button>"
+
+proc stripDecorativeEmoji(text: string): string =
+  ## Removes the emoji that prefix the three theme option labels.
+  result = text
+  for value in ["auto", "dark", "light"]:
+    let key = "<option value=\"" & value & "\">"
+    let k = result.find(key)
+    if k < 0 or result[k + key.len] < '\x80':
+      fail "theme option " & value & " has no emoji prefix (run nim doc again first)"
+    let space = result.find(' ', k + key.len)
+    result = result[0 ..< k + key.len] & result[space + 1 .. ^1]
+
+proc patchPage(path: string) =
+  ## Accessibility and styling template changes applied to one generated page.
+  var (text, crlf) = readText(path)
+  # Fonts come from the system stack; the Google Fonts links are dropped.
+  let f0 = text.find("<!-- Google fonts -->")
+  let f1 = text.find("<!-- Favicon -->")
+  if f0 < 0 or f1 < f0 or text[f0 ..< f1].count("fonts.googleapis.com") != 2:
+    fail path & ": font links block not found (run nim doc again first)"
+  text = text[0 ..< f0] & text[f1 .. ^1]
+  text = stripDecorativeEmoji(text)
+  let t0 = text.find("<h1 class=\"title\">")
+  let t1 = text.find("</h1>", t0)
+  if t0 < 0 or t1 < 0:
+    fail path & ": title heading not found"
+  text = text[0 ..< t0] & "<header>" & text[t0 .. t1 + 4] & "</header>" & text[t1 + 5 .. ^1]
+  text = replaceExact(text, NavToggleOld, NavToggleNew, 1, "module panel checkbox")
+  text = replaceExact(text, NavOpenerOld, NavOpenerNew, 1, "module panel opener")
+  text = swapBlock(text, "<div class=\"three columns\">",
+    "<nav class=\"three columns\" id=\"module-panel\" aria-label=\"Modules\">", "nav")
+  text = replaceExact(text, "Search: <input type=\"search\" id=\"searchInput\"",
+    "<label for=\"searchInput\">Search:</label> <input type=\"search\" id=\"searchInput\"", 1, "search label")
+  text = replaceExact(text, "Group by:\n  <select onchange=\"groupBy(this.value)\">",
+    "<label for=\"groupBy\">Group by:</label>\n  <select id=\"groupBy\" onchange=\"groupBy(this.value)\">",
+    1, "group by label")
+  text = swapBlock(text, "<div class=\"nine columns\" id=\"content\">",
+    "<main class=\"nine columns\" id=\"content\">", "main")
+  text = swapBlock(text, "<div class=\"twelve-columns footer\">",
+    "<footer class=\"twelve-columns footer\">", "footer")
+  let heads = text.count("<h1><a class=\"toc-backref\"")
+  if heads == 0 or heads != text.count("</a></h1>"):
+    fail path & ": section headings do not pair up"
+  text = text.replace("<h1><a class=\"toc-backref\"", "<h2><a class=\"toc-backref\"")
+  text = text.replace("</a></h1>", "</a></h2>")
+  if text.count("<h1") != 1:
+    fail path & ": expected one h1 (the page title)"
+  writeText(path, text, crlf)
+
+proc patchStylesheet(path: string) =
+  ## Contrast, focus, layout and font changes for the generated stylesheet.
+  var (css, crlf) = readText(path)
+  css = replaceExact(css, ".copyToClipBoardBtn {\n  visibility: hidden;\n  position: absolute;",
+    ".copyToClipBoardBtn {\n  opacity: 0;\n  pointer-events: none;\n  position: absolute;", 1, "copy button")
+  css = replaceExact(css, ".copyToClipBoard:hover .copyToClipBoardBtn {\n  visibility: visible;\n}",
+    ".copyToClipBoard:hover .copyToClipBoardBtn,\n.copyToClipBoardBtn:focus-visible {\n" &
+    "  opacity: 1;\n  pointer-events: auto;\n}", 1, "copy button hover")
+  css = replaceExact(css, "    transform: translateX(-110%);\n    transition: transform 0.25s ease;",
+    "    transform: translateX(-110%);\n    visibility: hidden;\n" &
+    "    transition: transform 0.25s ease, visibility 0.25s ease;", 1, "closed module panel")
+  css = replaceExact(css, "  #nav-toggle:checked ~ .container .three.columns {\n    transform: translateX(0);\n  }",
+    "  #nav-toggle:checked ~ .container .three.columns {\n    transform: translateX(0);\n" &
+    "    visibility: visible;\n  }", 1, "open module panel")
+  css = replaceExact(css, "    width: 1.6rem;\n    height: 1.6rem;", "    width: 2.75rem;\n    height: 2.75rem;", 1, "menu opener size")
+  css = replaceExact(css, "    user-select: none;\n    opacity: 0.55;",
+    "    padding: 0;\n    font-family: inherit;\n    user-select: none;\n    opacity: 1;", 1, "menu opener opacity")
+  css = replaceExact(css, "  --keyword: #5e8f60;", "  --keyword: #527c54;", 1, "light keyword")
+  css = replaceExact(css, "  --anchor-focus: #607c9f;", "  --anchor-focus: #5d789a;", 1, "light anchor focus")
+  css = replaceExact(css, "--comment: #6272a4;", "--comment: #7886b1;", 2, "dark comment")
+  css = replaceExact(css, "\n  --input-focus: #1fa0eb;\n",
+    "\n  --input-focus: #1e9be4;\n  --field-border: #94949f;\n", 1, "light focus border")
+  css = replaceExact(css, "\n  --input-focus: #8be9fd;\n",
+    "\n  --input-focus: #8be9fd;\n  --field-border: #6a6b6d;\n", 1, "dark field border")
+  css = replaceExact(css, "\n    --input-focus: #8be9fd;\n",
+    "\n    --input-focus: #8be9fd;\n    --field-border: #6a6b6d;\n", 1, "auto dark field border")
+  css = replaceExact(css, "input {\n  -moz-appearance: none;\n  background-color: var(--secondary-background);\n" &
+    "  color: var(--text);\n  border: 1px solid var(--border);",
+    "input {\n  -moz-appearance: none;\n  background-color: var(--secondary-background);\n" &
+    "  color: var(--text);\n  border: 1px solid var(--field-border);", 1, "input border")
+  css = replaceExact(css, "select {\n  -moz-appearance: none;\n  background-color: var(--secondary-background);\n" &
+    "  color: var(--text);\n  border: 1px solid var(--border);",
+    "select {\n  -moz-appearance: none;\n  background-color: var(--secondary-background);\n" &
+    "  color: var(--text);\n  border: 1px solid var(--field-border);", 1, "select border")
+  css = replaceExact(css, "  h1 {\n    page-break-before: always; }", "  .section > h2 {\n    page-break-before: always; }", 1, "print section heading")
+  css = replaceExact(css, "  .nine.columns h1:first-of-type {", "  .nine.columns h2:first-of-type {", 1, "print first heading")
+  css = replaceExact(css, "\nh1 {\n  font-size: 1.8em;", "\n.section > h2 {\n  font-size: 1.8em;", 1, "section heading")
+  css = replaceExact(css, "  h1 {\n    font-size: 1.5em;", "  .section > h2 {\n    font-size: 1.5em;", 1, "small screen heading")
+  css = replaceExact(css, "\"Lato\", \"Helvetica Neue\", \"HelveticaNeue\", Helvetica, Arial, sans-serif",
+    "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Helvetica Neue\", \"HelveticaNeue\", Helvetica, Arial, sans-serif",
+    3, "sans-serif font stack")
+  css = replaceExact(css, "\"Source Code Pro\", Monaco, Menlo, Consolas, \"Courier New\", monospace",
+    "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace",
+    3, "monospace font stack")
+  writeText(path, css, crlf)
+
+proc patchScript(path: string) =
+  ## Copy button name and an index lookup guard. The script is not regenerated by nim doc,
+  ## so these edits are skipped when already present.
+  var js = readFile(path)
+  if "button.setAttribute(\"aria-label\", \"Copy code\")" notin js:
+    js = replaceExact(js, "          button.classList.add(\"copyToClipBoardBtn\")\n",
+      "          button.classList.add(\"copyToClipBoardBtn\")\n" &
+      "          button.setAttribute(\"aria-label\", \"Copy code\")\n", 1, "copy button")
+  if "document.getElementById(\"indexLink\") == null" notin js:
+    js = replaceExact(js, "async function loadIndex__dochack_u928() {\n  var result_587203490 = null;\n",
+      "async function loadIndex__dochack_u928() {\n  var result_587203490 = null;\n" &
+      "  if (document.getElementById(\"indexLink\") == null) {\n    return result_587203490;\n  }\n",
+      1, "index loader")
+  writeFile(path, js)
+
 proc validate(siteDir: string) =
   for path in walkFiles(siteDir / "*.html"):
     let text = readFile(path)
-    if "theindex" in text:
-      fail path & ": link to theindex.html remains"
+    if "theindex" in text or "indexLink" in text:
+      fail path & ": index link remains"
+    if "googleapis" in text:
+      fail path & ": external font request remains"
     for v in localRefs(text):
       if v.len == 0 or v[0] == '#' or v.startsWith("http") or
           v.startsWith("data:") or v.startsWith("mailto:"):
@@ -155,6 +276,11 @@ proc main() =
   published.incl "index"
   for name in published:
     publishPage(siteDir / (name & ".html"), pages)
+    patchPage(siteDir / (name & ".html"))
+  patchStylesheet(siteDir / "nimdoc.out.css")
+  if not fileExists(siteDir / "dochack.js"):
+    fail "dochack.js missing from the site directory"
+  patchScript(siteDir / "dochack.js")
   validate(siteDir)
   echo "site_postbuild: ", published.len, " pages published"
 
