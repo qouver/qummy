@@ -129,11 +129,30 @@ jobs:
             esac
             nim check --hints:off "$f"
           done
+      - name: Compile every test in tests/ in parallel
+        if: needs.changes.outputs.code != 'false'
+        # Same file set as `nimble test` (tests/t*.nim) and the same flags from
+        # tests/config.nims. nimble compiles one file at a time, about 270 s
+        # for 134 files on a Mac, and a warm compile still costs about 1.5 s, so
+        # a cache cannot help. Each binary is built once, across all cores.
+        env:
+          BIN_DIR: ${{ runner.temp }}/test-bin
+        run: |
+          set -euo pipefail
+          mkdir -p "$BIN_DIR"
+          ls tests/t*.nim | xargs -P "$(nproc)" -n 1 bash -c \
+            'nim c --hints:off -o:"$BIN_DIR/$(basename "$1" .nim)" "$1"' _
       - name: Run every test in tests/
         if: needs.changes.outputs.code != 'false'
-        # Uses `nimble test` so new tests/test_*.nim files run automatically
-        # with the shared flags from tests/config.nims.
-        run: nimble test
+        # Runs the binaries in glob order from the repo root, as nimble test does,
+        # so a new tests/test_*.nim file runs without a workflow change.
+        env:
+          BIN_DIR: ${{ runner.temp }}/test-bin
+        run: |
+          set -euo pipefail
+          for f in tests/t*.nim; do
+            "$BIN_DIR/$(basename "$f" .nim)"
+          done
       - name: Run the fuzzers
         if: needs.changes.outputs.code != 'false'
         # `nimble test` only runs `tests/test_*.nim`, so the fuzzers and the
