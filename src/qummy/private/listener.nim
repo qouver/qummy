@@ -16,6 +16,12 @@ elif defined(posix):
   from std/posix import TCP_NODELAY
 
 var injectListenerRegisterFailure* = false ## Test seam: the next listener re-registration fails.
+var injectInheritableFailure* = false ## Test seam: clearInheritable reports failure.
+
+proc clearInheritable*(socket: SocketHandle): bool {.raises: [].} =
+  ## Internal: clears inheritance so children do not keep `socket`; false when
+  ## the flag did not take.
+  not injectInheritableFailure and setInheritable(socket, false)
 
 proc setNoDelay*(
   server: Server,
