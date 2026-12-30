@@ -244,6 +244,51 @@ proc returnToLanePool*(lane: WorkerLane, request: Request): bool {.inline, raise
   lane.pool.add(request)
   true
 
+proc closeUnposted(server: Server, websocket: WebSocket) {.raises: [].} =
+  ## Closes a connection whose task could not be posted, with 1013. Counted
+  ## once per connection: a later rejection finds the close already queued.
+  var firstClose: bool
+  let reactor = server.owningReactor(websocket.impl.reactorIdx)
+  withLock reactor.sendQueueLock:
+    firstClose = websocket notin reactor.closingWebSockets
+
+  if firstClose:
+    let count = server.impl.rejectedTasks.fetchAdd(1, moRelaxed) + 1
+    let now = getMonoTime().ticks
+    if shouldLogRateLimited(server.impl.lastRejectedLogAt, now):
+      server.log(
+        DebugLevel,
+        "Closed WebSocket, task queue full (", $count,
+        " tasks rejected so far)"
+      )
+    discard websocket.enqueueClose(webSocketOverloadedCloseCode)
+
+proc parkWebSocket(server: Server, websocket: WebSocket): bool {.raises: [].} =
+  ## Releases the claim of a connection whose task could not be posted and keeps
+  ## its events for the awaiting-dispatch retry, so the per-claim cap binds.
+  ## Returns false, after dropping the events, when that path is full: past
+  ## `maxAwaitingDispatch` a saturated queue would retain dead sockets unbounded.
+  var droppedBytes: int
+  withLock server.impl.websocketQueuesLock:
+    # No task owns the socket, so the next event or the retry may post one.
+    if websocket in server.impl.websocketClaimed:
+      server.impl.websocketClaimed[websocket] = false
+    if websocket in server.impl.websocketsAwaitingDispatch or
+      server.impl.websocketsAwaitingDispatch.len < server.config.maxAwaitingDispatch:
+      if websocket notin server.impl.websocketsAwaitingDispatch:
+        # Monotonic seconds, matching the retry-deadline check in
+        # dispatchPendingWebSockets.
+        server.impl.websocketsAwaitingDispatch[websocket] =
+          float64(getMonoTime().ticks) / 1e9
+        server.impl.awaitingDispatchPending.store(
+          server.impl.websocketsAwaitingDispatch.len, moRelaxed
+        )
+      return true
+    droppedBytes = server.impl.queuedEventBytes.getOrDefault(websocket)
+    server.dropQueuedEvents(websocket)
+  server.recordWebSocketDrop(droppedBytes, "too many awaiting dispatch")
+  false
+
 proc laneSignalled(lane: WorkerLane): bool {.inline, raises: [].} =
   ## True once shutdown marked the lane. The flag is written under `lane.lock`,
   ## so it is read under that lock too; the caller holds no queue lock.
@@ -288,11 +333,11 @@ proc runWebSocketClaim(server: Server, lane: WorkerLane, websocket: WebSocket) {
     var update: Option[WebSocketUpdate]
     if server.takeWebSocketEvent(websocket, handled, update):
       # Back in line behind other work, still holding the claim. With the task
-      # queue full, keep going rather than strand the queued events.
-      if server.postTask(WorkerTask(websocket: websocket)):
-        return
-      handled = 0
-      continue
+      # queue full, the events wait on the retry path, so the cap keeps binding.
+      if not server.postTask(WorkerTask(websocket: websocket)) and
+          not server.parkWebSocket(websocket):
+        server.closeUnposted(websocket)
+      return
 
     if not update.isSome:
       return
@@ -541,52 +586,8 @@ proc postWebSocketUpdate*(websocket: WebSocket, update: sink WebSocketUpdate) {.
     # The task queue is at its bound. A WebSocket has no HTTP response to
     # answer, so it is closed with a close frame instead of holding events that
     # cannot be dispatched; 503 is for HTTP.
-    #
-    # Keep the `websocketQueues` entry so a worker still delivers the terminal
-    # Error/Close event once a worker slot opens and the select loop retries
-    # dispatch. Past `maxAwaitingDispatch`, drop the connection instead so a
-    # saturated queue cannot retain entries for dead sockets without bound.
-    var
-      retained: bool
-      droppedBytes: int
-    withLock server.impl.websocketQueuesLock:
-      # No task owns the socket, so the next event or the retry may post one.
-      if websocket in server.impl.websocketClaimed:
-        server.impl.websocketClaimed[websocket] = false
-      if websocket in server.impl.websocketsAwaitingDispatch or
-        server.impl.websocketsAwaitingDispatch.len <
-          server.config.maxAwaitingDispatch:
-        retained = true
-        if websocket notin server.impl.websocketsAwaitingDispatch:
-          # Monotonic seconds, matching the retry-deadline check in
-          # dispatchPendingWebSockets.
-          server.impl.websocketsAwaitingDispatch[websocket] =
-            float64(getMonoTime().ticks) / 1e9
-          server.impl.awaitingDispatchPending.store(
-            server.impl.websocketsAwaitingDispatch.len, moRelaxed
-          )
-      else:
-        droppedBytes = server.impl.queuedEventBytes.getOrDefault(websocket)
-        server.dropQueuedEvents(websocket)
-
-    if not retained:
-      server.recordWebSocketDrop(droppedBytes, "too many awaiting dispatch")
-
-    var firstClose: bool
-    let reactor = server.owningReactor(websocket.impl.reactorIdx)
-    withLock reactor.sendQueueLock:
-      firstClose = websocket notin reactor.closingWebSockets
-
-    if firstClose:
-      let count = server.impl.rejectedTasks.fetchAdd(1, moRelaxed) + 1
-      let now = getMonoTime().ticks
-      if shouldLogRateLimited(server.impl.lastRejectedLogAt, now):
-        server.log(
-          DebugLevel,
-          "Closed WebSocket, task queue full (", $count,
-          " tasks rejected so far)"
-        )
-      discard websocket.enqueueClose(webSocketOverloadedCloseCode)
+    discard server.parkWebSocket(websocket)
+    server.closeUnposted(websocket)
 
 
 proc forgetAwaitingDispatch*(server: Server, websocket: WebSocket) {.raises: [].} =
