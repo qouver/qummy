@@ -839,18 +839,17 @@ proc syncReadableEvents*(reactor: Reactor, clientSocket: SocketHandle,
 
 proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
   ## Internal: true when `ev` was created (always true under nimdoc).
-  when defined(nimdoc):
-    true
-  else:
-    ev != nil
+  when defined(nimdoc): true else: ev != nil
+
+var injectTriggerFailure* = false ## Test seam: while set, every trigger fails.
 
 proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
   ## Internal: wakes a reactor via `event`; a failure is logged, not raised.
   try:
+    if injectTriggerFailure: raise newException(OSError, "injected trigger failure")
     event.trigger()
   except CatchableError:
-    # This runs inside the select loop, where an escaping exception ends
-    # `serve()` instead of losing one wake-up. Defects still propagate.
+    # Catch here so one lost wake-up does not end serve(); defects still propagate.
     let err = osLastError()
     server.log(ErrorLevel, "Error triggering event ", $err, " ", osErrorMsg(err))
 
