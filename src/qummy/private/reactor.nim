@@ -944,7 +944,9 @@ proc retryAccept(reactor: Reactor, passNow: int64) {.inline, raises: [], gcsafe.
         reactor.selector.registerHandle2(reactor.socket, {Read}, DataEntry(kind: ServerSocketEntry))
         reactor.acceptPending(passNow)
       except IOSelectorsException:
-        server.log(DebugLevel, "Error re-registering the listener")
+        let count = server.impl.acceptFailures.fetchAdd(1, moRelaxed) + 1
+        if shouldLogRateLimited(server.impl.lastAcceptFailureLogAt, passNow):
+          server.log(ErrorLevel, "Error re-registering the listener (", $count, " accept failures)")
         reactor.deferAccept(passNow)
 
 proc collectUserEvents(
