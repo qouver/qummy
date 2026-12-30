@@ -136,6 +136,7 @@ type
     refs*: Atomic[int] ## Handle copies plus the reactor registry.
     state*: Atomic[int] ## One word, changed only by compare-and-swap.
     gate*: DetachGate ## Nil for a request without a server (socket-free tests).
+    deadlineAt*: int64 ## Monotonic ticks; 0 disables the timeout.
     req*: RequestObj ## Snapshot taken by `detach`; answers encode from it.
 
   DetachedRequest* = object ## Nil answers nothing. Refcounts are atomic, so copies may cross threads.
@@ -269,6 +270,8 @@ type
     websocketIdleTimeout*: float64 = 0.0
     shutdownDrainTimeout*: float64 = 10.0
       ## 0.0 skips the drain: `close()` tears connections down at once.
+    detachTimeout*: float64 = 30.0
+      ## Seconds an unanswered detached request waits before it gets a 503; 0.0 disables it.
     installSignalHandlers*: bool = true
       ## false: `serve` and `serveUnix` leave SIGTERM and SIGHUP to the caller.
     reusePort*: bool = false
@@ -358,6 +361,7 @@ type
     locksInitialized*: bool
     responseQueue*: seq[OutgoingBuffer]
     responseQueueLock*: Lock
+    detachCells*: seq[DetachedRequest] # Timed detached requests, protected by responseQueueLock
     responseEventArmed*: bool # Protected by responseQueueLock
     sendQueue*: seq[OutgoingBuffer]
     sendQueueLock*: Lock

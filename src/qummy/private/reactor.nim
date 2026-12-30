@@ -1,8 +1,8 @@
 ## Internal IO reactor event loop, send/drain state machine, timeout sweeps,
 ## and shutdown draining.
 
-import common, http_conn, ip_limits, listener, recv_buffer, response_io, server_types,
-  stream_registry, workers, ws_conn,
+import common, detached, http_conn, ip_limits, listener, recv_buffer, response_io,
+  server_types, stream_registry, workers, ws_conn,
   std/[atomics, deques, locks, monotimes, nativesockets, os, selectors, sets,
   tables]
 
@@ -680,7 +680,7 @@ proc computeSelectTimeout(reactor: Reactor): int {.inline, raises: [], gcsafe.} 
       server.config.bodyTimeout > 0 or server.config.writeTimeout > 0 or
       server.config.fileTransferTimeout > 0 or server.config.websocketIdleTimeout > 0 or
       reactor.closeDancesPending > 0 or reactor.goneEventQueuesPending > 0 or
-      reactor.draining or server.impl.awaitingDispatchPending.load(moRelaxed) > 0:
+      reactor.draining or server.impl.awaitingDispatchPending.load(moRelaxed) > 0 or server.config.detachTimeout > 0:
       timeoutSweepIntervalMs
     else: -1
   if reactor.acceptRetryAt != 0:
@@ -1104,6 +1104,7 @@ proc loopForever*(reactor: Reactor) {.raises: [IOSelectorsException], gcsafe.} =
       lastTimeoutSweepAt = passNow
       reactor.sweepTimeouts(needClosing)
       reactor.dispatchPendingWebSockets()
+      reactor.sweepDetached(passNow)
 
     if reactor.draining:
       reactor.markDrainedIdle(needClosing)

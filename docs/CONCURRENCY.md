@@ -210,7 +210,9 @@ new ones once `destroy` closes it, and `destroy` waits for the calls inside
 before it frees a reactor. The answer then moves `state` from `dsPending` with
 one compare-and-swap, so exactly one answer or stream start wins. The response
 is encoded from the copy and queued on the owning reactor, which drops it when
-`clientId` or `activeRequestGen` no longer matches (I8).
+`clientId` or `activeRequestGen` no longer matches (I8). Timed requests sit in
+`reactor.detachCells` under `responseQueueLock`, a leaf acquisition, and
+`sweepDetached` answers them 503 once `detachTimeout` passes.
 
 ## Verification
 
@@ -225,5 +227,5 @@ is encoded from the copy and queued on the owning reactor, which drops it when
   - I9: `test_stream_lifetime`, `test_inline_stream_backpressure`
   - I12, I15: `test_websocket_never_reads`, `test_websocket_upgrade_race`
   - I13: `test_max_connections`, `test_per_peer_limit`, `test_metrics`
-  - I16: `test_detached`
+  - I16: `test_detached`, `test_detached_server`
 - `nim r tests/lock_order_lint.nim` checks I10 statically across `src/`.

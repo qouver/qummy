@@ -239,6 +239,7 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
   validateTimeout("websocketIdleTimeout", config.websocketIdleTimeout)
   validateTimeout("shutdownDrainTimeout", config.shutdownDrainTimeout)
   validateTimeout("fileTransferTimeout", config.fileTransferTimeout)
+  validateTimeout("detachTimeout", config.detachTimeout)
   if config.maxConnectionsPerPeer < 0:
     raise newException(QummyError, "ServerConfig.maxConnectionsPerPeer must be >= 0")
   if config.overloadRetryAfter < 0:
