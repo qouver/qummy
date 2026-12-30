@@ -49,3 +49,5 @@ the fork.
   (2026-04-30), the fork point; no new commits since the 2026-12-19 check. No action.
 - **2026-12-29 (0.15.1 tagging):** `guzba/mummy` master HEAD still `01deb1ff69`
   (2026-04-30), the fork point; no new commits since the 2026-12-20 check. No action.
+- **2026-12-31 (0.16.0 tagging):** `guzba/mummy` master HEAD still `01deb1ff69`
+  (2026-04-30), the fork point; no new commits since the 2026-12-29 check. No action.
