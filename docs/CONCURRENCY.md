@@ -64,7 +64,9 @@ slots in `ReactorObj`.
 At most one `SelectEvent` token is armed per reactor queue at a time.
 `responseEventArmed`, `sendEventArmed`, and `incomingEventArmed` are read and
 mutated only under their corresponding queue locks and cleared when the reactor
-drains the triggered event.
+drains the triggered event. A failed wake-up is retried a bounded number of
+times (`wakeQueued`); when every attempt fails the flag is cleared under the
+lock, so the next enqueue triggers again.
 
 ### I4. Global task bound
 Total tasks across all lanes never exceed `maxQueuedTasks`. Producers reserve
