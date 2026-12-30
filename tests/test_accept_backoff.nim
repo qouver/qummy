@@ -42,7 +42,11 @@ when defined(posix):
     # Every accept while the descriptor table is full fails EMFILE.
     for i in 2 ..< 8:
       connectClient(clients[i], listenerAddr)
-    sleep(300)
+    # Poll: a fixed sleep fails whenever the reactor thread is descheduled.
+    var failureWaitMs = 0
+    while server.metrics().acceptFailuresTotal == 0 and failureWaitMs < 5000:
+      sleep(25)
+      inc failureWaitMs, 25
     doAssert server.metrics().acceptFailuresTotal > 0,
       "accept failure counter did not move under EMFILE"
 
