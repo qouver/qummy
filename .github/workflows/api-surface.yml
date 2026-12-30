@@ -70,7 +70,7 @@ jobs:
       - name: Lint the lock order
         # responseQueueLock -> sendQueueLock, never the reverse; the one
         # sanctioned nesting is dispatchStream. Site counts are pinned:
-        # a new acquisition site forces a human re-audit.
+        # a new acquisition site forces a human re-review.
         run: nim r --hints:off tests/lock_order_lint.nim
       - name: Self-test the commit lint
         # Fixture subjects through --title and temp-repo commits with and

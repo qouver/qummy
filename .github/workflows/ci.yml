@@ -296,7 +296,7 @@ jobs:
       - name: Test on musl
         if: needs.changes.outputs.code != 'false'
         # Runs a musl-safe subset of tests (excluding AF_UNIX, sendfile, and
-        # unaudited suites). Inspect imports before adding suites here.
+        # suites without a reviewed import list). Inspect imports before adding suites here.
         # The runtime pins plus jsony (for test_helpers) come from
         # setup-nim-deps/pins.txt, installed by vetted commit (<name>@#<sha>);
         # tests/config.nims supplies --define:useMalloc and the src path.
