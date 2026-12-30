@@ -3,6 +3,9 @@
 
 import server_types
 
+const
+  wsFrameHeaderMax = 14 # 2-byte head, 8-byte extended length, 4-byte mask
+
 proc consumeRecvBuf*(
   dataEntry: DataEntry,
   consumed: int
@@ -30,3 +33,19 @@ proc growCapped*(
   if used > 0:
     copyMem(grown[0].addr, buf[0].addr, used)
   buf = move grown
+
+proc recvRoom*(reactor: Reactor, dataEntry: DataEntry): int {.inline, raises: [], gcsafe.} =
+  ## Returns how many bytes the next recv may fill, growing `recvBuf` toward the
+  ## connection cap. Zero means the buffer is full at the cap; the caller must
+  ## not recv then, because a zero-length recv reads as end of stream.
+  let cap =
+    if dataEntry.upgradedToWebSocket:
+      reactor.server.config.maxMessageLen + wsFrameHeaderMax
+    else:
+      # The extra byte lets the parser reject a head one byte past maxHeadersLen.
+      reactor.server.config.maxHeadersLen + reactor.server.config.maxBodyLen + 1
+  if dataEntry.recvBuf.len == 0:
+    dataEntry.recvBuf = reactor.acquireRecvBuf()
+  elif dataEntry.bytesReceived == dataEntry.recvBuf.len and dataEntry.recvBuf.len < cap:
+    dataEntry.recvBuf.growCapped(dataEntry.bytesReceived, dataEntry.recvBuf.len + 1, cap)
+  max(min(dataEntry.recvBuf.len, cap) - dataEntry.bytesReceived, 0)

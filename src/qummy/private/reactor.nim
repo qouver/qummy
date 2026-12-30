@@ -1,7 +1,7 @@
 ## Internal IO reactor event loop, send/drain state machine, timeout sweeps,
 ## and shutdown draining.
 
-import common, http_conn, ip_limits, listener, response_io, server_types,
+import common, http_conn, ip_limits, listener, recv_buffer, response_io, server_types,
   stream_registry, workers, ws_conn,
   std/[atomics, deques, locks, monotimes, nativesockets, os, selectors, sets,
   tables]
@@ -798,12 +798,12 @@ proc handleClientRead(
       dataEntry.bytesReceived > server.config.maxHeadersLen:
       receivedFrom.add(clientSocket)
       return false
-    if dataEntry.recvBuf.len == 0:
-      dataEntry.recvBuf = reactor.acquireRecvBuf()
-    elif dataEntry.bytesReceived == dataEntry.recvBuf.len:
-      dataEntry.recvBuf.setLen(dataEntry.recvBuf.len * 2)
+    let room = reactor.recvRoom(dataEntry)
+    if room == 0:
+      receivedFrom.add(clientSocket)
+      return false
     let
-      requested = syscallLen(dataEntry.recvBuf.len - dataEntry.bytesReceived)
+      requested = syscallLen(room)
       bytesReceived = clientSocket.recv(
         dataEntry.recvBuf[dataEntry.bytesReceived].addr, requested, 0
       )
