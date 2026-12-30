@@ -4,8 +4,7 @@
 # never raise them. Written by: nim r tests/quality_gate.nim --write-baseline
 # file name cyclomatic cognitive nesting
 src/qummy.nim close 11 16 3
-src/qummy.nim validate 23 27 3
-src/qummy.nim newServer 16 22 2
+src/qummy.nim validate 22 25 3
 src/qummy/cookies.nim formatSetCookie 25 22 2
 src/qummy/fileloggers.nim log 17 18 2
 src/qummy/fileloggers.nim writerProc 13 23 4

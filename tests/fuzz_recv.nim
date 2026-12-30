@@ -14,9 +14,25 @@ echo "fuzz_recv seed: ", seed
 
 const iterations = 1000
 
+proc inlineConfig(): ServerConfig =
+  ## Passes validate() without worker threads. Requests run inline, so no
+  ## lane queue is left to read.
+  result = defaultServerConfig()
+  result.workerThreads = 0
+  result.inlineHandler = true
+
+proc newLaneServer(
+  handler: RequestHandler,
+  websocketHandler: WebSocketHandler = nil
+): Server =
+  ## Zero workers with requests queued on the lane, so the fuzzer drives the
+  ## queue by hand. validate() rejects this shape by design, so the harness
+  ## builds the server directly. Single-threaded here, so no lane lock is needed.
+  var config = defaultServerConfig()
+  config.workerThreads = 0
+  allocServer(handler, websocketHandler, nil, config)
+
 proc popLaneTask(server: Server): WorkerTask =
-  ## qummyNoWorkers runs no worker threads, so the fuzzer drives the lane
-  ## queue by hand. Single-threaded here, so no lane lock is needed.
   server.impl.lanes[0].queue.popFirst()
 
 proc afterRecvHttp(
@@ -54,7 +70,7 @@ proc feedRecv(input: string) =
   let dataEntry = DataEntry(kind: ClientSocketEntry)
   dataEntry.recvBuf = input
   dataEntry.bytesReceived = input.len
-  let server = newServer(replayHandler)
+  let server = newServer(replayHandler, config = inlineConfig())
   discard server.afterRecvHttp(1.SocketHandle, dataEntry)
   server.close()
 
@@ -196,7 +212,7 @@ block:
       dataEntry.bytesReceived = dataEntry.recvBuf.len
 
       let
-        server = newServer(handler)
+        server = newLaneServer(handler)
         clientSocket = 1.SocketHandle
         closingConnection = server.afterRecvHttp(
           clientSocket,
@@ -246,7 +262,7 @@ block:
       dataEntry.bytesReceived = dataEntry.recvBuf.len
 
       let
-        server = newServer(handler)
+        server = newLaneServer(handler)
         clientSocket = 1.SocketHandle
         closingConnection = server.afterRecvHttp(
           clientSocket,
@@ -283,7 +299,7 @@ block:
       block:
         # Not truncated
         let
-          server = newServer(handler)
+          server = newLaneServer(handler)
           clientSocket = 1.SocketHandle
           closingConnection = server.afterRecvHttp(
             clientSocket,
@@ -306,7 +322,7 @@ block:
         dataEntry.bytesReceived = dataEntry.recvBuf.len
 
         let
-          server = newServer(handler)
+          server = newServer(handler, config = inlineConfig())
           clientSocket = 1.SocketHandle
         discard server.afterRecvHttp(
           clientSocket,
@@ -350,7 +366,7 @@ block:
       dataEntry.bytesReceived = dataEntry.recvBuf.len
 
       let
-        server = newServer(handler, websocketHandler)
+        server = newLaneServer(handler, websocketHandler)
         clientSocket = 1.SocketHandle
         websocket = initWebSocket(WebSocketInternalObj(server: server, clientSocket: clientSocket))
 
@@ -375,7 +391,7 @@ block:
       let dataEntry = DataEntry(kind: ClientSocketEntry)
 
       let
-        server = newServer(handler, websocketHandler)
+        server = newLaneServer(handler, websocketHandler)
         clientSocket = 1.SocketHandle
         websocket = initWebSocket(WebSocketInternalObj(server: server, clientSocket: clientSocket))
 

@@ -6,8 +6,7 @@ when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
 import qummy/private/[common, http_parse, internal, ip_limits, lifecycle,
-    listener, reactor, request_log, response_io, server_types, shutdown_signals,
-    workers],
+    listener, reactor, request_log, response_io, server_types, workers],
     qummy/health, qummy/metrics, qummy/trusted_proxy, std/[atomics, cpuinfo,
     locks, monotimes, nativesockets, os, selectors, times],
     webby/[httpheaders, queryparams]
@@ -93,12 +92,6 @@ proc close*(server: Server) {.raises: [], gcsafe.} =
   # Last touch of server memory: once the count is 0, serve() may free it.
   server.impl.closesInFlight.atomicDec()
 
-proc startSignalWatch(server: Server): ShutdownSignalWatch {.raises: [], gcsafe.} =
-  ## Installs the SIGTERM/SIGHUP watch unless `installSignalHandlers` is false;
-  ## a nil watch is a no-op for `stopShutdownSignalWatch`.
-  if server.config.installSignalHandlers: installShutdownSignalWatch(server, close)
-  else: nil
-
 proc serve*(
   server: Server,
   port: Port,
@@ -148,9 +141,7 @@ proc serve*(
     server.abortStartup()
     raise currentExceptionAsQummyError()
 
-  var signalWatch = startSignalWatch(server)
-  defer: stopShutdownSignalWatch(signalWatch)
-  server.runReactors(signalWatch)
+  server.runUntilShutdown(close)
 
 proc serveUnix*(
   server: Server,
@@ -195,9 +186,7 @@ proc serveUnix*(
       server.abortStartup()
       raise currentExceptionAsQummyError()
 
-    var signalWatch = startSignalWatch(server)
-    defer: stopShutdownSignalWatch(signalWatch)
-    server.runReactors(signalWatch)
+    server.runUntilShutdown(close)
 
 proc defaultServerConfig*(): ServerConfig {.raises: [], gcsafe.} =
   ## Returns the default `ServerConfig` with production bounds and deadlines.
@@ -225,12 +214,11 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
     raise newException(QummyError, "ServerConfig.ioThreads must be between 1 and 65535")
   if config.workerThreads < 0:
     raise newException(QummyError, "ServerConfig.workerThreads must be >= 0")
-  when not defined(qummyNoWorkers):
-    if config.workerThreads == 0 and not config.inlineHandler:
-      raise newException(
-        QummyError,
-        "ServerConfig.workerThreads must be >= 1 unless inlineHandler is true"
-      )
+  if config.workerThreads == 0 and not config.inlineHandler:
+    raise newException(
+      QummyError,
+      "ServerConfig.workerThreads must be >= 1 unless inlineHandler is true"
+    )
   if config.maxConnections < 0:
     raise newException(QummyError, "ServerConfig.maxConnections must be >= 0")
   if config.maxQueuedTasks < 0:
@@ -265,6 +253,58 @@ proc validate*(config: ServerConfig) {.raises: [QummyError], gcsafe.} =
           QummyError, "ServerConfig.trustedProxies entry is not a valid CIDR: " & proxy
         )
 
+proc allocServer(
+  handler: RequestHandler,
+  websocketHandler: WebSocketHandler,
+  logHandler: LogHandler,
+  config: ServerConfig
+): Server {.raises: [QummyError].} =
+  ## Allocates the server, its reactors and its worker threads. Callers check
+  ## `config` before they reach this proc.
+  let
+    workerThreads = config.workerThreads
+    ioThreadCount = config.ioThreads
+
+  result = cast[Server](allocShared0(sizeof(ServerObj)))
+  result.config = config
+  result.impl.handler = handler
+  result.impl.websocketHandler = websocketHandler
+  result.impl.logHandler = if logHandler != nil: logHandler else: echoLogger
+  result.impl.peerLimiter = newPeerConnectionLimiter(config.maxConnectionsPerPeer)
+  for proxy in config.trustedProxies:
+    if proxy == "unix":
+      result.impl.trustUnixPeer = true
+    else:
+      try:
+        result.impl.trustedCidrs.add parseCidr(proxy)
+      except ValueError:
+        discard # Already rejected by validate()
+
+  result.impl.workerThreads.setLen(workerThreads)
+  result.impl.workerCounters.setLen(workerThreads) # Before any worker claims a slot
+  result.impl.reactors.setLen(ioThreadCount)
+  result.impl.reactorThreads.setLen(max(ioThreadCount - 1, 0))
+
+  try:
+    initLock(result.impl.websocketQueuesLock)
+    result.impl.locksInitialized = true
+    # One lane per reactor, capped by the worker count so no lane is left
+    # without a worker to drain it. With no workers (inline-only servers) a
+    # single lane keeps the queue indexable.
+    initWorkerLanes(result, max(1, min(ioThreadCount, workerThreads)))
+
+    for i in 0 ..< ioThreadCount:
+      discard initReactor(result, i.uint16)
+
+    for i in 0 ..< workerThreads:
+      createThread(result.impl.workerThreads[i], workerProc, result)
+      inc result.impl.threadsStarted
+  except CatchableError:
+    # Whatever was initialised is torn down before the failure is
+    # reported: a half-built server is never handed back.
+    result.destroy(true)
+    raise currentExceptionAsQummyError()
+
 proc newServer*(
   handler: RequestHandler,
   websocketHandler: WebSocketHandler = nil,
@@ -291,59 +331,13 @@ proc newServer*(
 
   config.validate()
 
-  when not defined(qummyNoWorkers):
-    if websocketHandler != nil and config.workerThreads == 0:
-      raise newException(
-        QummyError,
-        "workerThreads must be >= 1 when websocketHandler is provided"
-      )
+  if websocketHandler != nil and config.workerThreads == 0:
+    raise newException(
+      QummyError,
+      "workerThreads must be >= 1 when websocketHandler is provided"
+    )
 
-  var workerThreads = config.workerThreads
-  when defined(qummyNoWorkers): # For testing, fuzzing etc
-    workerThreads = 0
-
-  let ioThreadCount = config.ioThreads
-
-  result = cast[Server](allocShared0(sizeof(ServerObj)))
-  result.config = config
-  result.impl.handler = handler
-  result.impl.websocketHandler = websocketHandler
-  result.impl.logHandler = if logHandler != nil: logHandler else: echoLogger
-  result.impl.peerLimiter = newPeerConnectionLimiter(config.maxConnectionsPerPeer)
-  for proxy in config.trustedProxies:
-    if proxy == "unix":
-      result.impl.trustUnixPeer = true
-    else:
-      try:
-        result.impl.trustedCidrs.add parseCidr(proxy)
-      except ValueError:
-        discard # Already rejected by validate()
-
-  result.impl.workerThreads.setLen(workerThreads)
-  result.impl.workerCounters.setLen(workerThreads) # Before any worker claims a slot
-  result.impl.reactors.setLen(ioThreadCount)
-  if ioThreadCount > 1:
-    result.impl.reactorThreads.setLen(ioThreadCount - 1)
-
-  try:
-    initLock(result.impl.websocketQueuesLock)
-    result.impl.locksInitialized = true
-    # One lane per reactor, capped by the worker count so no lane is left
-    # without a worker to drain it. With no workers at all (inline-only or
-    # qummyNoWorkers) a single lane keeps the queue indexable.
-    initWorkerLanes(result, max(1, min(ioThreadCount, workerThreads)))
-
-    for i in 0 ..< ioThreadCount:
-      discard initReactor(result, i.uint16)
-
-    for i in 0 ..< workerThreads:
-      createThread(result.impl.workerThreads[i], workerProc, result)
-      inc result.impl.threadsStarted
-  except CatchableError:
-    # Whatever was initialised is torn down before the failure is
-    # reported: a half-built server is never handed back.
-    result.destroy(true)
-    raise currentExceptionAsQummyError()
+  result = allocServer(handler, websocketHandler, logHandler, config)
 
 proc newInlineServer*(
   handler: RequestHandler,
