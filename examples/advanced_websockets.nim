@@ -150,8 +150,8 @@ proc websocketHandler(
         pubsubLock.release()
 
   of MessageEvent:
-    if message.kind == Ping:
-      websocket.send("", Pong)
+    # Pings are answered by the library, so there is nothing to send here.
+    discard
 
   of ErrorEvent:
     discard

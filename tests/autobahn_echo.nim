@@ -26,10 +26,10 @@ proc websocketHandler(
     websocket.send(message.data, TextMessage)
   of BinaryMessage:
     websocket.send(message.data, BinaryMessage)
-  of Ping:
-    websocket.send(message.data, Pong)
-  of Pong:
-    discard # RFC 6455 5.5.3: unsolicited Pong requires no response
+  of Ping, Pong:
+    # The library answers a Ping (RFC 6455 5.5.2). An unsolicited Pong needs
+    # no reply (5.5.3).
+    discard
 
 when isMainModule:
   let

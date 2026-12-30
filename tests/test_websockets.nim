@@ -76,12 +76,24 @@ proc requesterProc() =
   ws.send("Third")
   ws.send("Fourth", whisky.BinaryMessage)
   ws.send("", whisky.Ping)
-  # One reply per message the server received: Third, Fourth and the Ping.
-  for i in 0 ..< 3:
-    let fifth = ws.receiveMessage()
-    doAssert fifth.isSome, "reply " & $i & " missing"
-    doAssert fifth.get.kind == whisky.BinaryMessage
-    doAssert fifth.get.data == 'a'.repeat(0xffff + 1)
+  # One reply per message the server received: Third, Fourth and the Ping. The
+  # library's Pong for the Ping can land before any handler reply, so the four
+  # frames are counted by kind rather than by position.
+  var binaries, pongs: int
+  for i in 0 ..< 4:
+    let reply = ws.receiveMessage()
+    doAssert reply.isSome, "reply " & $i & " missing"
+    case reply.get.kind
+    of whisky.BinaryMessage:
+      doAssert reply.get.data == 'a'.repeat(0xffff + 1)
+      inc binaries
+    of whisky.Pong:
+      doAssert reply.get.data == ""
+      inc pongs
+    else:
+      doAssert false, "unexpected frame " & $reply.get.kind
+  doAssert binaries == 3 and pongs == 1, "got " & $binaries & " replies and " &
+    $pongs & " pongs"
   # Then the server's Close frame, which whisky reports by raising.
   doAssertRaises(CatchableError):
     discard ws.receiveMessage()
