@@ -49,6 +49,7 @@ tests=(
   test_websocket_awaiting_dispatch_cap
   test_websocket_queue_full_close
   test_websocket_yield_queue_full
+  test_websocket_overflow_close
   test_streaming_response
   test_overload_shedding
   test_write_timeout
