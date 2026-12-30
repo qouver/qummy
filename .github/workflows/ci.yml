@@ -4,10 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-    # `edited` so a title fixed in the UI can clear the lint without a new
-    # commit; a failed job cannot be re-run with a corrected title, it replays
-    # the original event.
-    types: [opened, synchronize, reopened, edited]
+    # No `edited`: a title or body edit does not change the head commit, so
+    # it runs pr-title.yml alone instead of repeating this suite.
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -49,18 +48,6 @@ jobs:
           echo "${GITLEAKS_LINUX_X64_SHA256}  /tmp/$archive" | sha256sum -c -
           tar -xzf "/tmp/$archive" -C /tmp gitleaks
           /tmp/gitleaks dir . --redact --exit-code 1
-      - name: Lint the PR title (conventional commits)
-        # Runs on the first matrix leg only (see gitleaks). Passes the PR title via env to avoid shell
-        # injection. The title becomes the squash subject on main.
-        #
-        # Dependabot is exempt by PR author because its grouped titles ("Bump
-        # the actions group with N updates") do not use conventional commit
-        # syntax. Uses pull_request.user.login instead of github.actor so a
-        # human re-run or edit on a bot PR stays exempt.
-        if: github.event_name == 'pull_request' && strategy.job-index == 0 && github.event.pull_request.user.login != 'dependabot[bot]'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: bash tests/commit_lint.sh --title "$PR_TITLE"
       - uses: ./.github/actions/setup-nim-deps
         with:
           nim-version: ${{ matrix.nim-version }}

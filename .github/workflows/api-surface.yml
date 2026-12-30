@@ -77,7 +77,7 @@ jobs:
         # without sign-off pin the lint's verdicts before it gates the PR.
         run: bash tests/test_commit_lint.sh
       - name: Lint the PR commits (conventional + sign-off)
-        # ci.yml lints the PR TITLE (the future squash subject); this lints
+        # pr-title.yml lints the PR TITLE (the future squash subject); this lints
         # the commits themselves, so a branch of fixups cannot hide behind a
         # clean title. SHAs arrive as env vars, never in the shell body.
         if: github.event_name == 'pull_request'
