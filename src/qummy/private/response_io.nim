@@ -1,6 +1,6 @@
 ## Internal HTTP response encoding, chunked streaming, and WebSocket send I/O.
 
-import common, compression, http_date, http_parse, internal, server_types,
+import common, compression, detach_gate, http_date, http_parse, internal, server_types,
   stream_registry, ws_frames, crunchy, std/[atomics, base64, deques, locks,
   monotimes, nativesockets, os, sets, tables], webby/httpheaders
 
@@ -453,6 +453,7 @@ proc logRespondAfter(request: Request) {.raises: [], gcsafe.} =
     of rsStreaming: "Ignoring respond() on a request that has already started streaming"
     of rsResponded: "Ignoring duplicate respond() on a request that has already received a non-1xx response"
     of rsUpgraded: "Ignoring respond() on a request that has already upgraded to WebSocket"
+    of rsDetached: "Ignoring respond() on a detached request; answer its DetachedRequest"
     of rsFresh: ""
   if msg.len > 0:
     request.impl.server.log(ErrorLevel, msg)
@@ -565,6 +566,8 @@ proc dispatchStreamBuffer(
 ): bool {.inline, raises: [], gcsafe.} =
   if stream.impl.server == nil:
     return deliverResponse(stream.impl.request, encoded, stream, op)
+  if not enterCell(stream.impl.detachCell): return false
+  defer: leaveCell(stream.impl.detachCell)
   let reactor = stream.impl.server.owningReactor(stream.impl.reactorIdx)
   reactor.dispatchStream(stream, move encoded, op)
 

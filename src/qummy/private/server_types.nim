@@ -85,6 +85,7 @@ type
     rsStreaming
     rsResponded
     rsUpgraded
+    rsDetached ## `detach` handed the request to a DetachedRequest.
 
   RequestInternalObj* = object
     cookiesParsed*: bool ## Per-request cookie parse cache, reset with the pool slot.
@@ -125,6 +126,21 @@ type
 
   Request* = ptr RequestObj
 
+  DetachGateObj* = object ## Held by the server and by each live cell.
+    refs*: Atomic[int]
+    closed*: Atomic[bool] ## Set by `closeGate`; new calls are refused from then on.
+    ops*: Atomic[int] ## Calls currently inside the gate.
+  DetachGate* = ptr DetachGateObj
+
+  DetachCellObj* = object ## One detached request; shared by its handles and the reactor.
+    refs*: Atomic[int] ## Handle copies plus the reactor registry.
+    state*: Atomic[int] ## One word, changed only by compare-and-swap.
+    gate*: DetachGate ## Nil for a request without a server (socket-free tests).
+    req*: RequestObj ## Snapshot taken by `detach`; answers encode from it.
+
+  DetachedRequest* = object ## Nil answers nothing. Refcounts are atomic, so copies may cross threads.
+    cell*: ptr DetachCellObj
+
   ResponseStreamInternalObj* = object
     server*: Server
     clientSocket*: SocketHandle
@@ -138,6 +154,7 @@ type
     closeConnection*: bool
     isHead*, unframed*: bool ## `unframed`: HTTP/1.0 body, raw and close-delimited.
     closed*: bool
+    detachCell*: DetachedRequest ## Keeps the detached request's `req` snapshot alive.
 
   ResponseStream* = object
     ## Handle for writing a streamed response (chunked on HTTP/1.1, close-delimited
@@ -431,6 +448,7 @@ type
     drainingFlag*: Atomic[bool]
       ## Set by `close()` before the drain wait begins; read lock-free by
       ## `isDraining()` and the readiness probe.
+    detachGate*: DetachGate ## Refuses detached-request calls once teardown starts.
     lanes*: seq[WorkerLaneObj]
       ## Per-reactor worker lanes, set once in `newServer` and never resized,
       ## so `addr lanes[i]` is stable for the life of the server.
@@ -579,6 +597,29 @@ type
     event*: WebSocketEvent
     message*: Message
     countedBytes*: int
+
+proc releaseDetachGate*(gate: DetachGate) {.raises: [], gcsafe.} =
+  ## Internal: drops one holder of a gate; the last holder frees it.
+  if gate != nil and gate.refs.fetchSub(1, moAcquireRelease) == 1:
+    deallocShared(gate)
+
+# Atomic refcounts, not ORC: a handle crosses threads and ORC counts are plain.
+proc `=destroy`*(handle: var DetachedRequest) {.raises: [], gcsafe.} =
+  let cell = handle.cell
+  handle.cell = nil
+  if cell != nil and cell.refs.fetchSub(1, moAcquireRelease) == 1:
+    cell.gate.releaseDetachGate()
+    reset(cell[])
+    deallocShared(cell)
+
+proc `=copy`*(dest: var DetachedRequest, src: DetachedRequest) {.raises: [], gcsafe.} =
+  if src.cell != nil: discard src.cell.refs.fetchAdd(1, moRelaxed)
+  `=destroy`(dest)
+  dest.cell = src.cell
+
+proc `=sink`*(dest: var DetachedRequest, src: DetachedRequest) {.raises: [], gcsafe.} =
+  `=destroy`(dest)
+  dest.cell = src.cell
 
 proc impl*(server: Server): ptr ServerInternalObj {.inline, raises: [], gcsafe.} =
   ## Internal: the server's private state, for the private modules.

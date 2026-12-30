@@ -199,6 +199,19 @@ or byte-cap overflow (`clearQueuedEvents`), all in
 `src/qummy/private/workers.nim`. The terminal `CloseEvent` queued on overflow
 carries no bytes.
 
+### I16. Detached request answers
+`detach` (`src/qummy/private/detached.nim`) copies the request into a
+`DetachedRequest` (`src/qummy/private/server_types.nim`), so the copy outlives
+the handler. The handle's refcount is atomic rather than ORC's, because the
+reactor and user threads both hold it. An answer or stream write may run on any
+thread. It first enters the server's `DetachGate`
+(`src/qummy/private/detach_gate.nim`), which counts the calls inside and refuses
+new ones once `destroy` closes it, and `destroy` waits for the calls inside
+before it frees a reactor. The answer then moves `state` from `dsPending` with
+one compare-and-swap, so exactly one answer or stream start wins. The response
+is encoded from the copy and queued on the owning reactor, which drops it when
+`clientId` or `activeRequestGen` no longer matches (I8).
+
 ## Verification
 
 - `bash tests/tsan_suite.sh` runs the ThreadSanitizer suite covering lanes,
@@ -212,4 +225,5 @@ carries no bytes.
   - I9: `test_stream_lifetime`, `test_inline_stream_backpressure`
   - I12, I15: `test_websocket_never_reads`, `test_websocket_upgrade_race`
   - I13: `test_max_connections`, `test_per_peer_limit`, `test_metrics`
+  - I16: `test_detached`
 - `nim r tests/lock_order_lint.nim` checks I10 statically across `src/`.

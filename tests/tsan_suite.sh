@@ -53,6 +53,9 @@ tests=(
   test_streaming_response
   test_overload_shedding
   test_write_timeout
+  # Detached requests: answers and streams from user threads racing for one
+  # request.
+  test_detached
 )
 
 work="$(mktemp -d)"

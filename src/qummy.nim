@@ -5,8 +5,9 @@ when not defined(nimdoc):
 when not compileOption("threads"):
   {.error: "Using --threads:on is required by Qummy.".}
 
-import qummy/private/[common, http_parse, internal, ip_limits, lifecycle,
-    listener, reactor, request_log, response_io, server_types, workers],
+import qummy/private/[common, detach_gate, detached, http_parse, internal,
+    ip_limits, lifecycle, listener, reactor, request_log, response_io,
+    server_types, workers],
     qummy/health, qummy/metrics, qummy/trusted_proxy, std/[atomics, cpuinfo,
     locks, monotimes, nativesockets, os, selectors, times],
     webby/[httpheaders, queryparams]
@@ -29,6 +30,8 @@ export server_types.WebSocketVersionError, server_types.BadRequestError,
   server_types.`$`, server_types.hash, server_types.isResponded,
   server_types.allowedMethods, server_types.config
 export request_log.log
+export detached.detach, detached.answer, detached.answerStream,
+  server_types.DetachedRequest
 export response_io.send, response_io.close, response_io.respond,
   response_io.startStream, response_io.writeChunk, response_io.finish,
   response_io.upgradeToWebSocket, response_io.mergeResponseHeaders
@@ -268,6 +271,7 @@ proc allocServer(
   result = cast[Server](allocShared0(sizeof(ServerObj)))
   result.config = config
   result.impl.handler = handler
+  result.impl.detachGate = newDetachGate()
   result.impl.websocketHandler = websocketHandler
   result.impl.logHandler = if logHandler != nil: logHandler else: echoLogger
   result.impl.peerLimiter = newPeerConnectionLimiter(config.maxConnectionsPerPeer)
