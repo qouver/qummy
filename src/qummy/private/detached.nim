@@ -24,7 +24,7 @@ proc detach*(request: Request): DetachedRequest {.raises: [], gcsafe.} =
   result.cell.refs.store(1, moRelaxed)
   if server != nil:
     result.cell.gate = server.impl.detachGate
-    if result.cell.gate != nil: discard result.cell.gate.refs.fetchAdd(1, moRelaxed)
+    if result.cell.gate != nil: result.cell.gate.refs.atomicInc()
   if not enterGate(result.cell.gate):
     result = DetachedRequest()
     return

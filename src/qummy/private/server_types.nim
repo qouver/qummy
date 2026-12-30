@@ -617,7 +617,7 @@ proc `=destroy`*(handle: var DetachedRequest) {.raises: [], gcsafe.} =
     deallocShared(cell)
 
 proc `=copy`*(dest: var DetachedRequest, src: DetachedRequest) {.raises: [], gcsafe.} =
-  if src.cell != nil: discard src.cell.refs.fetchAdd(1, moRelaxed)
+  if src.cell != nil: src.cell.refs.atomicInc()
   `=destroy`(dest)
   dest.cell = src.cell
 
