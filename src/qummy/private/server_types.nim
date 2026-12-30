@@ -135,14 +135,14 @@ type
     inlineDataEntry*: DataEntry
     inlineNeedsClose*: ptr bool
     closeConnection*: bool
-    isHead*: bool
+    isHead*, unframed*: bool ## `unframed`: HTTP/1.0 body, raw and close-delimited.
     closed*: bool
 
   ResponseStream* = object
-    ## Handle for writing an HTTP/1.1 chunked response incrementally (e.g.
-    ## Server-Sent Events) via `startStream`, `writeChunk`, and `finish`.
-    ## Valid only until the handler returns: the server terminates any stream
-    ## still open then, and a retained copy is inert.
+    ## Handle for writing a streamed response (chunked on HTTP/1.1, close-delimited
+    ## on HTTP/1.0) via `startStream`, `writeChunk`, and `finish`. Valid only until
+    ## the handler returns: the server terminates any stream still open then, and
+    ## a retained copy is inert.
     priv: ResponseStreamInternalObj
 
   WebSocketInternalObj* = object

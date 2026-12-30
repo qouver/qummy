@@ -221,6 +221,7 @@ proc executeHttpRequest*(server: Server, request: Request) {.raises: [], gcsafe.
       inlineNeedsClose: request.impl.inlineNeedsClose,
       closeConnection: true,
       isHead: request.httpMethod == "HEAD",
+      unframed: request.httpVersion == Http10,
       closed: false
     ))
     fallback.finish()

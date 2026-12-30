@@ -565,15 +565,30 @@ proc dispatchStreamBuffer(
   let reactor = stream.impl.server.owningReactor(stream.impl.reactorIdx)
   reactor.dispatchStream(stream, move encoded, op)
 
+proc frameStreamHeaders(
+  request: Request,
+  headers: var HttpHeaders,
+  statusCode: int,
+  respClose, hasDate: bool
+): bool {.raises: [], gcsafe.} =
+  ## Chunked on HTTP/1.1; HTTP/1.0 has no chunked coding (RFC 9112 6.1), so its
+  ## body ends at close and the connection always closes. Returns the close flag.
+  let unframed = request.httpVersion == Http10
+  result = finalizeConnectionAndDate(
+    request, headers, statusCode, respClose or unframed, hasDate)
+  if not unframed:
+    headers["Transfer-Encoding"] = "chunked"
+
 proc startStream*(
   request: Request,
   statusCode: int,
   headers: sink HttpHeaders = emptyHttpHeaders()
 ): ResponseStream {.raises: [], gcsafe.} =
-  ## Begins a chunked HTTP/1.1 streaming response (such as Server-Sent Events)
-  ## by queuing the status line and headers with `Transfer-Encoding: chunked`.
-  ## Write chunks with `writeChunk`, end with `finish`; valid only until the
-  ## handler returns (see `ResponseStream`).
+  ## Begins a streaming response (such as Server-Sent Events) by queuing the
+  ## status line and headers. HTTP/1.1 gets `Transfer-Encoding: chunked`; an
+  ## HTTP/1.0 client gets a raw, close-delimited body. Write chunks with
+  ## `writeChunk`, end with `finish`; valid only until the handler returns
+  ## (see `ResponseStream`).
   if not request.isRequestLive():
     return initResponseStream(ResponseStreamInternalObj(closed: true))
   if request.impl.responseState != rsFresh:
@@ -607,9 +622,7 @@ proc startStream*(
     cleanedHeaders.add((k, v))
 
   let closeConnection =
-    finalizeConnectionAndDate(request, cleanedHeaders, statusCode, respClose, hasDate)
-
-  cleanedHeaders["Transfer-Encoding"] = "chunked"
+    frameStreamHeaders(request, cleanedHeaders, statusCode, respClose, hasDate)
 
   let
     isHead = request.httpMethod == "HEAD"
@@ -631,6 +644,7 @@ proc startStream*(
     inlineNeedsClose: request.impl.inlineNeedsClose,
     closeConnection: closeConnection,
     isHead: isHead,
+    unframed: request.httpVersion == Http10,
     closed: false
   ))
 
@@ -647,9 +661,9 @@ proc writeChunk*(
   stream: var ResponseStream,
   data: sink string
 ): bool {.discardable, raises: [], gcsafe.} =
-  ## Encodes `data` as a single HTTP/1.1 chunk and queues it to the owning
-  ## reactor. Returns `false` when the stream is closed, is `HEAD`, or the peer
-  ## has disconnected.
+  ## Encodes `data` as a single HTTP/1.1 chunk (raw bytes on HTTP/1.0) and
+  ## queues it to the owning reactor. Returns `false` when the stream is
+  ## closed, is `HEAD`, or the peer has disconnected.
   if stream.impl.closed or stream.impl.isHead:
     return false
   if data.len == 0:
@@ -660,6 +674,9 @@ proc writeChunk*(
   encoded.clientId = stream.impl.clientId
   encoded.requestGeneration = stream.impl.requestGeneration
   encoded.isStreamContinuation = true
+  if stream.impl.unframed:
+    encoded.buffer1 = move data
+    return stream.dispatchStreamBuffer(move encoded, soChunk)
   let hexLen = toHexWithoutLeadingZeroes(data.len)
   if data.len < 32 * 1024:
     var buf = newStringOfCap(hexLen.len + 2 + data.len + 2)
@@ -700,7 +717,8 @@ proc finish*(stream: var ResponseStream) {.raises: [], gcsafe.} =
   encoded.clientId = stream.impl.clientId
   encoded.requestGeneration = stream.impl.requestGeneration
   encoded.closeConnection = stream.impl.closeConnection
-  if not stream.impl.isHead:
+  # An HTTP/1.0 body ends at close; a zero-length chunk would be data on the wire.
+  if not stream.impl.isHead and not stream.impl.unframed:
     encoded.buffer1 = "0\r\n\r\n"
   discard stream.dispatchStreamBuffer(move encoded, soFinish)
 

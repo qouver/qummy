@@ -67,9 +67,9 @@ proc startSse*(
   request: Request,
   headers: sink HttpHeaders = emptyHttpHeaders()
 ): ResponseStream {.raises: [], gcsafe.} =
-  ## Starts a `text/event-stream` chunked response. Send events with
-  ## `sendEvent`, keep the connection warm with `sendComment`, and end with
-  ## `finish`.
+  ## Starts a `text/event-stream` response, chunked on HTTP/1.1 and
+  ## close-delimited on HTTP/1.0. Send events with `sendEvent`, keep the
+  ## connection warm with `sendComment`, and end with `finish`.
   headers["Content-Type"] = "text/event-stream"
   headers["Cache-Control"] = "no-cache"
   headers["X-Accel-Buffering"] = "no"
