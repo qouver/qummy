@@ -567,10 +567,10 @@ type
     headersParsed*: bool
     chunked*: bool
     inTrailer*: bool
-    reqClose*: bool
-    reqKeepAlive*: bool
+    reqClose*, reqKeepAlive*: bool
     trailerBytes*: int
     headerScanFrom*: int ## Where the next `\r\n\r\n` search starts
+    leadingCrlf*: int ## Empty lines skipped before this request-line
     contentLength*: int
     httpVersion*: HttpVersion
     httpMethod*: string

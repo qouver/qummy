@@ -122,6 +122,19 @@ proc applyCompleteBody(
   elif verdict.consumed > 0:
     dataEntry.consumeRecvBuf(verdict.consumed)
 
+const maxLeadingCrlf = 4 # Bounds a CRLF flood; a longer run still gets 400
+
+proc skipLeadingCrlf(dataEntry: DataEntry) {.inline, raises: [], gcsafe.} =
+  ## RFC 9112 2.2: empty lines before a request-line may be ignored. The count
+  ## is per request, so a run split across reads is bounded too.
+  if dataEntry.requestState.headersParsed:
+    return # Body bytes follow; never drop them
+  while dataEntry.bytesReceived >= 2 and
+      dataEntry.requestState.leadingCrlf < maxLeadingCrlf and
+      dataEntry.recvBuf[0] == '\r' and dataEntry.recvBuf[1] == '\n':
+    dataEntry.consumeRecvBuf(2)
+    inc dataEntry.requestState.leadingCrlf
+
 proc parseRequests*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -144,6 +157,7 @@ proc parseRequests*(
     return prWaitForData
 
   let server = reactor.server
+  dataEntry.skipLeadingCrlf()
   let hadHead = dataEntry.requestState.headersParsed
   let verdict = requestParse.parseRequest(
     dataEntry.recvBuf, dataEntry.bytesReceived, dataEntry.requestState,
