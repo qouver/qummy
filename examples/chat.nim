@@ -71,9 +71,7 @@ proc websocketHandler(
         clients.incl(websocket)
   of MessageEvent:
     echo "Message received from client"
-    if message.kind == Ping:
-      websocket.send("", Pong)
-    elif message.kind in {TextMessage, BinaryMessage}:
+    if message.kind in {TextMessage, BinaryMessage}:
       # Copy the set under the lock and send after releasing it, so one slow
       # client cannot hold up every other open, close, or broadcast.
       var targets: seq[WebSocket]

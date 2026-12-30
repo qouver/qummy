@@ -248,13 +248,16 @@ proc twoClientFramesLargerSecondFrame() =
       clientFrame(0x1, pattern(websocketSecondSize))
     )
 
-    let controlFrames = recvFrames(socket, 2)
-    doAssert controlFrames.len == 2,
-      "expected 2 coalesced replies, got " & $controlFrames.len
-    doAssert controlFrames[0].payload == "ping=p",
-      "coalesced ping corrupted: " & controlFrames[0].payload
-    doAssert controlFrames[1].payload == secondReply,
-      "frame after coalesced ping corrupted: " & controlFrames[1].payload
+    # The library answers the Ping with a Pong first, then the handler's reply.
+    let controlFrames = recvFrames(socket, 3)
+    doAssert controlFrames.len == 3,
+      "expected a Pong and 2 replies, got " & $controlFrames.len
+    doAssert controlFrames[0].opcode == 0xA and controlFrames[0].payload == "p",
+      "coalesced ping not answered: " & controlFrames[0].payload
+    doAssert controlFrames[1].payload == "ping=p",
+      "coalesced ping corrupted: " & controlFrames[1].payload
+    doAssert controlFrames[2].payload == secondReply,
+      "frame after coalesced ping corrupted: " & controlFrames[2].payload
   finally:
     socket.close()
 

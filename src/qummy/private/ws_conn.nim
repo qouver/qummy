@@ -221,6 +221,16 @@ proc finishMessage(
   websocket.postWebSocketUpdate(update)
   rsContinue
 
+proc answerPing(
+  websocket: WebSocket,
+  dataEntry: DataEntry,
+  message: Message
+) {.inline, raises: [], gcsafe.} =
+  ## RFC 6455 5.5.2: a Ping is answered with a Pong carrying its payload. No
+  ## Pong follows a queued Close (5.5.1). `send` counts it against maxQueuedBytes.
+  if message.kind == Ping and dataEntry.closeFrameQueuedAt == 0:
+    websocket.send(message.data, Pong)
+
 proc afterRecvWebSocket*(
   reactor: Reactor,
   clientSocket: SocketHandle,
@@ -271,11 +281,10 @@ proc afterRecvWebSocket*(
           closeReplyCode(message.data))
         return false
 
-      # Ping and Pong reach the handler as their own message. The library does
-      # not answer a Ping on its own: the application sends the Pong (RFC 6455
-      # 5.5.2), and auto-answering would send a second one.
       message.kind = if header.opcode == 0x9: Ping else: Pong
       let websocket = reactor.wsHandle(clientSocket, dataEntry.clientId)
+      websocket.answerPing(dataEntry, message)
+      # Ping and Pong reach the handler as their own message.
       websocket.postWebSocketUpdate(WebSocketUpdate(
         event: MessageEvent,
         message: move message,
