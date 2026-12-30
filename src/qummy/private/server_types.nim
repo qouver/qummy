@@ -843,11 +843,12 @@ proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
 
 var injectTriggerFailure* = false ## Test seam: while set, every trigger fails.
 
-proc trigger*(server: Server, event: SelectEvent) {.raises: [].} =
-  ## Internal: wakes a reactor via `event`; a failure is logged, not raised.
+proc trigger*(server: Server, event: SelectEvent): bool {.discardable, raises: [].} =
+  ## Internal: wakes a reactor via `event`; false when it fails, after logging it.
   try:
     if injectTriggerFailure: raise newException(OSError, "injected trigger failure")
     event.trigger()
+    result = true
   except CatchableError:
     # Catch here so one lost wake-up does not end serve(); defects still propagate.
     let err = osLastError()
