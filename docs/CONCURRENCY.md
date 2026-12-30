@@ -194,8 +194,10 @@ still dispatch to worker threads.
 ### I15. WebSocket event-byte conservation
 Every byte added to `server.queuedEventBytes` and `server.retainedEventBytes`
 under `websocketQueuesLock` is subtracted once on event pop
-(`subtractQueuedEventBytes`), retention drop, or teardown (`dropQueuedEvents`
-in `src/qummy/private/workers.nim`).
+(`subtractQueuedEventBytes`), retention drop, teardown (`dropQueuedEvents`),
+or byte-cap overflow (`clearQueuedEvents`), all in
+`src/qummy/private/workers.nim`. The terminal `CloseEvent` queued on overflow
+carries no bytes.
 
 ## Verification
 

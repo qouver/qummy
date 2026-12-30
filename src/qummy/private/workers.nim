@@ -245,8 +245,7 @@ proc returnToLanePool*(lane: WorkerLane, request: Request): bool {.inline, raise
   true
 
 proc closeUnposted(server: Server, websocket: WebSocket) {.raises: [].} =
-  ## Closes a connection whose task could not be posted, with 1013. Counted
-  ## once per connection: a later rejection finds the close already queued.
+  ## Closes a connection whose task could not be posted, with 1013, once.
   var firstClose: bool
   let reactor = server.owningReactor(websocket.impl.reactorIdx)
   withLock reactor.sendQueueLock:
@@ -265,9 +264,8 @@ proc closeUnposted(server: Server, websocket: WebSocket) {.raises: [].} =
 
 proc parkWebSocket(server: Server, websocket: WebSocket): bool {.raises: [].} =
   ## Releases the claim of a connection whose task could not be posted and keeps
-  ## its events for the awaiting-dispatch retry, so the per-claim cap binds.
-  ## Returns false, after dropping the events, when that path is full: past
-  ## `maxAwaitingDispatch` a saturated queue would retain dead sockets unbounded.
+  ## its events for the awaiting-dispatch retry. Returns false, after dropping
+  ## them, when that path is full (past `maxAwaitingDispatch`).
   var droppedBytes: int
   withLock server.impl.websocketQueuesLock:
     # No task owns the socket, so the next event or the retry may post one.
@@ -290,8 +288,7 @@ proc parkWebSocket(server: Server, websocket: WebSocket): bool {.raises: [].} =
   false
 
 proc laneSignalled(lane: WorkerLane): bool {.inline, raises: [].} =
-  ## True once shutdown marked the lane. The flag is written under `lane.lock`,
-  ## so it is read under that lock too; the caller holds no queue lock.
+  ## True once shutdown marked the lane; read under `lane.lock`, never nested.
   withLock lane.lock:
     result = lane.destroyCalled
 
@@ -301,8 +298,7 @@ proc takeWebSocketEvent(
   handled: int,
   update: var Option[WebSocketUpdate]
 ): bool {.raises: [].} =
-  ## Pops the next event of one connection. Returns true instead when the
-  ## claim must yield: `handled` reached the per-claim cap with events queued.
+  ## Pops the next event; true instead when the claim must yield at the cap.
   withLock server.impl.websocketQueuesLock:
     try:
       if handled >= websocketEventsPerClaim and
@@ -320,8 +316,7 @@ proc takeWebSocketEvent(
       discard
 
 proc runWebSocketClaim(server: Server, lane: WorkerLane, websocket: WebSocket) {.raises: [].} =
-  ## Runs one connection's events while its claim is held. Once the lane is
-  ## signalled, no further handler call starts, even for queued events.
+  ## Runs one connection's events while its claim is held, stopping at shutdown.
   withLock server.impl.websocketQueuesLock:
     # The claim was taken when this task was posted, so this task is the
     # socket's only one. A socket no longer in the table was closed: skip.
@@ -518,6 +513,15 @@ proc postTask*(server: Server, task: WorkerTask): bool {.raises: [].} =
     signal(lane.cond)
   true
 
+proc clearQueuedEvents(server: Server, websocket: WebSocket) {.raises: [].} =
+  ## Drops queued events and their bytes, keeping the queue entry and claim.
+  let bytes = server.impl.queuedEventBytes.getOrDefault(websocket)
+  if bytes > 0:
+    discard server.impl.retainedEventBytes.fetchSub(bytes, moRelaxed)
+  server.impl.queuedEventBytes.del(websocket)
+  server.impl.websocketQueues.withValue(websocket, queue):
+    queue[].clear()
+
 proc postWebSocketUpdate*(websocket: WebSocket, update: sink WebSocketUpdate) {.raises: [].} =
   ## Internal: queues a WebSocket event for the handler, enforcing the
   ## per-connection `maxQueuedEventBytes` cap.
@@ -529,33 +533,37 @@ proc postWebSocketUpdate*(websocket: WebSocket, update: sink WebSocketUpdate) {.
   var
     needsTask: bool
     overCap: bool
-    overCapDroppedBytes: int
+    droppedBytes: int
+    droppedReason: string
 
   withLock server.impl.websocketQueuesLock:
     if websocket notin server.impl.websocketQueues:
       return
 
-    let bytes = update.countedBytes
-    if bytes > 0 and server.config.maxQueuedEventBytes > 0 and
-      server.impl.queuedEventBytes.getOrDefault(websocket) + bytes >
-        server.config.maxQueuedEventBytes:
-      # This connection does not get a worker, so its events are not going to
-      # leave the queue by themselves, and the peer keeps sending. Holding all
-      # of it grows the server's memory and keeps it there. The events
-      # are dropped and the connection is closed with a close frame instead;
-      # the terminal Error/Close then has nowhere to go, which is the same
-      # trade `maxAwaitingDispatch` already makes.
-      overCap = true
-      overCapDroppedBytes =
-        server.impl.queuedEventBytes.getOrDefault(websocket) + bytes
-      server.dropQueuedEvents(websocket)
-      update = WebSocketUpdate()
+    var bytes = update.countedBytes
+    let queued = server.impl.queuedEventBytes.getOrDefault(websocket)
+    var terminal: bool
+    server.impl.websocketQueues.withValue(websocket, pending):
+      terminal = pending[].len > 0 and pending[].peekLast.event == CloseEvent
+    if terminal:
+      # The terminal event is queued, and nothing may follow it.
+      droppedBytes = bytes
+      droppedReason = "after the WebSocket close event"
     else:
+      if bytes > 0 and server.config.maxQueuedEventBytes > 0 and
+          queued + bytes > server.config.maxQueuedEventBytes:
+        # Over the cap the queue is cleared and one terminal Close replaces it.
+        overCap = true
+        droppedBytes = queued + bytes
+        droppedReason = "inbound events past maxQueuedEventBytes " &
+          $server.config.maxQueuedEventBytes
+        server.clearQueuedEvents(websocket)
+        update = WebSocketUpdate(event: CloseEvent)
+        bytes = 0
       try:
         server.impl.websocketQueues[websocket].addLast(move update)
         if bytes > 0:
-          server.impl.queuedEventBytes[websocket] =
-            server.impl.queuedEventBytes.getOrDefault(websocket) + bytes
+          server.impl.queuedEventBytes[websocket] = queued + bytes
           discard server.impl.retainedEventBytes.fetchAdd(bytes, moRelaxed)
         if not server.impl.websocketClaimed[websocket]:
           # Claimed now, not when the task runs: frames landing while it
@@ -567,25 +575,16 @@ proc postWebSocketUpdate*(websocket: WebSocket, update: sink WebSocketUpdate) {.
         # (a teardown under the same lock). Its events are already dropped.
         discard
 
+  server.countDroppedEventBytes(droppedBytes, droppedReason)
   if overCap:
-    server.countDroppedEventBytes(
-      overCapDroppedBytes,
-      "inbound events past maxQueuedEventBytes " &
-        $server.config.maxQueuedEventBytes
-    )
-    # Counted like the send-queue close: the connection is dropped because its
-    # peer kept sending into a queue no worker can drain. The byte total above
-    # is the log line; one per connection here would be noise.
     discard server.impl.slowConsumerCloses.fetchAdd(1, moRelaxed)
     discard websocket.enqueueClose(webSocketOverloadedCloseCode)
-    return
 
   if needsTask:
     if server.postTask(WorkerTask(websocket: websocket)):
       return
-    # The task queue is at its bound. A WebSocket has no HTTP response to
-    # answer, so it is closed with a close frame instead of holding events that
-    # cannot be dispatched; 503 is for HTTP.
+    # The task queue is at its bound. A WebSocket has no HTTP response, so it is
+    # closed with a close frame instead; 503 is for HTTP.
     discard server.parkWebSocket(websocket)
     server.closeUnposted(websocket)
 
