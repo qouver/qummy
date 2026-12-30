@@ -940,8 +940,7 @@ proc retryAccept(reactor: Reactor, passNow: int64) {.inline, raises: [], gcsafe.
     if not reactor.listenerClosed and reactor.socket != osInvalidSocket and
       server.impl.lifecycleState.load(moAcquire) == ssServing.uint8:
       try:
-        if injectListenerRegisterFailure: raise newException(IOSelectorsException, "injected")
-        reactor.selector.registerHandle2(reactor.socket, {Read}, DataEntry(kind: ServerSocketEntry))
+        registerListener(reactor.selector, reactor.socket)
         reactor.acceptPending(passNow)
       except IOSelectorsException:
         let count = server.impl.acceptFailures.fetchAdd(1, moRelaxed) + 1
