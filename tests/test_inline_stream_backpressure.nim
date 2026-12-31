@@ -58,7 +58,9 @@ proc requesterProc(arg: tuple[port: Port, label: string]) {.thread.} =
     let response = exchange(port,
       "GET /oversize HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     doAssert response.startsWith("HTTP/1.1 200"), repr(response)
-    doAssert oversizeRefused.load(moAcquire) == 1,
+    # The handler sets the flag after writeChunk returns, and the reactor can
+    # close the connection first, so the client may see the close before the flag.
+    doAssert waitFor(oversizeRefused, 1, 10_000),
       label & " oversize writeChunk was not refused"
     doAssert server.metrics().slowConsumersClosedTotal >= before + 1
     echo "  ", label, " oversize chunk: refused immediately, closed"

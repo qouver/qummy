@@ -177,4 +177,46 @@ block:
     doAssert not serveFailed.load(moAcquire), "serve raised in round " & $round
   echo "  40 rounds of 4 concurrent close() callers: serve returned cleanly"
 
+# 5. Shutdown with a per-peer connection limit frees the limiter and returns.
+block:
+  serveFinished.store(false, moRelease)
+  serveFailed.store(false, moRelease)
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.maxConnectionsPerPeer = 4
+  cfg.shutdownDrainTimeout = 5.0
+  activeServer = newServer(handler, config = cfg)
+  createThread(serveThread, serveProc)
+  activeServer.waitUntilReady()
+  doAssert activeServer.impl.peerLimiter != nil, "maxConnectionsPerPeer did not enable the limiter"
+
+  let sock = openTcpSocket(port)
+  sock.sendAll("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+  let resp = sock.recvUntilClose()
+  sock.close()
+  doAssert resp.startsWith("HTTP/1.1 200"), repr(resp)
+
+  activeServer.close()
+  doAssert waitFlag(serveFinished, 3000), "serve did not finish after close() with a peer limiter"
+  joinThread(serveThread)
+  doAssert not serveFailed.load(moAcquire), "serve raised during shutdown with a peer limiter"
+  echo "  shutdown with maxConnectionsPerPeer: limiter freed, serve returned cleanly"
+
+# 6. A reactor-0 loop failure stops the IO threads, and serve() raises.
+block:
+  serveFinished.store(false, moRelease)
+  serveFailed.store(false, moRelease)
+  var cfg = defaultServerConfig()
+  cfg.workerThreads = 2
+  cfg.ioThreads = 2
+  cfg.shutdownDrainTimeout = 5.0
+  activeServer = newServer(handler, config = cfg)
+  injectReactorLoopFailure = true
+  createThread(serveThread, serveProc)
+  doAssert waitFlag(serveFinished, 5000), "serve did not return after a reactor-0 loop failure"
+  joinThread(serveThread)
+  doAssert serveFailed.load(moAcquire), "serve did not raise after a reactor-0 loop failure"
+  doAssert not injectReactorLoopFailure, "the reactor loop failure seam was not consumed"
+  echo "  reactor-0 loop failure: IO threads stopped and serve() raised"
+
 echo "Done"
