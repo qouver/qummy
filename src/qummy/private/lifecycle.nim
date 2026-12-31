@@ -123,6 +123,9 @@ proc runReactors*(
   server.impl.serving.store(true, moRelease)
 
   try:
+    if injectReactorLoopFailure:
+      injectReactorLoopFailure = false
+      raise newException(OSError, "injected reactor loop failure")
     server.impl.reactors[0].loopForever()
   except Exception as e:
     server.log(ErrorLevel, e.msg & "\n" & e.getStackTrace())

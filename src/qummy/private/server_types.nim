@@ -833,6 +833,7 @@ proc hasSelectEvent*(ev: SelectEvent): bool {.inline, raises: [], gcsafe.} =
   when defined(nimdoc): true else: ev != nil
 
 var injectTriggerFailures* = 0 ## Test seam: the next N triggers fail.
+var injectReactorLoopFailure* = false ## Test seam: the next `runReactors` loop raises, then clears.
 
 proc wakeReactor*(server: Server, event: SelectEvent): bool {.discardable, raises: [].} =
   ## Internal: wakes a reactor via `event`; false when it fails, after logging it.
