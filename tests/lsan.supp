@@ -2,3 +2,7 @@ leak:newServer
 leak:initReactor
 leak:acquireRequest
 leak:formatHttpDate
+# Nim ORC per-thread cycle buffer: allocated the first time a thread that later
+# exits runs a cyclic ref decrement, such as while wrapping a caught exception.
+# Reproduces with no Qummy code on Nim 2.4.2 (registerCycle in the stack).
+leak:registerCycle
